@@ -1,0 +1,6 @@
+{
+  "name": "Space Treasure Hunt",
+  "description": "Space Treasure Hunt v2.0 - 10-level dichoptic red/cyan exploration game with enemies, powerups, and boss El Señor de Cristal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
