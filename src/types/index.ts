@@ -11,7 +11,7 @@ export type Eye = 'LEFT' | 'RIGHT';
 /**
  * Dichoptic presentation technology
  */
-export type DichopticTechnology = 'ANAGLYPH';
+export type DichopticTechnology = 'ANAGLYPH' | 'GOOGLE_CARDBOARD';
 
 /**
  * Anaglyph color channel mapping
@@ -19,19 +19,26 @@ export type DichopticTechnology = 'ANAGLYPH';
 export type AnaglyphChannel = 'RED' | 'CYAN';
 
 /**
+ * Anaglyph rendering variants for retinal rivalry management
+ */
+export type AnaglyphVariant = 'FULL_COLOR' | 'HALF_COLOR' | 'MONOCHROME';
+
+/**
  * Centralized Clinical & Dichoptic Configuration
  */
 export interface ClinicalConfig {
   amblyopicEye: Eye;
   fellowEye: Eye;
+  fellowEyeContrast: number;
 }
 
 export interface DichopticConfig {
   technology: DichopticTechnology;
+  anaglyphVariant: AnaglyphVariant;
   leftEyeChannel: AnaglyphChannel;
   rightEyeChannel: AnaglyphChannel;
-  contrastBalancingEnabled: false;
-  stereoDisparityEnabled: false;
+  contrastBalancingEnabled: boolean;
+  stereoDisparityEnabled: boolean;
 }
 
 export interface SessionSettings {

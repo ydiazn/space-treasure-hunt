@@ -3,7 +3,10 @@ import { VisualChannel } from '../../types';
 import { RenderableObject } from '../rendering/LeftEyeRenderer';
 
 export abstract class DichopticObject implements RenderableObject {
+  public static directRenderMode: boolean = true;
+
   public channel: VisualChannel;
+  public visible: boolean = true;
   protected container: Phaser.GameObjects.Container;
   protected scene: Phaser.Scene;
 
@@ -11,8 +14,20 @@ export abstract class DichopticObject implements RenderableObject {
     this.scene = scene;
     this.channel = channel;
     this.container = scene.add.container(x, y);
-    // Hide container from direct main camera rendering so ONLY the AnaglyphCompositor renders it
-    this.container.setVisible(false);
+    // In full-color direct render mode, display containers natively on the Phaser canvas.
+    // In diagnostic anaglyph mode, hide containers so only AnaglyphCompositor renders them.
+    this.container.setVisible(DichopticObject.directRenderMode);
+  }
+
+  public setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (DichopticObject.directRenderMode) {
+      this.container.setVisible(visible);
+    }
+  }
+
+  public syncDirectRenderVisibility(directMode: boolean): void {
+    this.container.setVisible(directMode ? this.visible : false);
   }
 
   public getPhaserGameObject(): Phaser.GameObjects.GameObject {

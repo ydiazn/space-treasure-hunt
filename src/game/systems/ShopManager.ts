@@ -1,3 +1,5 @@
+import { TreasureAchievementManager } from './TreasureAchievementManager';
+
 export class ShopManager {
   private static instance: ShopManager;
 
@@ -15,6 +17,16 @@ export class ShopManager {
       ShopManager.instance = new ShopManager();
     }
     return ShopManager.instance;
+  }
+
+  public resetProgress(): void {
+    this.crystals = 300;
+    this.healthLevel = 0;
+    this.laserLevel = 0;
+    this.shieldStart = false;
+    this.speedLevel = 0;
+    this.coolingLevel = 0;
+    TreasureAchievementManager.getInstance().reset();
   }
 
   public addCrystals(amount: number): void {

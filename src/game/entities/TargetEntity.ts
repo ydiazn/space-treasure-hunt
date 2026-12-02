@@ -18,8 +18,8 @@ export class TargetEntity extends DichopticObject {
     shapeType: string = 'star',
     channel?: VisualChannel
   ) {
-    // CRITICAL: Critical targets MUST be encoded in the amblyopic eye channel (LEFT eye)
-    const targetChannel = channel || (GameConfig.clinical.amblyopicEye as VisualChannel);
+    // All game objects are visible by BOTH eyes (channel = 'BOTH')
+    const targetChannel = channel || 'BOTH';
     super(scene, x, y, targetChannel);
 
     this.targetId = targetId;
@@ -60,14 +60,19 @@ export class TargetEntity extends DichopticObject {
   private drawTargetShape(): void {
     this.graphics.clear();
 
-    const size = 32; // Increased size for enhanced visibility
+    const size = 22; // Sleek, refined compact size for therapeutic crystals
 
-    // Maximum contrast rendering pass for amblyopic eye target objects
-    // In Red/Cyan anaglyph, pure 0xffffff white gives 100% (255) luminance in the target channel.
-    // We render a dual-stroke high-contrast silhouette: dark outer stroke + pure white solid fill and stroke.
+    // Ground Shadow & Glowing Energy Aura Pedestal under floating crystal
+    this.graphics.fillStyle(0x000000, 0.45);
+    this.graphics.fillEllipse(0, size + 4, 34, 9);
+    this.graphics.fillStyle(0x38bdf8, 0.25);
+    this.graphics.fillEllipse(0, size + 4, 26, 7);
+    this.graphics.lineStyle(1.5, 0x38bdf8, 0.6);
+    this.graphics.strokeEllipse(0, size + 4, 26, 7);
 
     switch (this.shapeType) {
       case 'star': {
+        // --- 3D PRISMATIC CRYSTAL STAR ---
         const points = 5;
         const outerRadius = size;
         const innerRadius = size * 0.52;
@@ -82,8 +87,8 @@ export class TargetEntity extends DichopticObject {
           });
         }
 
-        // 1. Dark outer backing outline for maximum separation
-        this.graphics.lineStyle(8, 0x000000, 1);
+        // 1. Heavy Dark Backing Silhouette (High-Contrast Separation for Amblyopic Eye)
+        this.graphics.lineStyle(9, 0x000000, 1);
         this.graphics.fillStyle(0x000000, 1);
         this.graphics.beginPath();
         this.graphics.moveTo(polyPoints[0].x, polyPoints[0].y);
@@ -94,106 +99,350 @@ export class TargetEntity extends DichopticObject {
         this.graphics.fillPath();
         this.graphics.strokePath();
 
-        // 2. Pure bright white fill & stroke (max Red channel brightness)
-        this.graphics.lineStyle(4, 0xffffff, 1);
-        this.graphics.fillStyle(0xffffff, 1);
+        // 2. Faceted 3D Crystal Triangles radiating from center (0,0)
+        const facetFills = [0xffffff, 0xe0f2fe, 0xffffff, 0xbae6fd, 0xffffff, 0x7dd3fc, 0xffffff, 0xe0f2fe, 0xffffff, 0x38bdf8];
+
+        for (let i = 0; i < polyPoints.length; i++) {
+          const p1 = polyPoints[i];
+          const p2 = polyPoints[(i + 1) % polyPoints.length];
+          const fill = facetFills[i % facetFills.length];
+
+          this.graphics.fillStyle(fill, 1);
+          this.graphics.beginPath();
+          this.graphics.moveTo(0, 0);
+          this.graphics.lineTo(p1.x, p1.y);
+          this.graphics.lineTo(p2.x, p2.y);
+          this.graphics.closePath();
+          this.graphics.fillPath();
+
+          // Black facet seam lines
+          this.graphics.lineStyle(2, 0x000000, 0.9);
+          this.graphics.strokePath();
+        }
+
+        // Outer Bright White Border Pass
+        this.graphics.lineStyle(3, 0xffffff, 1);
         this.graphics.beginPath();
         this.graphics.moveTo(polyPoints[0].x, polyPoints[0].y);
         for (let i = 1; i < polyPoints.length; i++) {
           this.graphics.lineTo(polyPoints[i].x, polyPoints[i].y);
         }
         this.graphics.closePath();
-        this.graphics.fillPath();
         this.graphics.strokePath();
 
-        // High-contrast inner focal core
+        // Glowing Central Power Gem Core
+        this.graphics.fillStyle(0x000000, 1);
+        this.graphics.fillCircle(0, 0, 11);
         this.graphics.fillStyle(0xffffff, 1);
-        this.graphics.fillCircle(0, 0, 9);
+        this.graphics.fillCircle(0, 0, 8);
         this.graphics.lineStyle(2, 0x000000, 1);
-        this.graphics.strokeCircle(0, 0, 9);
-        break;
-      }
-
-      case 'diamond': {
-        // 1. Dark backing shape
-        this.graphics.lineStyle(8, 0x000000, 1);
-        this.graphics.fillStyle(0x000000, 1);
-        this.graphics.beginPath();
-        this.graphics.moveTo(0, -size * 1.3);
-        this.graphics.lineTo(size * 1.0, 0);
-        this.graphics.lineTo(0, size * 1.3);
-        this.graphics.lineTo(-size * 1.0, 0);
-        this.graphics.closePath();
-        this.graphics.fillPath();
-        this.graphics.strokePath();
-
-        // 2. Pure white foreground
-        this.graphics.lineStyle(4, 0xffffff, 1);
+        this.graphics.strokeCircle(0, 0, 8);
         this.graphics.fillStyle(0xffffff, 1);
-        this.graphics.beginPath();
-        this.graphics.moveTo(0, -size * 1.25);
-        this.graphics.lineTo(size * 0.95, 0);
-        this.graphics.lineTo(0, size * 1.25);
-        this.graphics.lineTo(-size * 0.95, 0);
-        this.graphics.closePath();
-        this.graphics.fillPath();
-        this.graphics.strokePath();
+        this.graphics.fillCircle(-2, -2, 3);
 
-        // Inner focal ring
-        this.graphics.lineStyle(3, 0x000000, 1);
-        this.graphics.strokeCircle(0, 0, 10);
+        // Tip Sparkles
         this.graphics.fillStyle(0xffffff, 1);
-        this.graphics.fillCircle(0, 0, 6);
+        this.graphics.fillCircle(0, -outerRadius - 4, 3);
+        this.graphics.fillCircle(outerRadius + 4, 0, 2.5);
+        this.graphics.fillCircle(-outerRadius - 4, 0, 2.5);
         break;
       }
 
       case 'gem': {
-        // 1. Backing
-        this.graphics.lineStyle(8, 0x000000, 1);
+        // --- IMPERIAL CUT BRILLIANT DIAMOND ---
+        const w = size * 1.1;
+        const topW = size * 0.7;
+        const topY = -size * 0.65;
+        const midY = -size * 0.1;
+        const botY = size * 1.15;
+
+        // 1. Dark Backing Silhouette
+        this.graphics.lineStyle(9, 0x000000, 1);
         this.graphics.fillStyle(0x000000, 1);
         this.graphics.beginPath();
-        this.graphics.moveTo(-size * 0.75, -size * 0.55);
-        this.graphics.lineTo(size * 0.75, -size * 0.55);
-        this.graphics.lineTo(size * 1.05, 0);
-        this.graphics.lineTo(0, size * 1.15);
-        this.graphics.lineTo(-size * 1.05, 0);
+        this.graphics.moveTo(-topW, topY);
+        this.graphics.lineTo(topW, topY);
+        this.graphics.lineTo(w, midY);
+        this.graphics.lineTo(0, botY);
+        this.graphics.lineTo(-w, midY);
         this.graphics.closePath();
         this.graphics.fillPath();
         this.graphics.strokePath();
 
-        // 2. Pure white
-        this.graphics.lineStyle(4, 0xffffff, 1);
+        // 2. Crown Table Facet (Top Flat Center)
         this.graphics.fillStyle(0xffffff, 1);
         this.graphics.beginPath();
-        this.graphics.moveTo(-size * 0.7, -size * 0.5);
-        this.graphics.lineTo(size * 0.7, -size * 0.5);
-        this.graphics.lineTo(size, 0);
-        this.graphics.lineTo(0, size * 1.1);
-        this.graphics.lineTo(-size, 0);
+        this.graphics.moveTo(-topW * 0.6, topY);
+        this.graphics.lineTo(topW * 0.6, topY);
+        this.graphics.lineTo(topW * 0.45, midY);
+        this.graphics.lineTo(-topW * 0.45, midY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Left Crown Facet
+        this.graphics.fillStyle(0xe0f2fe, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(-topW, topY);
+        this.graphics.lineTo(-topW * 0.6, topY);
+        this.graphics.lineTo(-topW * 0.45, midY);
+        this.graphics.lineTo(-w, midY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Right Crown Facet
+        this.graphics.fillStyle(0xbae6fd, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(topW * 0.6, topY);
+        this.graphics.lineTo(topW, topY);
+        this.graphics.lineTo(w, midY);
+        this.graphics.lineTo(topW * 0.45, midY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Lower Pavilion Center Facet
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(-topW * 0.45, midY);
+        this.graphics.lineTo(topW * 0.45, midY);
+        this.graphics.lineTo(0, botY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Lower Pavilion Left Facet
+        this.graphics.fillStyle(0x7dd3fc, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(-w, midY);
+        this.graphics.lineTo(-topW * 0.45, midY);
+        this.graphics.lineTo(0, botY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Lower Pavilion Right Facet
+        this.graphics.fillStyle(0x38bdf8, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(topW * 0.45, midY);
+        this.graphics.lineTo(w, midY);
+        this.graphics.lineTo(0, botY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Crisp Black Seam Lines
+        this.graphics.lineStyle(2, 0x000000, 0.95);
+        this.graphics.lineBetween(-topW, topY, topW, topY);
+        this.graphics.lineBetween(-topW, topY, -w, midY);
+        this.graphics.lineBetween(topW, topY, w, midY);
+        this.graphics.lineBetween(-w, midY, w, midY);
+        this.graphics.lineBetween(-w, midY, 0, botY);
+        this.graphics.lineBetween(w, midY, 0, botY);
+        this.graphics.lineBetween(-topW * 0.6, topY, -topW * 0.45, midY);
+        this.graphics.lineBetween(topW * 0.6, topY, topW * 0.45, midY);
+        this.graphics.lineBetween(-topW * 0.45, midY, 0, botY);
+        this.graphics.lineBetween(topW * 0.45, midY, 0, botY);
+
+        // Specular Glare Reflection Streak
+        this.graphics.fillStyle(0xffffff, 0.95);
+        this.graphics.beginPath();
+        this.graphics.moveTo(-topW * 0.4, topY + 3);
+        this.graphics.lineTo(0, topY + 3);
+        this.graphics.lineTo(-topW * 0.2, midY - 3);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Glowing Core Ring
+        this.graphics.fillStyle(0x000000, 1);
+        this.graphics.fillCircle(0, midY, 7);
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.fillCircle(0, midY, 4.5);
+        break;
+      }
+
+      case 'diamond': {
+        // --- CRYSTAL SPIRE CLUSTER (BIPYRAMIDAL) ---
+        // 1. Dark Backing Cluster
+        this.graphics.lineStyle(9, 0x000000, 1);
+        this.graphics.fillStyle(0x000000, 1);
+
+        // Main Center Spire Base
+        this.graphics.beginPath();
+        this.graphics.moveTo(0, -size * 1.35);
+        this.graphics.lineTo(size * 0.8, -size * 0.1);
+        this.graphics.lineTo(0, size * 1.3);
+        this.graphics.lineTo(-size * 0.8, -size * 0.1);
         this.graphics.closePath();
         this.graphics.fillPath();
         this.graphics.strokePath();
 
-        // Facet lines
-        this.graphics.lineStyle(2, 0x000000, 0.8);
-        this.graphics.lineBetween(-size * 0.7, -size * 0.5, 0, size * 1.1);
-        this.graphics.lineBetween(size * 0.7, -size * 0.5, 0, size * 1.1);
+        // Left Flanking Shard
+        this.graphics.beginPath();
+        this.graphics.moveTo(-size * 1.1, -size * 0.5);
+        this.graphics.lineTo(-size * 0.4, -size * 0.8);
+        this.graphics.lineTo(-size * 0.5, size * 0.6);
+        this.graphics.lineTo(-size * 1.2, size * 0.4);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+        this.graphics.strokePath();
+
+        // Right Flanking Shard
+        this.graphics.beginPath();
+        this.graphics.moveTo(size * 1.1, -size * 0.5);
+        this.graphics.lineTo(size * 0.4, -size * 0.8);
+        this.graphics.lineTo(size * 0.5, size * 0.6);
+        this.graphics.lineTo(size * 1.2, size * 0.4);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+        this.graphics.strokePath();
+
+        // 2. Fills for Flanking Shards
+        this.graphics.fillStyle(0x7dd3fc, 1); // Left Shard
+        this.graphics.beginPath();
+        this.graphics.moveTo(-size * 1.1, -size * 0.5);
+        this.graphics.lineTo(-size * 0.4, -size * 0.8);
+        this.graphics.lineTo(-size * 0.5, size * 0.6);
+        this.graphics.lineTo(-size * 1.2, size * 0.4);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        this.graphics.fillStyle(0x38bdf8, 1); // Right Shard
+        this.graphics.beginPath();
+        this.graphics.moveTo(size * 1.1, -size * 0.5);
+        this.graphics.lineTo(size * 0.4, -size * 0.8);
+        this.graphics.lineTo(size * 0.5, size * 0.6);
+        this.graphics.lineTo(size * 1.2, size * 0.4);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Main Spire Left Facet (Light Pure White)
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(0, -size * 1.3);
+        this.graphics.lineTo(0, size * 1.25);
+        this.graphics.lineTo(-size * 0.75, -size * 0.1);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Main Spire Right Facet (Icy Cyan)
+        this.graphics.fillStyle(0xe0f2fe, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(0, -size * 1.3);
+        this.graphics.lineTo(0, size * 1.25);
+        this.graphics.lineTo(size * 0.75, -size * 0.1);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Crisp Black Seams
+        this.graphics.lineStyle(2, 0x000000, 0.95);
+        this.graphics.lineBetween(0, -size * 1.3, 0, size * 1.25);
+        this.graphics.lineBetween(0, -size * 1.3, -size * 0.75, -size * 0.1);
+        this.graphics.lineBetween(0, -size * 1.3, size * 0.75, -size * 0.1);
+        this.graphics.lineBetween(-size * 0.75, -size * 0.1, 0, size * 1.25);
+        this.graphics.lineBetween(size * 0.75, -size * 0.1, 0, size * 1.25);
+
+        // Core Focal Ring & Glint Sparkles
+        this.graphics.lineStyle(3, 0x000000, 1);
+        this.graphics.strokeCircle(0, -size * 0.1, 9);
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.fillCircle(0, -size * 0.1, 5.5);
+
+        this.graphics.fillCircle(0, -size * 1.35, 3.5);
+        this.graphics.fillCircle(-size * 1.1, -size * 0.5, 2.5);
+        this.graphics.fillCircle(size * 1.1, -size * 0.5, 2.5);
+        break;
+      }
+
+      case 'triangle': {
+        // --- SACRED PRISM TETRAHEDRON ---
+        // 1. Dark Backing
+        this.graphics.lineStyle(9, 0x000000, 1);
+        this.graphics.fillStyle(0x000000, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(0, -size * 1.2);
+        this.graphics.lineTo(size * 1.1, size * 0.9);
+        this.graphics.lineTo(-size * 1.1, size * 0.9);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+        this.graphics.strokePath();
+
+        // 3 Facet Faces meeting at central Apex (0, -size*0.1)
+        const apexX = 0;
+        const apexY = -size * 0.1;
+
+        // Top Face (Pure White)
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(0, -size * 1.15);
+        this.graphics.lineTo(size * 1.05, size * 0.85);
+        this.graphics.lineTo(apexX, apexY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Left Face (Icy Sky Blue)
+        this.graphics.fillStyle(0xe0f2fe, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(0, -size * 1.15);
+        this.graphics.lineTo(-size * 1.05, size * 0.85);
+        this.graphics.lineTo(apexX, apexY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Bottom Face (Cyan Prism)
+        this.graphics.fillStyle(0x38bdf8, 1);
+        this.graphics.beginPath();
+        this.graphics.moveTo(-size * 1.05, size * 0.85);
+        this.graphics.lineTo(size * 1.05, size * 0.85);
+        this.graphics.lineTo(apexX, apexY);
+        this.graphics.closePath();
+        this.graphics.fillPath();
+
+        // Black Facet Ribs
+        this.graphics.lineStyle(2, 0x000000, 0.95);
+        this.graphics.lineBetween(0, -size * 1.15, apexX, apexY);
+        this.graphics.lineBetween(-size * 1.05, size * 0.85, apexX, apexY);
+        this.graphics.lineBetween(size * 1.05, size * 0.85, apexX, apexY);
+
+        // Glowing Eye Rune in Center
+        this.graphics.fillStyle(0x000000, 1);
+        this.graphics.fillCircle(apexX, apexY, 8);
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.fillCircle(apexX, apexY, 5);
         break;
       }
 
       default: {
-        // Ring / Crest
+        // --- CELESTIAL CRYSTAL ORB & ARMILLARY RINGS ---
+        // 1. Dark Backing Circle & Ring
         this.graphics.fillStyle(0x000000, 1);
-        this.graphics.fillCircle(0, 0, size * 0.95);
-        this.graphics.fillStyle(0xffffff, 1);
-        this.graphics.fillCircle(0, 0, size * 0.88);
-        this.graphics.lineStyle(4, 0xffffff, 1);
-        this.graphics.strokeCircle(0, 0, size * 0.88);
+        this.graphics.fillCircle(0, 0, size * 1.1);
+        this.graphics.lineStyle(9, 0x000000, 1);
+        this.graphics.strokeEllipse(0, 0, size * 1.4, size * 0.6);
 
+        // 2. Outer Orbital Ring
+        this.graphics.lineStyle(3, 0x38bdf8, 1);
+        this.graphics.strokeEllipse(0, 0, size * 1.4, size * 0.6);
+
+        // 3. Central Sphere Body
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.fillCircle(0, 0, size * 0.85);
+        this.graphics.lineStyle(2.5, 0x000000, 1);
+        this.graphics.strokeCircle(0, 0, size * 0.85);
+
+        // Inner Power Core
         this.graphics.fillStyle(0x000000, 1);
         this.graphics.fillCircle(0, 0, size * 0.45);
         this.graphics.fillStyle(0xffffff, 1);
-        this.graphics.fillCircle(0, 0, size * 0.25);
+        this.graphics.fillCircle(-2, -2, size * 0.25);
+
+        // Specular Curve Arc Highlight
+        this.graphics.lineStyle(2, 0xffffff, 1);
+        this.graphics.beginPath();
+        this.graphics.arc(0, 0, size * 0.68, Math.PI * 1.1, Math.PI * 1.6);
+        this.graphics.strokePath();
+
+        // Cardinal Crystal Satellites
+        this.graphics.fillStyle(0xffffff, 1);
+        this.graphics.fillCircle(-size * 0.7, 0, 3.5);
+        this.graphics.fillCircle(size * 0.7, 0, 3.5);
+        this.graphics.fillCircle(0, -size * 0.7, 3.5);
+        this.graphics.fillCircle(0, size * 0.7, 3.5);
         break;
       }
     }

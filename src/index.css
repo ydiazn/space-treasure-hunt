@@ -1,1 +1,128 @@
 @import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    background-color: #020617;
+  }
+
+  body {
+    min-height: 100dvh;
+  }
+}
+
+.safe-px {
+  padding-left: max(0.5rem, env(safe-area-inset-left));
+  padding-right: max(0.5rem, env(safe-area-inset-right));
+}
+
+.safe-pb {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes wc-celebration-modal-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.9) translateY(16px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.015) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes wc-general-card-reveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(14px);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.03) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes wc-general-shimmer {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+  }
+}
+
+@keyframes wc-star-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) rotate(-35deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.28) rotate(8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes wc-aura-pulse {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.88);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+.wc-celebration-modal-in {
+  animation: wc-celebration-modal-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wc-general-card-reveal {
+  animation: wc-general-card-reveal 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wc-general-shimmer {
+  animation: wc-general-shimmer 1.6s ease-in-out 0.35s 2;
+}
+
+.wc-star-pop {
+  display: inline-block;
+  animation: wc-star-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wc-aura-pulse {
+  animation: wc-aura-pulse 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wc-celebration-modal-in,
+  .wc-general-card-reveal,
+  .wc-general-shimmer,
+  .wc-star-pop,
+  .wc-aura-pulse {
+    animation: none !important;
+  }
+}

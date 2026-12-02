@@ -18,7 +18,7 @@ export class AnaglyphCheckScene extends Phaser.Scene {
     this.add.rectangle(width / 2, height / 2, width, height, 0x0f172a);
 
     // Title
-    this.add.text(width / 2, height * 0.12, 'Anaglyph Display Check — Prototype', {
+    this.add.text(width / 2, height * 0.12, '🕶️ Verificación de Lentes Especiales', {
       fontSize: '26px',
       fontStyle: 'bold',
       color: '#f8fafc',

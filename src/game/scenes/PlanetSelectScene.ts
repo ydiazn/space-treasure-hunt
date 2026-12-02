@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { GameConfig } from '../config/GameConfig';
 import { SoundSystem } from '../systems/SoundSystem';
 import { ShopManager } from '../systems/ShopManager';
+import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { PlanetConfig } from '../../types';
 
 export class PlanetSelectScene extends Phaser.Scene {
@@ -16,6 +17,7 @@ export class PlanetSelectScene extends Phaser.Scene {
   init(data?: { unlockedPlanets?: number; forceReset?: boolean }): void {
     if (data && data.forceReset) {
       this.unlockedPlanets = data.unlockedPlanets ?? 1;
+      ShopManager.getInstance().resetProgress();
     } else if (data && typeof data.unlockedPlanets === 'number') {
       this.unlockedPlanets = Math.max(this.unlockedPlanets, data.unlockedPlanets);
     }
@@ -36,8 +38,15 @@ export class PlanetSelectScene extends Phaser.Scene {
       g.fillCircle(rx, ry, Phaser.Math.Between(1, 2.5));
     }
 
-    // Top-Left Shop Button
+    // Top-Left Shop Button & Top-Right Tutorial Mode Toggle
     this.createShopButton();
+    TutorialModeManager.createMenuToggle(this, {
+      x: width - 155,
+      y: 32,
+      gameId: 'space_treasure',
+      width: 270,
+      height: 36,
+    });
 
     // Title
     this.add.text(width / 2, height * 0.08, '🚀 SPACE TREASURE HUNT v2.0 - MAPA DE NIVELES', {
@@ -72,13 +81,13 @@ export class PlanetSelectScene extends Phaser.Scene {
       this.createPlanetCard(x, y, cardWidth, cardHeight, planet, index + 1, isUnlocked);
     });
 
-    // Back / Instructions button
+    // Bottom Action Button (Return to Main Menu)
     const btnContainer = this.add.container(width / 2, height * 0.90);
     const btnBg = this.add.rectangle(0, 0, 200, 42, 0x1e293b, 1);
     btnBg.setStrokeStyle(1.5, 0x475569);
     btnBg.setInteractive({ useHandCursor: true });
 
-    const btnText = this.add.text(0, 0, '◀ TUTORIAL', {
+    const btnText = this.add.text(0, 0, '◀ MENÚ PRINCIPAL', {
       fontSize: '14px',
       fontStyle: 'bold',
       color: '#cbd5e1',
@@ -88,7 +97,7 @@ export class PlanetSelectScene extends Phaser.Scene {
 
     btnBg.on('pointerdown', () => {
       SoundSystem.getInstance().playButtonClick();
-      this.scene.start('TutorialScene');
+      this.scene.start('WelcomeScene');
     });
   }
 
@@ -411,8 +420,48 @@ export class PlanetSelectScene extends Phaser.Scene {
       });
       cardBg.on('pointerdown', () => {
         SoundSystem.getInstance().playButtonClick();
-        this.scene.start('GameplayScene', { planetIndex: planetNum - 1, unlockedPlanets: this.unlockedPlanets });
+        TutorialModeManager.startGameOrTutorial(this, {
+          gameId: 'space_treasure',
+          targetScene: 'GameplayScene',
+          targetData: { planetIndex: planetNum - 1, unlockedPlanets: this.unlockedPlanets },
+          backScene: 'PlanetSelectScene',
+          backData: { unlockedPlanets: this.unlockedPlanets },
+        });
       });
+    }
+
+    // Mini Planet Sphere Graphics on right side
+    const planetG = this.add.graphics();
+    const planetX = x + w / 2 - 32;
+    const planetY = y;
+    const planetRadius = 18;
+
+    if (isUnlocked) {
+      // Glowing Atmosphere Ring
+      planetG.fillStyle(borderColor, 0.25);
+      planetG.fillCircle(planetX, planetY, planetRadius + 6);
+
+      // Planet Main Body
+      planetG.fillStyle(borderColor, 1);
+      planetG.fillCircle(planetX, planetY, planetRadius);
+      planetG.lineStyle(1.5, 0xffffff, 0.9);
+      planetG.strokeCircle(planetX, planetY, planetRadius);
+
+      // Specular highlight
+      planetG.fillStyle(0xffffff, 0.6);
+      planetG.fillCircle(planetX - 5, planetY - 6, 5);
+
+      // Planetary Ring if Boss or specific planets
+      if (planet.hasBoss || planetNum % 2 === 0) {
+        planetG.lineStyle(2, 0xfde047, 0.85);
+        planetG.strokeEllipse(planetX, planetY, planetRadius * 2.2, planetRadius * 0.7);
+      }
+    } else {
+      // Dark Locked Sphere
+      planetG.fillStyle(0x334155, 1);
+      planetG.fillCircle(planetX, planetY, planetRadius);
+      planetG.lineStyle(1.5, 0x475569, 1);
+      planetG.strokeCircle(planetX, planetY, planetRadius);
     }
 
     // Number / Level Header
@@ -423,7 +472,7 @@ export class PlanetSelectScene extends Phaser.Scene {
     });
 
     if (planet.hasBoss) {
-      this.add.text(x + w / 2 - 12, y - h / 2 + 10, '👑 JEFE FINAL', {
+      this.add.text(x + w / 2 - 12, y - h / 2 + 10, '👑 JEFE', {
         fontSize: '9px',
         fontStyle: 'bold',
         color: '#f43f5e',
@@ -433,24 +482,24 @@ export class PlanetSelectScene extends Phaser.Scene {
     }
 
     // Level Title
-    this.add.text(x - w / 2 + 12, y - h / 2 + 26, planet.name, {
-      fontSize: '13px',
+    this.add.text(x - w / 2 + 12, y - h / 2 + 25, planet.name, {
+      fontSize: '12px',
       fontStyle: 'bold',
       color: isUnlocked ? '#f8fafc' : '#64748b',
     });
 
     // Subtitle
-    this.add.text(x - w / 2 + 12, y - h / 2 + 44, `• ${planet.subtitle}`, {
-      fontSize: '11px',
+    this.add.text(x - w / 2 + 12, y - h / 2 + 42, `• ${planet.subtitle}`, {
+      fontSize: '10px',
       fontStyle: 'italic',
       color: isUnlocked ? '#38bdf8' : '#475569',
     });
 
     // Short Description
-    this.add.text(x - w / 2 + 12, y - h / 2 + 62, planet.description, {
-      fontSize: '10px',
+    this.add.text(x - w / 2 + 12, y - h / 2 + 58, planet.description, {
+      fontSize: '9.5px',
       color: isUnlocked ? '#94a3b8' : '#334155',
-      wordWrap: { width: w - 24 },
+      wordWrap: { width: w - 68 },
     });
 
     // Status Badge at bottom

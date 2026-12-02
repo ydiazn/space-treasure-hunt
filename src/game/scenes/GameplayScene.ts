@@ -14,6 +14,12 @@ import { EnvironmentObject } from '../entities/EnvironmentObject';
 import { DichopticObject } from '../entities/DichopticObject';
 import { SoundSystem } from '../systems/SoundSystem';
 import { ShopManager } from '../systems/ShopManager';
+import { TutorialModeManager } from '../systems/TutorialModeManager';
+import {
+  TreasureAchievementManager,
+  TreasureAchievement,
+} from '../systems/TreasureAchievementManager';
+import { AchievementManager } from '../systems/AchievementManager';
 import { PlanetConfig } from '../../types';
 import { TelemetryService } from '../telemetry/TelemetryService';
 
@@ -23,8 +29,48 @@ export interface MissionObjective {
   completed: boolean;
 }
 
+function lineSegmentIntersectsAABB(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): boolean {
+  if (x1 >= minX && x1 <= maxX && y1 >= minY && y1 <= maxY) return true;
+  if (x2 >= minX && x2 <= maxX && y2 >= minY && y2 <= maxY) return true;
+
+  let tmin = 0;
+  let tmax = 1;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+
+  const p = [-dx, dx, -dy, dy];
+  const q = [x1 - minX, maxX - x1, y1 - minY, maxY - y1];
+
+  for (let i = 0; i < 4; i++) {
+    if (p[i] === 0) {
+      if (q[i] < 0) return false;
+    } else {
+      const t = q[i] / p[i];
+      if (p[i] < 0) {
+        if (t > tmax) return false;
+        if (t > tmin) tmin = t;
+      } else {
+        if (t < tmin) return false;
+        if (t < tmax) tmax = t;
+      }
+    }
+  }
+
+  return tmin <= tmax;
+}
+
 export class GameplayScene extends Phaser.Scene {
-  private dichopticRenderer!: DichopticRenderer;
+  private dichopticRenderer?: DichopticRenderer;
+  private isDiagnosticMode: boolean = false;
   private sessionManager: SessionManager = new SessionManager();
   private dichopticObjects: DichopticObject[] = [];
 
@@ -35,6 +81,7 @@ export class GameplayScene extends Phaser.Scene {
   private targetCrystals: TargetEntity[] = [];
   private enemies: EnemyEntity[] = [];
   private powerups: PowerupEntity[] = [];
+  private sceneryObjects: ContextObject[] = [];
 
   // Player Active Abilities & Powerups
   private hasShield: boolean = false;
@@ -55,14 +102,18 @@ export class GameplayScene extends Phaser.Scene {
   private playerMaxHp: number = 100;
   private isPlayerInvulnerable: boolean = false;
   private isPlayerDying: boolean = false;
-  private hudHealthBarFill?: Phaser.GameObjects.Graphics;
+  private hudHeartGraphics: Phaser.GameObjects.Graphics[] = [];
   private hudHealthText?: Phaser.GameObjects.Text;
+  private hudCrystalText?: Phaser.GameObjects.Text;
 
   private powerCellsCollected: number = 0;
   private totalPowerCellsNeeded: number = 2;
   private gateUnlocked: boolean = false;
-  private currentZoneName: string = 'Landing Zone';
+  private currentZoneName: string = 'Valle Estelar';
   private isVictoryActive: boolean = false;
+  private isLandingSequenceActive: boolean = false;
+  private isPaused: boolean = false;
+  private pauseModalContainer?: Phaser.GameObjects.Container;
 
   // Mission Objectives
   private objectives: MissionObjective[] = [];
@@ -93,6 +144,7 @@ export class GameplayScene extends Phaser.Scene {
   private hudWeaponBtnContainer?: Phaser.GameObjects.Container;
   private hudWeaponBg?: Phaser.GameObjects.Rectangle;
   private hudWeaponText?: Phaser.GameObjects.Text;
+  private hudEnergySegmentsGraphics?: Phaser.GameObjects.Graphics;
 
   // Active Dialogue Box (UI)
   private activeDialogue: {
@@ -110,6 +162,13 @@ export class GameplayScene extends Phaser.Scene {
 
   private missionPanelContainer!: Phaser.GameObjects.Container;
   private statusToastText!: Phaser.GameObjects.Text;
+
+  // Treasure Achievements Visual System
+  private achievementQueue: TreasureAchievement[] = [];
+  private isShowingAchievement: boolean = false;
+  private hudAchievementContainer?: Phaser.GameObjects.Container;
+  private hudAchievementText?: Phaser.GameObjects.Text;
+  private achievementPanelContainer?: Phaser.GameObjects.Container;
 
   constructor() {
     super({ key: 'GameplayScene' });
@@ -130,6 +189,7 @@ export class GameplayScene extends Phaser.Scene {
     this.powerCellsCollected = 0;
     this.gateUnlocked = false;
     this.isVictoryActive = false;
+    this.isPaused = false;
     this.consecutiveShots = 0;
     this.isOverheated = false;
     this.overheatEndTime = 0;
@@ -139,36 +199,64 @@ export class GameplayScene extends Phaser.Scene {
     this.isPlayerInvulnerable = false;
     this.isPlayerDying = false;
     this.enemyProjectiles = [];
+    this.laserProjectiles = [];
+    this.hudHeartGraphics = [];
+    this.achievementQueue = [];
+    this.isShowingAchievement = false;
+
+    // Full-Color Direct Rendering Mode by default (Anaglyph compositor activated only via [D])
+    DichopticObject.directRenderMode = true;
+    this.isDiagnosticMode = false;
+    this.dichopticRenderer = undefined;
+    this.cameras.main.setBackgroundColor(0x06091b);
+
+    this.events.once('shutdown', () => {
+      DichopticObject.directRenderMode = true;
+      if (this.dichopticRenderer) {
+        this.dichopticRenderer.destroy();
+        this.dichopticRenderer = undefined;
+      }
+    });
 
     // 1. Expanded World Bounds & Camera Setup
     this.worldWidth = 3200;
     this.worldHeight = 800;
     this.cameras.main.setBounds(0, 0, this.worldWidth, this.worldHeight);
 
-    // 2. Initialize Dichoptic Pipeline
-    this.dichopticRenderer = new DichopticRenderer(this, width, height);
-
-    // 3. Start Session if needed
+    // 2. Start Session if needed
     if (!this.sessionManager.getCurrentSession()) {
       this.sessionManager.startNewSession();
     }
 
-    // 4. Build HUD Overlay
+    // Start Jumper Music BGM (Waterflame / Geometry Dash)
+    if (!SoundSystem.getInstance().isBGMPlaying()) {
+      SoundSystem.getInstance().startJumperBGM();
+    }
+
+    // 3. Build HUD Overlay
     this.createHUDOverlay(width, height);
 
-    // 5. Build Planet Mission Level
+    // 4. Build Planet Mission Level
     this.buildPlanetLevel();
 
-    // 6. Camera follows Player smoothly
+    // 5. Camera follows Player smoothly
     if (this.player) {
       const pGo = this.player.getPhaserGameObject() as Phaser.GameObjects.Container;
       this.cameras.main.startFollow(pGo, true, 0.08, 0.08);
     }
 
-    // 7. Input Handling (Convert Screen Pointer to World Coordinates)
+    // 6. Input Handling (Convert Screen Pointer to World Coordinates)
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      // Ignore clicks if victory overlay or dying animation is active or clicking top HUD bar
-      if (this.isVictoryActive || this.isPlayerDying || pointer.y < 60) return;
+      // Ignore clicks if paused, victory overlay, dying animation, landing sequence, or clicking HUD bar
+      if (
+        this.isPaused ||
+        this.isVictoryActive ||
+        this.isPlayerDying ||
+        this.isLandingSequenceActive ||
+        pointer.y < 60
+      ) {
+        return;
+      }
 
       // Close dialogue if active
       if (this.activeDialogue) {
@@ -188,11 +276,28 @@ export class GameplayScene extends Phaser.Scene {
       }
     });
 
-    // Keyboard interact key (E for Interact, Space or F for Laser Weapon)
+    // Keyboard controls (E for Interact, Space or F for Laser Weapon, W/Up for Jump, P for Pause, D for Diagnostics)
     if (this.input.keyboard) {
-      this.input.keyboard.on('keydown-E', () => this.handleInteractKey());
-      this.input.keyboard.on('keydown-SPACE', () => this.fireLaserWeapon());
-      this.input.keyboard.on('keydown-F', () => this.fireLaserWeapon());
+      this.input.keyboard.on('keydown-W', () => {
+        if (!this.isPaused && this.player) {
+          this.player.jump();
+        }
+      });
+      this.input.keyboard.on('keydown-UP', () => {
+        if (!this.isPaused && this.player) {
+          this.player.jump();
+        }
+      });
+      this.input.keyboard.on('keydown-E', () => {
+        if (!this.isPaused) this.handleInteractKey();
+      });
+      this.input.keyboard.on('keydown-SPACE', () => {
+        if (!this.isPaused) this.fireLaserWeapon();
+      });
+      this.input.keyboard.on('keydown-F', () => {
+        if (!this.isPaused) this.fireLaserWeapon();
+      });
+      this.input.keyboard.on('keydown-P', () => this.togglePause());
       this.input.keyboard.on('keydown-D', () => this.toggleDiagnosticMode());
     }
 
@@ -203,113 +308,325 @@ export class GameplayScene extends Phaser.Scene {
       timestamp: Date.now(),
     });
 
-    this.showToast('🚀 Planet Exploration Mission Initiated!');
+    this.showToast(`🚀 Explorando ${this.currentPlanet.name}`);
+
+    TutorialModeManager.attachFirstLevelOverlay(this, {
+      gameId: 'space_treasure',
+      isFirstLevel: this.planetIndex === 0,
+      onPauseChange: (paused) => {
+        this.isPaused = paused;
+      },
+    });
   }
 
   private createHUDOverlay(width: number, height: number): void {
-    // Top Bar Background
-    this.hudHeaderBg = this.add.rectangle(width / 2, 28, width, 56, 0x090d16, 0.94);
-    this.hudHeaderBg.setStrokeStyle(1, 0x1e293b);
+    // Sleek Cosmic Top Arcade HUD Bar
+    this.hudHeaderBg = this.add.rectangle(width / 2, 28, width, 56, 0x060b19, 0.9);
+    this.hudHeaderBg.setStrokeStyle(1.5, 0x0ea5e9);
     this.hudHeaderBg.setDepth(300);
     this.hudHeaderBg.setScrollFactor(0);
 
-    // Title / Zone
-    this.hudPlanetTitle = this.add.text(20, 14, `🪐 ${this.currentPlanet.name.toUpperCase()}`, {
-      fontSize: '16px',
+    // Explorer Portrait Frame (Top-Left)
+    const portraitG = this.add.graphics();
+    portraitG.setDepth(302);
+    portraitG.setScrollFactor(0);
+    portraitG.fillStyle(0x0f172a, 1);
+    portraitG.fillCircle(30, 28, 20);
+    portraitG.lineStyle(2, 0x38bdf8, 1);
+    portraitG.strokeCircle(30, 28, 20);
+    // Mini astronaut face
+    portraitG.fillStyle(0xf8fafc, 1);
+    portraitG.fillCircle(30, 29, 12);
+    portraitG.fillStyle(0x090d16, 1);
+    portraitG.fillEllipse(30, 28, 14, 9);
+    portraitG.fillStyle(0x38bdf8, 1);
+    portraitG.fillCircle(27, 28, 2);
+    portraitG.fillCircle(33, 28, 2);
+    portraitG.fillStyle(0x0284c7, 1);
+    portraitG.fillCircle(19, 29, 3);
+    portraitG.fillCircle(41, 29, 3);
+
+    // Title & Current Zone Subtitle
+    const headerName = this.planetIndex === 0 ? 'Base Camp Explorer' : this.currentPlanet.name;
+    this.hudPlanetTitle = this.add.text(58, 12, headerName, {
+      fontSize: '15px',
       fontStyle: 'bold',
       color: '#f8fafc',
     });
-    this.hudPlanetTitle.setDepth(301);
+    this.hudPlanetTitle.setDepth(302);
     this.hudPlanetTitle.setScrollFactor(0);
 
     this.currentZoneName = this.currentPlanet.hasBoss
-      ? '🌋 Zona de Lava Volcánica (Trono del Jefe)'
-      : `Sector ${this.planetIndex + 1} - ${this.currentPlanet.subtitle}`;
+      ? 'Trono del Jefe'
+      : this.planetIndex === 0
+      ? 'Valle Estelar'
+      : this.currentPlanet.subtitle;
 
-    this.hudZoneText = this.add.text(20, 34, `📍 Zone: ${this.currentZoneName}`, {
+    this.hudZoneText = this.add.text(58, 32, `• ${this.currentZoneName}`, {
       fontSize: '11px',
+      fontStyle: 'bold',
       color: this.currentPlanet.hasBoss ? '#f97316' : '#38bdf8',
     });
-    this.hudZoneText.setDepth(301);
+    this.hudZoneText.setDepth(302);
     this.hudZoneText.setScrollFactor(0);
 
-    // Explorer Health Bar UI on Top Header Bar
-    const hpContainer = this.add.container(200, 28);
-    hpContainer.setDepth(301);
-    hpContainer.setScrollFactor(0);
+    // Level Pill Badge (⭐ Nivel X)
+    const lvlBadge = this.add.graphics();
+    lvlBadge.setDepth(302);
+    lvlBadge.setScrollFactor(0);
+    lvlBadge.fillStyle(0x0b152a, 0.95);
+    lvlBadge.fillRoundedRect(240, 14, 90, 28, 14);
+    lvlBadge.lineStyle(1.5, 0x38bdf8, 0.9);
+    lvlBadge.strokeRoundedRect(240, 14, 90, 28, 14);
 
-    const hpBg = this.add.rectangle(0, 0, 150, 26, 0x0f172a, 0.95);
-    hpBg.setStrokeStyle(2, 0xef4444);
+    const lvlText = this.add.text(285, 28, `⭐ Nivel ${this.planetIndex + 1}`, {
+      fontSize: '12px',
+      fontStyle: 'bold',
+      color: '#fef08a',
+    }).setOrigin(0.5);
+    lvlText.setDepth(303);
+    lvlText.setScrollFactor(0);
 
-    const hpFillGraphics = this.add.graphics();
-    const hpText = this.add.text(0, 0, '❤️ 100 / 100', {
+    // 3 Vector Hearts Health Display + Numeric Indicator
+    this.hudHeartGraphics = [];
+    for (let i = 0; i < 3; i++) {
+      const hg = this.add.graphics();
+      hg.setPosition(360 + i * 32, 26);
+      hg.setDepth(302);
+      hg.setScrollFactor(0);
+      this.hudHeartGraphics.push(hg);
+    }
+
+    this.hudHealthText = this.add.text(448, 28, `${this.playerHp}`, {
       fontSize: '11px',
       fontStyle: 'bold',
-      color: '#ffffff',
-    }).setOrigin(0.5);
-
-    hpContainer.add([hpBg, hpFillGraphics, hpText]);
-
-    this.hudHealthBarFill = hpFillGraphics;
-    this.hudHealthText = hpText;
+      color: '#fda4af',
+    }).setOrigin(0, 0.5);
+    this.hudHealthText.setDepth(302);
+    this.hudHealthText.setScrollFactor(0);
     this.updateHealthBarUI();
 
-    // Active Mission Line
-    this.hudObjectiveText = this.add.text(width / 2, 28, 'Mission: Explore Planet', {
+    // Center Segmented Green Energy / Laser Charge Bar (⚡ [■ ■ ■ ■ ■])
+    const energyX = width / 2 + 52;
+    const boltText = this.add.text(energyX - 74, 28, '⚡', {
+      fontSize: '18px',
+      color: '#4ade80',
+    }).setOrigin(0.5);
+    boltText.setDepth(302);
+    boltText.setScrollFactor(0);
+
+    const energyShell = this.add.graphics();
+    energyShell.setDepth(302);
+    energyShell.setScrollFactor(0);
+    energyShell.fillStyle(0x091122, 0.95);
+    energyShell.fillRoundedRect(energyX - 56, 15, 118, 26, 8);
+    energyShell.lineStyle(1.8, 0x38bdf8, 0.9);
+    energyShell.strokeRoundedRect(energyX - 56, 15, 118, 26, 8);
+
+    this.hudEnergySegmentsGraphics = this.add.graphics();
+    this.hudEnergySegmentsGraphics.setPosition(energyX - 51, 20);
+    this.hudEnergySegmentsGraphics.setDepth(303);
+    this.hudEnergySegmentsGraphics.setScrollFactor(0);
+
+    // Top-Right Achievements Counter Pill (🏆 X/7)
+    const achMgr = TreasureAchievementManager.getInstance();
+    const totalAchs = achMgr.getAllAchievements().length;
+    this.hudAchievementContainer = this.add.container(width - 306, 28);
+    this.hudAchievementContainer.setDepth(303);
+    this.hudAchievementContainer.setScrollFactor(0);
+
+    const achPillBg = this.add.graphics();
+    achPillBg.fillStyle(0x0b152a, 0.96);
+    achPillBg.fillRoundedRect(-44, -15, 88, 30, 15);
+    achPillBg.lineStyle(1.6, 0xfacc15, 0.95);
+    achPillBg.strokeRoundedRect(-44, -15, 88, 30, 15);
+
+    const achHit = this.add
+      .rectangle(0, 0, 88, 30, 0x000000, 0)
+      .setInteractive({ useHandCursor: true });
+
+    this.hudAchievementText = this.add
+      .text(0, 0, `🏆 ${achMgr.getUnlockedCount()}/${totalAchs}`, {
+        fontSize: '12.5px',
+        fontStyle: 'bold',
+        color: '#fde047',
+      })
+      .setOrigin(0.5);
+
+    this.hudAchievementContainer.add([achPillBg, this.hudAchievementText, achHit]);
+
+    achHit.on('pointerover', () => {
+      this.hudAchievementContainer?.setScale(1.06);
+    });
+    achHit.on('pointerout', () => {
+      this.hudAchievementContainer?.setScale(1);
+    });
+    achHit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      SoundSystem.getInstance().playButtonClick();
+      if (this.missionPanelContainer.visible) {
+        this.missionPanelContainer.setVisible(false);
+      }
+      if (this.achievementPanelContainer) {
+        const nextVis = !this.achievementPanelContainer.visible;
+        if (nextVis) this.rebuildAchievementPanel();
+        this.achievementPanelContainer.setVisible(nextVis);
+      }
+    });
+
+    // Top-Right Crystal Counter Pill (💎 Crystals)
+    const crystalPill = this.add.graphics();
+    crystalPill.setDepth(302);
+    crystalPill.setScrollFactor(0);
+    crystalPill.fillStyle(0x0b152a, 0.96);
+    crystalPill.fillRoundedRect(width - 252, 13, 98, 30, 15);
+    crystalPill.lineStyle(1.6, 0x38bdf8, 0.95);
+    crystalPill.strokeRoundedRect(width - 252, 13, 98, 30, 15);
+
+    this.hudCrystalText = this.add.text(width - 203, 28, `💎 ${ShopManager.getInstance().crystals}`, {
       fontSize: '13px',
       fontStyle: 'bold',
-      color: '#f59e0b',
+      color: '#e0f2fe',
     }).setOrigin(0.5);
-    this.hudObjectiveText.setDepth(301);
-    this.hudObjectiveText.setScrollFactor(0);
+    this.hudCrystalText.setDepth(303);
+    this.hudCrystalText.setScrollFactor(0);
 
-    // Diagnostic hint on top right
-    const diagHint = this.add.text(width - 20, 28, 'Press [D] for Diagnostics', {
-      fontSize: '11px',
-      color: '#64748b',
-    }).setOrigin(1, 0.5);
-    diagHint.setDepth(301);
-    diagHint.setScrollFactor(0);
+    // Top-Right Icon Buttons: Mission 📋, Contrast ⚙️, Pause ⏸️
+    const missionBtn = this.add.container(width - 126, 28);
+    missionBtn.setDepth(303);
+    missionBtn.setScrollFactor(0);
+    const missionCircle = this.add.circle(0, 0, 16, 0x0f1f3d, 0.96);
+    missionCircle.setStrokeStyle(1.6, 0x38bdf8);
+    missionCircle.setInteractive({ useHandCursor: true });
+    const missionIcon = this.add.text(0, 0, '📋', { fontSize: '14px' }).setOrigin(0.5);
+    missionBtn.add([missionCircle, missionIcon]);
 
-    // Mission Panel Box (Top Left under bar)
-    this.missionPanelContainer = this.add.container(20, 70);
-    this.missionPanelContainer.setDepth(300);
+    const settingsBtn = this.add.container(width - 84, 28);
+    settingsBtn.setDepth(303);
+    settingsBtn.setScrollFactor(0);
+    const settingsCircle = this.add.circle(0, 0, 16, 0x0f1f3d, 0.96);
+    settingsCircle.setStrokeStyle(1.6, 0x34d399);
+    settingsCircle.setInteractive({ useHandCursor: true });
+    const settingsIcon = this.add.text(0, 0, '⚙️', { fontSize: '14px' }).setOrigin(0.5);
+    settingsBtn.add([settingsCircle, settingsIcon]);
+
+    settingsCircle.on('pointerover', () => settingsCircle.setFillStyle(0x065f46));
+    settingsCircle.on('pointerout', () => settingsCircle.setFillStyle(0x0f1f3d));
+    settingsCircle.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      SoundSystem.getInstance().playButtonClick();
+      window.dispatchEvent(new CustomEvent('open-clinical-settings'));
+    });
+
+    const pauseBtn = this.add.container(width - 42, 28);
+    pauseBtn.setDepth(303);
+    pauseBtn.setScrollFactor(0);
+    const pauseCircle = this.add.circle(0, 0, 16, 0x0f1f3d, 0.96);
+    pauseCircle.setStrokeStyle(1.6, 0x38bdf8);
+    pauseCircle.setInteractive({ useHandCursor: true });
+    const pauseIcon = this.add.text(0, 0, '⏸️', { fontSize: '13px' }).setOrigin(0.5);
+    pauseBtn.add([pauseCircle, pauseIcon]);
+
+    pauseCircle.on('pointerover', () => pauseCircle.setFillStyle(0x1e3a8a));
+    pauseCircle.on('pointerout', () => pauseCircle.setFillStyle(0x0f1f3d));
+    pauseCircle.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      this.togglePause();
+    });
+
+    // Collapsible Mission Panel Box (Top Right under Mission toggle)
+    this.missionPanelContainer = this.add.container(width - 145, 118);
+    this.missionPanelContainer.setDepth(350);
     this.missionPanelContainer.setScrollFactor(0);
 
-    const panelBg = this.add.rectangle(120, 50, 240, 90, 0x0f172a, 0.92);
-    panelBg.setStrokeStyle(1, 0x334155);
+    const panelBg = this.add.rectangle(0, 0, 260, 112, 0x081022, 0.95);
+    panelBg.setStrokeStyle(1.8, 0x38bdf8);
 
-    const panelHeader = this.add.text(12, 12, '📋 MISSION OBJECTIVES', {
+    const panelHeader = this.add.text(-118, -46, '📋 OBJETIVOS DE LA MISIÓN', {
       fontSize: '11px',
       fontStyle: 'bold',
       color: '#38bdf8',
     });
 
     this.missionPanelContainer.add([panelBg, panelHeader]);
+    this.missionPanelContainer.setVisible(false);
 
-    // Toast Banner (Bottom Center)
-    this.statusToastText = this.add.text(width / 2, height - 32, '', {
-      fontSize: '14px',
+    this.achievementPanelContainer = this.add.container(width - 200, 198);
+    this.achievementPanelContainer.setDepth(355);
+    this.achievementPanelContainer.setScrollFactor(0);
+    this.achievementPanelContainer.setVisible(false);
+    this.rebuildAchievementPanel();
+
+    missionCircle.on('pointerover', () => missionCircle.setFillStyle(0x1e3a8a));
+    missionCircle.on('pointerout', () => missionCircle.setFillStyle(0x0f1f3d));
+    missionCircle.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      if (this.achievementPanelContainer?.visible) {
+        this.achievementPanelContainer.setVisible(false);
+      }
+      const isVis = !this.missionPanelContainer.visible;
+      this.missionPanelContainer.setVisible(isVis);
+      SoundSystem.getInstance().playButtonClick();
+    });
+
+    // Bottom-Center Compact Active Objective Pill
+    this.hudObjectiveText = this.add.text(width / 2, height - 24, '🎯 Explorar el planeta', {
+      fontSize: '12px',
+      fontStyle: 'bold',
+      color: '#fde047',
+      backgroundColor: '#071022',
+      padding: { x: 14, y: 6 },
+    }).setOrigin(0.5);
+    this.hudObjectiveText.setStroke('#0ea5e9', 2);
+    this.hudObjectiveText.setDepth(305);
+    this.hudObjectiveText.setScrollFactor(0);
+
+    // Toast Banner (Above Bottom Objective Pill)
+    this.statusToastText = this.add.text(width / 2, height - 62, '', {
+      fontSize: '13px',
       fontStyle: 'bold',
       color: '#f8fafc',
-      backgroundColor: '#0f172a',
-      padding: { x: 16, y: 8 },
+      backgroundColor: '#091326',
+      padding: { x: 16, y: 7 },
     }).setOrigin(0.5);
-    this.statusToastText.setDepth(300);
+    this.statusToastText.setStroke('#38bdf8', 1.5);
+    this.statusToastText.setDepth(310);
     this.statusToastText.setScrollFactor(0);
     this.statusToastText.setVisible(false);
 
-    // Weapon / Attack Button on HUD (Bottom Right)
-    this.hudWeaponBtnContainer = this.add.container(width - 110, height - 48);
+    // Bottom-Left Quick Return to Planet Map Button (◀ Mapa)
+    const backMapBtn = this.add.container(76, height - 28);
+    backMapBtn.setDepth(350);
+    backMapBtn.setScrollFactor(0);
+    const backBg = this.add.rectangle(0, 0, 120, 34, 0x091326, 0.92);
+    backBg.setStrokeStyle(1.6, 0x38bdf8);
+    backBg.setInteractive({ useHandCursor: true });
+    const backTxt = this.add.text(0, 0, '◀ Mapa', {
+      fontSize: '13px',
+      fontStyle: 'bold',
+      color: '#38bdf8',
+    }).setOrigin(0.5);
+    backMapBtn.add([backBg, backTxt]);
+
+    backBg.on('pointerover', () => backBg.setFillStyle(0x1e293b));
+    backBg.on('pointerout', () => backBg.setFillStyle(0x091326));
+    backBg.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      pointer.event.stopPropagation();
+      SoundSystem.getInstance().playButtonClick();
+      this.scene.start('PlanetSelectScene', { unlockedPlanets: this.unlockedPlanets });
+    });
+
+    // Bottom-Right Sleek Arcade Weapon Button (🔫 DISPARAR [ESPACIO])
+    this.hudWeaponBtnContainer = this.add.container(width - 108, height - 32);
     this.hudWeaponBtnContainer.setDepth(350);
     this.hudWeaponBtnContainer.setScrollFactor(0);
 
-    const weaponBg = this.add.rectangle(0, 0, 170, 48, 0xd97706, 0.95);
-    weaponBg.setStrokeStyle(2.5, 0xfbbf24);
+    const weaponBg = this.add.rectangle(0, 0, 184, 42, 0xd97706, 0.95);
+    weaponBg.setStrokeStyle(2, 0xfbbf24);
     weaponBg.setInteractive({ useHandCursor: true });
 
-    const weaponText = this.add.text(0, 0, '💥 DISPARAR 👉', {
-      fontSize: '14px',
+    const weaponText = this.add.text(0, 0, '💥 DISPARAR [ESPACIO]', {
+      fontSize: '12px',
       fontStyle: 'bold',
       color: '#ffffff',
     }).setOrigin(0.5);
@@ -334,6 +651,7 @@ export class GameplayScene extends Phaser.Scene {
     this.targetCrystals = [];
     this.enemies = [];
     this.powerups = [];
+    this.sceneryObjects = [];
 
     // Ground Y baseline and vertical walking corridor on Space Grass Meadow
     const groundY = 530;
@@ -356,7 +674,7 @@ export class GameplayScene extends Phaser.Scene {
     const beacon = new InteractiveObject(this, 'beacon', 180, groundY, 'spaceship_beacon', '🚀 Spaceship');
     const cell1 = new InteractiveObject(this, 'cell_1', 1100, groundY, 'power_cell', '⚡ Power Cell #1');
     const cell2 = new InteractiveObject(this, 'cell_2', 1650, groundY, 'power_cell', '⚡ Power Cell #2');
-    const socket = new InteractiveObject(this, 'socket', 2050, groundY, 'power_socket', '🔌 Power Socket');
+    const socket = new InteractiveObject(this, 'socket', 2050, groundY, 'power_socket', '⚡ ALTAR DE ENERGÍA (DEPOSITAR AQUÍ)');
     const gate = new InteractiveObject(this, 'gate', 2220, groundY, 'energy_gate', '🔒 Energy Gate');
     const telepad = new InteractiveObject(this, 'telepad', 2380, groundY, 'teleport_pad', '🌀 Enter Sector');
 
@@ -399,7 +717,7 @@ export class GameplayScene extends Phaser.Scene {
       ],
     };
 
-    const npc = new NPCEntity(this, 'ally_npc', 550, groundY, npcDialogue.name, npcDialogue);
+    const npc = new NPCEntity(this, 'ally_npc', 550, groundY, npcDialogue.name, npcDialogue, this.planetIndex);
     this.npcs.push(npc);
     this.dichopticObjects.push(npc);
 
@@ -413,7 +731,7 @@ export class GameplayScene extends Phaser.Scene {
       const shape = crystalShapes[i % crystalShapes.length];
       const cx = crystalXStart + i * crystalSpacing;
       const cy = groundY + (i % 2 === 0 ? -15 : 15);
-      const target = new TargetEntity(this, `c_${i + 1}`, cx, cy, shape, GameConfig.clinical.amblyopicEye);
+      const target = new TargetEntity(this, `c_${i + 1}`, cx, cy, shape, 'BOTH');
       this.targetCrystals.push(target);
       this.dichopticObjects.push(target);
     }
@@ -453,646 +771,736 @@ export class GameplayScene extends Phaser.Scene {
     this.sessionManager.startNextTrial(crystalTargetsData);
 
     this.updateMissionHUD();
+
+    // Trigger spaceship landing sequence with explorer inside
+    this.triggerRocketLandingSequence();
   }
 
   private buildTerrainDecoration(): void {
     const planetNum = this.planetIndex % 8;
 
-    // Custom scenery sets per planet
-    let sceneryTypes: ContextObjectType[] = [];
+    let tallScenery: ContextObjectType[] = [];
+    let lowScenery: ContextObjectType[] = [];
 
     switch (planetNum) {
       case 0: // Earth-like Lush Green Fields
-        sceneryTypes = ['alien_spore_tree', 'bioluminescent_plant', 'stardust_mushroom', 'crystal_rock'];
+        tallScenery = ['alien_spore_tree', 'tree', 'nebula_willow'];
+        lowScenery = ['glowing_flower', 'cosmic_fern', 'bioluminescent_plant', 'stardust_mushroom', 'space_bush', 'bioluminescent_bush', 'crystal_shrub'];
         break;
-      case 1: // Golden Desert Dunes & Cacti
-        sceneryTypes = ['lunar_boulder', 'crater', 'space_pillar', 'candy_spire'];
+      case 1: // Golden Desert Dunes
+        tallScenery = ['space_pillar', 'candy_spire'];
+        lowScenery = ['fire_cactus', 'glowing_flower', 'lunar_boulder', 'crater', 'crystal_shrub', 'space_bush'];
         break;
       case 2: // Purple Crystal Caverns
-        sceneryTypes = ['crystal_rock', 'stardust_mushroom', 'bioluminescent_plant', 'space_pillar'];
+        tallScenery = ['crystal_tree', 'nebula_willow'];
+        lowScenery = ['glowing_flower', 'crystal_rock', 'stardust_mushroom', 'bioluminescent_bush', 'crystal_shrub', 'cosmic_fern'];
         break;
       case 3: // Electrified Cyber Grid
-        sceneryTypes = ['space_pillar', 'satellite_dish', 'geometric_decor', 'crater'];
+        tallScenery = ['space_pillar', 'satellite_dish'];
+        lowScenery = ['cosmic_fern', 'crystal_shrub', 'geometric_decor', 'crater', 'glowing_flower'];
         break;
       case 4: // Cosmic Asteroid & Ice
-        sceneryTypes = ['crater', 'lunar_boulder', 'crystal_rock', 'space_pillar'];
+        tallScenery = ['crystal_tree', 'space_pillar'];
+        lowScenery = ['ice_bloom', 'crater', 'lunar_boulder', 'crystal_rock', 'bioluminescent_bush', 'glowing_flower'];
         break;
       case 5: // Abyssal Void & Dark Matter
-        sceneryTypes = ['space_pillar', 'crystal_rock', 'jelly_mound', 'candy_spire'];
+        tallScenery = ['nebula_willow', 'space_pillar'];
+        lowScenery = ['glowing_flower', 'bioluminescent_bush', 'crystal_rock', 'jelly_mound', 'cosmic_fern'];
         break;
       case 6: // Robotic Industrial Factory
-        sceneryTypes = ['satellite_dish', 'space_pillar', 'geometric_decor', 'crater'];
+        tallScenery = ['satellite_dish', 'space_pillar'];
+        lowScenery = ['cosmic_fern', 'crystal_shrub', 'geometric_decor', 'crater', 'glowing_flower'];
         break;
       case 7: // Magma & Plasma Core
       default:
-        sceneryTypes = ['crater', 'space_pillar', 'lunar_boulder', 'crystal_rock'];
+        tallScenery = ['space_pillar', 'candy_spire'];
+        lowScenery = ['fire_cactus', 'crater', 'lunar_boulder', 'crystal_rock', 'crystal_shrub', 'glowing_flower'];
         break;
     }
 
-    // Place 50 scenery items distributed along the 3200px level ON TOP of Space Grass (Y: 460 to 580)
-    for (let i = 0; i < 50; i++) {
-      const type = sceneryTypes[i % sceneryTypes.length];
-      const x = 120 + i * 60 + Phaser.Math.Between(-20, 20);
-      const y = Phaser.Math.Between(460, 580);
+    // Key interaction and structure X locations to keep clear
+    const keyLocations = [100, 180, 280, 550, 700, 750, 1200, 1250, 1800, 1950, 2050, 2200, 2220, 2350, 2450, 2800];
 
-      // Leave clear walking spaces near key interaction points and tutorial signs
-      if (
-        Math.abs(x - 180) < 60 ||
-        Math.abs(x - 550) < 60 ||
-        Math.abs(x - 2050) < 80 ||
-        Math.abs(x - 2220) < 80 ||
-        (this.planetIndex === 0 && (
-          Math.abs(x - 280) < 80 ||
-          Math.abs(x - 750) < 80 ||
-          Math.abs(x - 1250) < 80 ||
-          Math.abs(x - 1800) < 80 ||
-          Math.abs(x - 2350) < 80
-        ))
-      ) {
-        continue;
-      }
+    const isNearKeyLocation = (x: number, radius: number = 75): boolean => {
+      return keyLocations.some((loc) => Math.abs(x - loc) < radius);
+    };
 
-      const decor = new ContextObject(this, x, y, type, 'BOTH');
+    // 1. BACKGROUND RIDGE TREES / SPIRES (Y: 410 to 424, depth: 60 - behind player)
+    let tallIdx = 0;
+    for (let x = 90; x < 3120; x += 135) {
+      const actualX = x + Phaser.Math.Between(-12, 12);
+      if (isNearKeyLocation(actualX, 95)) continue;
+
+      const type = tallScenery[tallIdx % tallScenery.length];
+      tallIdx++;
+
+      const y = Phaser.Math.Between(410, 424);
+      const decor = new ContextObject(this, actualX, y, type, 'BOTH');
+      const go = decor.getPhaserGameObject() as Phaser.GameObjects.Container;
+      if (go) go.setDepth(60);
+
       this.dichopticObjects.push(decor);
+      this.sceneryObjects.push(decor);
+    }
+
+    // 2. PATH-SIDE UPPER FLORA & CRYSTALS (Y: 462 to 476, depth: 110)
+    let lowIdx = 0;
+    for (let x = 110; x < 3100; x += 115) {
+      const actualX = x + Phaser.Math.Between(-10, 10);
+      if (isNearKeyLocation(actualX, 75)) continue;
+
+      const type = lowScenery[lowIdx % lowScenery.length];
+      lowIdx++;
+
+      const y = Phaser.Math.Between(462, 476);
+      const decor = new ContextObject(this, actualX, y, type, 'BOTH');
+      const go = decor.getPhaserGameObject() as Phaser.GameObjects.Container;
+      if (go) go.setDepth(110);
+
+      this.dichopticObjects.push(decor);
+      this.sceneryObjects.push(decor);
+    }
+
+    // 3. PATH-SIDE FOREGROUND FLORA & ROCKS (Y: 568 to 582, depth: 245)
+    for (let x = 160; x < 3050; x += 135) {
+      const actualX = x + Phaser.Math.Between(-12, 12);
+      if (isNearKeyLocation(actualX, 70)) continue;
+
+      const type = lowScenery[lowIdx % lowScenery.length];
+      lowIdx++;
+
+      const y = Phaser.Math.Between(568, 582);
+      const decor = new ContextObject(this, actualX, y, type, 'BOTH');
+      const go = decor.getPhaserGameObject() as Phaser.GameObjects.Container;
+      if (go) go.setDepth(245);
+
+      this.dichopticObjects.push(decor);
+      this.sceneryObjects.push(decor);
+    }
+
+    // 4. FOREGROUND BASALT CLIFF RIM CLUSTERS (Purple Crystals & Spotted Mushrooms along Y: 616..636)
+    const rimTypes: ContextObjectType[] =
+      planetNum === 0 || planetNum === 2
+        ? ['crystal_rock', 'stardust_mushroom', 'crystal_shrub']
+        : ['crystal_rock', 'crystal_shrub', 'stardust_mushroom'];
+    for (let x = 140; x < 3080; x += 210) {
+      const rx = x + Phaser.Math.Between(-20, 20);
+      const ry = Phaser.Math.Between(618, 636);
+      const rType = rimTypes[Math.floor(x / 210) % rimTypes.length];
+      const rimDecor = new ContextObject(this, rx, ry, rType, 'BOTH');
+      const go = rimDecor.getPhaserGameObject() as Phaser.GameObjects.Container;
+      if (go) go.setDepth(260);
+      this.dichopticObjects.push(rimDecor);
+      this.sceneryObjects.push(rimDecor);
     }
   }
 
   private buildTutorialSigns(): void {
     if (this.planetIndex !== 0) return;
 
-    const groundY = 530;
+    // Place sleek floating glass holographic tutorial cards below the top HUD bar (camera scrollY ~ 140 -> screen Y ~ 71..197)
+    const signCenterY = 274;
 
     const signs = [
       {
-        x: 280,
-        title: '🛰️ CONTROLES DE MOVIMIENTO',
+        x: 345,
+        icon: '🎮',
+        title: 'Controles de Movimiento',
         lines: [
           '• Toca / Clic en el suelo para moverte',
-          '• Teclas [A] [D] / [◄] [►] en el teclado',
+          '• Teclas [A] [D] / [◄] [►] para desplazarte',
           '• Pulsa [SALTO] o [W] / [▲] para saltar',
         ],
       },
       {
-        x: 750,
-        title: '👉 DISPARO DEDO-PISTOLA',
+        x: 825,
+        icon: '🔫',
+        title: 'Disparo Dedo-Pistola',
         lines: [
-          '• Pulsa [DISPARAR 👉] o Tecla [ESPACIO]',
+          '• Pulsa [DISPARAR] o tecla [ESPACIO]',
           '• Apunta con los dedos estilo Cuphead (👉/👈)',
           '• El láser dispara a donde estés mirando',
         ],
       },
       {
-        x: 1250,
-        title: '🔥 SOBRECALENTAMIENTO',
+        x: 1310,
+        icon: '🔥',
+        title: 'Sobrecalentamiento',
         lines: [
-          '• ¡Cuidado! Tras 10 disparos continuos...',
-          '• El arma se calienta por 3 segundos (🔥)',
-          '• ¡Controla el ritmo para evitar bloqueos!',
+          '• ¡Cuidado! Tras disparos continuos...',
+          '• El arma se enfría por 3 segundos (⚡)',
+          '• Vigila tu barra de energía superior',
         ],
       },
       {
-        x: 1800,
-        title: '⚡ MISIONES Y ENERGÍA',
+        x: 1810,
+        icon: '⚡',
+        title: 'Misiones y Energía',
         lines: [
-          '• Habla con el Aliado (💬) en la base',
-          '• Encuentra las Células de Energía (⚡)',
-          '• Conéctalas al Enchufe del Portal',
+          '• Habla con el Capitán Zog (!) en la base',
+          '• Encuentra las 2 Células de Energía (⚡)',
+          '• Conéctalas al Altar del Portal',
         ],
       },
       {
-        x: 2350,
-        title: '👾 ENEMIGOS Y CRISTALES',
+        x: 2330,
+        icon: '💎',
+        title: 'Enemigos y Cristales',
         lines: [
-          '• Elimina monstruos con tu láser frontal',
-          '• Recoge Cristales para recuperar salud',
-          '• ¡Entra al Portal para completar la prueba!',
+          '• Elimina enemigos con tu láser frontal',
+          '• Recoge Cristales para ganar mejoras',
+          '• ¡Regresa a tu Nave al completar todo!',
         ],
       },
     ];
 
     signs.forEach((s) => {
-      this.createSpaceSign(s.x, groundY, s.title, s.lines);
+      this.createSpaceSign(s.x, signCenterY, s.icon, s.title, s.lines);
     });
   }
 
-  private createSpaceSign(x: number, groundY: number, title: string, lines: string[]): void {
-    const container = this.add.container(x, groundY);
-    container.setDepth(200);
+  private createSpaceSign(x: number, centerY: number, icon: string, title: string, lines: string[]): void {
+    const container = this.add.container(x, centerY);
+    container.setDepth(170);
 
-    const panelWidth = 285;
-    const panelHeight = 135;
-    const poleHeight = 75;
-    const panelTopY = -poleHeight - panelHeight;
+    const panelWidth = 372;
+    const panelHeight = 126;
 
     const graphics = this.add.graphics();
+    // Soft ambient outer cyan glow
+    graphics.lineStyle(5, 0x0ea5e9, 0.18);
+    graphics.strokeRoundedRect(-panelWidth / 2 - 2, -panelHeight / 2 - 2, panelWidth + 4, panelHeight + 4, 14);
 
-    // 1. Metallic Pole Ground Stand
-    graphics.fillStyle(0x475569, 1);
-    graphics.fillRect(-20, -4, 40, 7); // Base plate
-    graphics.fillStyle(0x94a3b8, 1);
-    graphics.fillRect(-5, -poleHeight - 12, 10, poleHeight + 12); // Vertical post
-    graphics.fillStyle(0x64748b, 1);
-    graphics.fillRect(-2, -poleHeight - 12, 4, poleHeight + 12); // Metallic shine
+    // Translucent Midnight Glass Card
+    graphics.fillStyle(0x071024, 0.84);
+    graphics.fillRoundedRect(-panelWidth / 2, -panelHeight / 2, panelWidth, panelHeight, 12);
+    graphics.lineStyle(2, 0x38bdf8, 0.92);
+    graphics.strokeRoundedRect(-panelWidth / 2, -panelHeight / 2, panelWidth, panelHeight, 12);
 
-    // 2. White Sci-Fi Space Panel (Cartel Espacial Blanco)
-    // Cyan High-Tech Outer Glow
-    graphics.fillStyle(0x38bdf8, 0.45);
-    graphics.fillRoundedRect(-panelWidth / 2 - 4, panelTopY - 4, panelWidth + 8, panelHeight + 8, 14);
-
-    // Pure White Main Panel
-    graphics.fillStyle(0xffffff, 0.98);
-    graphics.fillRoundedRect(-panelWidth / 2, panelTopY, panelWidth, panelHeight, 12);
-
-    // Top Blue Header Stripe
-    graphics.fillStyle(0x0284c7, 1);
-    graphics.fillRoundedRect(-panelWidth / 2, panelTopY, panelWidth, 30, { tl: 12, tr: 12, bl: 0, br: 0 });
-
-    // Panel Outer Outline
-    graphics.lineStyle(2.5, 0x0284c7, 1);
-    graphics.strokeRoundedRect(-panelWidth / 2, panelTopY, panelWidth, panelHeight, 12);
-
-    // Flashing Top Beacon Light
-    graphics.fillStyle(0x38bdf8, 1);
-    graphics.fillCircle(0, panelTopY - 7, 6);
-    graphics.fillStyle(0xffffff, 1);
-    graphics.fillCircle(0, panelTopY - 7, 3);
+    // Subtle top cyan accent bar
+    graphics.fillStyle(0x38bdf8, 0.95);
+    graphics.fillRect(-panelWidth / 2 + 24, -panelHeight / 2, panelWidth - 48, 2.5);
 
     container.add(graphics);
 
-    // 3. Header Title (White on Deep Blue Bar)
-    const titleText = this.add.text(0, panelTopY + 15, title, {
-      fontSize: '13px',
+    // Header Icon + Bold Title
+    const headerContainer = this.add.container(0, -panelHeight / 2 + 24);
+    const iconBadge = this.add.text(-132, 0, icon, { fontSize: '20px' }).setOrigin(0.5);
+    const titleText = this.add.text(10, 0, title, {
+      fontSize: '15px',
       fontStyle: 'bold',
       color: '#ffffff',
-      align: 'center',
     }).setOrigin(0.5);
-    container.add(titleText);
+    headerContainer.add([iconBadge, titleText]);
+    container.add(headerContainer);
 
-    // 4. Body Content (Deep Navy Text on White Background)
+    // Crisp Readable Bullet Lines
     lines.forEach((line, idx) => {
-      const lineText = this.add.text(-panelWidth / 2 + 12, panelTopY + 42 + idx * 28, line, {
+      const lineText = this.add.text(-panelWidth / 2 + 28, -12 + idx * 24, line, {
         fontSize: '12px',
-        fontStyle: 'bold',
-        color: '#0f172a',
-        wordWrap: { width: panelWidth - 24 },
-      });
+        color: '#e2e8f0',
+      }).setOrigin(0, 0.5);
       container.add(lineText);
     });
   }
 
   private buildWorldEnvironmentGraphics(): void {
     const worldW = this.worldWidth; // 3200
-    const worldH = this.worldHeight; // 800
     const planetNum = this.planetIndex % 8;
 
-    // 1. Cosmic Sky, Nebulae, Distant Planets & Twinkling Starfield Layer
+    // Color themes tailored per planet, led by Twilight Cosmic Violet-Blue on Planet 1
+    let skyTop = 0x06091b;
+    let skyMid = 0x131138;
+    let skyHorizon = 0x2b1d52;
+    let nebGlowA = 0x3b82f6;
+    let nebGlowB = 0xa855f7;
+    let horizonWarmGlow = 0xf59e0b;
+    let planetDiscColor = 0x2563eb;
+    let planetLightColor = 0x60a5fa;
+    let mtnFarColor = 0x1e1842;
+    let mtnNearColor = 0x2c2052;
+    let mtnRimColor = 0xf59e0b;
+    let groundBaseColor = 0x1e243e;
+    let groundHillColor = 0x283254;
+    let groundPatchColor = 0x2c4b4e;
+    let roadBaseColor = 0x334155;
+    let roadTileColor = 0x475569;
+    let cliffFaceColor = 0x0f172a;
+    let cliffRimColor = 0x38bdf8;
+    let terraceColor = 0x38bdf8;
+
+    if (planetNum === 1) {
+      skyTop = 0x140b1c; skyMid = 0x36172c; skyHorizon = 0x6b2c2a;
+      nebGlowA = 0xf59e0b; nebGlowB = 0xf97316; horizonWarmGlow = 0xfde047;
+      planetDiscColor = 0xd97706; planetLightColor = 0xfbbf24;
+      mtnFarColor = 0x3f1f21; mtnNearColor = 0x5c2b21; mtnRimColor = 0xfbbf24;
+      groundBaseColor = 0x4b2a19; groundHillColor = 0x6b3a1f; groundPatchColor = 0x854d27;
+      roadBaseColor = 0x78350f; roadTileColor = 0x92400e; cliffRimColor = 0xf59e0b; terraceColor = 0xf59e0b;
+    } else if (planetNum === 2) {
+      skyTop = 0x09061a; skyMid = 0x1f1142; skyHorizon = 0x421b63;
+      nebGlowA = 0xc084fc; nebGlowB = 0xe879f9; horizonWarmGlow = 0xf472b6;
+      planetDiscColor = 0x7e22ce; planetLightColor = 0xc084fc;
+      mtnFarColor = 0x261242; mtnNearColor = 0x3c1c61; mtnRimColor = 0xe879f9;
+      groundBaseColor = 0x28183b; groundHillColor = 0x382252; groundPatchColor = 0x4c2b6e;
+      roadBaseColor = 0x3b2854; roadTileColor = 0x583c7a; cliffRimColor = 0xc084fc; terraceColor = 0xc084fc;
+    } else if (planetNum === 3) {
+      skyTop = 0x040914; skyMid = 0x0c1b36; skyHorizon = 0x142c54;
+      nebGlowA = 0x38bdf8; nebGlowB = 0x6366f1; horizonWarmGlow = 0x38bdf8;
+      planetDiscColor = 0x0284c7; planetLightColor = 0x38bdf8;
+      mtnFarColor = 0x101d38; mtnNearColor = 0x1a2d52; mtnRimColor = 0x38bdf8;
+      groundBaseColor = 0x152238; groundHillColor = 0x1e2f4d; groundPatchColor = 0x243b61;
+      roadBaseColor = 0x1e293b; roadTileColor = 0x334155; cliffRimColor = 0x38bdf8; terraceColor = 0x818cf8;
+    } else if (planetNum === 4) {
+      skyTop = 0x061024; skyMid = 0x102247; skyHorizon = 0x1e3b6e;
+      nebGlowA = 0x7dd3fc; nebGlowB = 0xa78bfa; horizonWarmGlow = 0x7dd3fc;
+      planetDiscColor = 0x38bdf8; planetLightColor = 0xbae6fd;
+      mtnFarColor = 0x16294d; mtnNearColor = 0x223c69; mtnRimColor = 0x93c5fd;
+      groundBaseColor = 0x1c2c4a; groundHillColor = 0x253b61; groundPatchColor = 0x2f4d7a;
+      roadBaseColor = 0x334155; roadTileColor = 0x475569; cliffRimColor = 0x7dd3fc; terraceColor = 0x93c5fd;
+    } else if (planetNum === 5) {
+      skyTop = 0x080412; skyMid = 0x1c0d30; skyHorizon = 0x36144a;
+      nebGlowA = 0xa855f7; nebGlowB = 0xf43f5e; horizonWarmGlow = 0xf43f5e;
+      planetDiscColor = 0x9333ea; planetLightColor = 0xe879f9;
+      mtnFarColor = 0x220f38; mtnNearColor = 0x361754; mtnRimColor = 0xf43f5e;
+      groundBaseColor = 0x231536; groundHillColor = 0x311d4a; groundPatchColor = 0x422461;
+      roadBaseColor = 0x2e2142; roadTileColor = 0x473266; cliffRimColor = 0xf43f5e; terraceColor = 0xe879f9;
+    } else if (planetNum === 6) {
+      skyTop = 0x0b0b0e; skyMid = 0x1f1916; skyHorizon = 0x3b2619;
+      nebGlowA = 0xf97316; nebGlowB = 0xfacc15; horizonWarmGlow = 0xf97316;
+      planetDiscColor = 0xea580c; planetLightColor = 0xfbbf24;
+      mtnFarColor = 0x241d1a; mtnNearColor = 0x382c26; mtnRimColor = 0xf97316;
+      groundBaseColor = 0x292524; groundHillColor = 0x383230; groundPatchColor = 0x44403c;
+      roadBaseColor = 0x3f3f46; roadTileColor = 0x52525b; cliffRimColor = 0xf97316; terraceColor = 0xf97316;
+    } else if (planetNum === 7) {
+      skyTop = 0x120404; skyMid = 0x2e0b0b; skyHorizon = 0x591510;
+      nebGlowA = 0xef4444; nebGlowB = 0xf97316; horizonWarmGlow = 0xfbbf24;
+      planetDiscColor = 0xdc2626; planetLightColor = 0xf97316;
+      mtnFarColor = 0x290d0d; mtnNearColor = 0x451515; mtnRimColor = 0xf97316;
+      groundBaseColor = 0x2b1414; groundHillColor = 0x3d1c1c; groundPatchColor = 0x52211d;
+      roadBaseColor = 0x3b2222; roadTileColor = 0x542e2e; cliffRimColor = 0xf97316; terraceColor = 0xfbbf24;
+    }
+
+    // 0. Fixed Screen-Space Cosmic Twilight Sky Gradient & Giant Upper-Right Blue Planet Moon
+    const fixedSkyG = this.add.graphics();
+    fixedSkyG.setDepth(0);
+    fixedSkyG.setScrollFactor(0);
+    const screenW = this.scale.width;
+
+    // Multi-band twilight gradient
+    fixedSkyG.fillStyle(skyTop, 1);
+    fixedSkyG.fillRect(0, 0, screenW, 180);
+    fixedSkyG.fillStyle(skyMid, 0.95);
+    fixedSkyG.fillRect(0, 140, screenW, 180);
+    fixedSkyG.fillStyle(skyHorizon, 0.9);
+    fixedSkyG.fillRect(0, 260, screenW, 180);
+
+    // Subtle Nebula Glow Clouds & Horizon Sunset Warm Haze
+    fixedSkyG.fillStyle(nebGlowA, 0.14);
+    fixedSkyG.fillEllipse(screenW * 0.25, 130, 460, 200);
+    fixedSkyG.fillStyle(nebGlowB, 0.14);
+    fixedSkyG.fillEllipse(screenW * 0.65, 190, 520, 220);
+    fixedSkyG.fillStyle(horizonWarmGlow, 0.22);
+    fixedSkyG.fillEllipse(screenW * 0.5, 405, screenW * 1.1, 130);
+
+    // Giant Glowing Cratered Blue Planet-Moon in Upper Right Sky (matching reference)
+    const moonX = screenW * 0.77;
+    const moonY = 90;
+    fixedSkyG.fillStyle(planetLightColor, 0.12);
+    fixedSkyG.fillCircle(moonX, moonY, 128);
+    fixedSkyG.fillStyle(planetLightColor, 0.18);
+    fixedSkyG.fillCircle(moonX, moonY, 108);
+    fixedSkyG.fillStyle(planetDiscColor, 0.96);
+    fixedSkyG.fillCircle(moonX, moonY, 92);
+    // Crescent Shadow Shading on Lower-Left of Planet
+    fixedSkyG.fillStyle(0x0b1026, 0.45);
+    fixedSkyG.fillCircle(moonX - 18, moonY + 14, 78);
+    // Bright Crescent Highlight on Upper-Left
+    fixedSkyG.fillStyle(planetLightColor, 0.8);
+    fixedSkyG.fillCircle(moonX - 10, moonY - 12, 74);
+    // Craters
+    fixedSkyG.fillStyle(0x1e3a8a, 0.45);
+    fixedSkyG.fillCircle(moonX - 32, moonY - 18, 16);
+    fixedSkyG.fillCircle(moonX + 18, moonY - 26, 22);
+    fixedSkyG.fillCircle(moonX - 8, moonY + 24, 14);
+    fixedSkyG.fillCircle(moonX + 34, moonY + 18, 11);
+
+    // 1. Parallax Starfield & 4-Point Sparkle Cross Stars (Depth 2, Scroll 0.08)
     const skyEnv = new EnvironmentObject(this, 0, 0, (g) => {
-      // Theme Sky Colors
-      let nebColor1 = 0x3b0764;
-      let nebColor2 = 0x0284c7;
-      let nebColor3 = 0x831843;
-      let planetColor = 0x0e7490;
-      let ringColor = 0x67e8f9;
-
-      if (planetNum === 1) { // Desert
-        nebColor1 = 0x7c2d12; nebColor2 = 0xb45309; nebColor3 = 0x78350f;
-        planetColor = 0xd97706; ringColor = 0xfde047;
-      } else if (planetNum === 2) { // Crystal
-        nebColor1 = 0x4c1d95; nebColor2 = 0x581c87; nebColor3 = 0x701a75;
-        planetColor = 0x9333ea; ringColor = 0xe879f9;
-      } else if (planetNum === 3) { // Cyber Grid
-        nebColor1 = 0x0e7490; nebColor2 = 0x155e75; nebColor3 = 0x0369a1;
-        planetColor = 0x0284c7; ringColor = 0x38bdf8;
-      } else if (planetNum === 4) { // Ice Asteroid
-        nebColor1 = 0x1e3a8a; nebColor2 = 0x1e40af; nebColor3 = 0x0369a1;
-        planetColor = 0x0284c7; ringColor = 0xbae6fd;
-      } else if (planetNum === 5) { // Void
-        nebColor1 = 0x311b92; nebColor2 = 0x4a148c; nebColor3 = 0x881337;
-        planetColor = 0x7e22ce; ringColor = 0xf43f5e;
-      } else if (planetNum === 6) { // Robot Factory
-        nebColor1 = 0x451a03; nebColor2 = 0x292524; nebColor3 = 0x78350f;
-        planetColor = 0xeab308; ringColor = 0xf97316;
-      } else if (planetNum === 7) { // Lava Core
-        nebColor1 = 0x7f1d1d; nebColor2 = 0x991b1b; nebColor3 = 0x450a0a;
-        planetColor = 0xef4444; ringColor = 0xfbbf24;
-      }
-
-      // Cosmic Nebulae
-      g.fillStyle(nebColor1, 0.3);
-      g.fillEllipse(600, 150, 450, 220);
-      g.fillStyle(nebColor2, 0.25);
-      g.fillEllipse(1600, 120, 520, 240);
-      g.fillStyle(nebColor3, 0.28);
-      g.fillEllipse(2600, 160, 480, 230);
-
-      // Distant Gas Giant / Sun with Rings
-      g.fillStyle(planetColor, 0.85);
-      g.fillCircle(1400, 140, 58);
-      g.fillStyle(ringColor, 0.95);
-      g.fillCircle(1385, 125, 22);
-      g.lineStyle(6, ringColor, 0.75);
-      g.strokeEllipse(1400, 140, 155, 32);
-
-      // Distant Glowing Moons
-      g.fillStyle(0xe2e8f0, 0.85);
-      g.fillCircle(500, 100, 22);
-      g.fillStyle(ringColor, 0.9);
-      g.fillCircle(2800, 90, 18);
-
-      // Starfield (120 Stars across 3200px)
-      for (let i = 0; i < 120; i++) {
-        const sx = (i * 27 + (i * 13) % 43) % worldW;
-        const sy = (i * 19 + (i * 7) % 31) % 350 + 20;
-        const starSize = (i % 3 === 0) ? 2.5 : 1.5;
-
-        g.fillStyle(0xffffff, 0.85);
+      for (let i = 0; i < 160; i++) {
+        const sx = (i * 41 + (i * 19) % 59) % worldW;
+        const sy = (i * 23 + (i * 11) % 37) % 345 + 16;
+        const starSize = i % 4 === 0 ? 2.2 : 1.3;
+        g.fillStyle(0xffffff, i % 3 === 0 ? 0.95 : 0.65);
         g.fillCircle(sx, sy, starSize);
 
-        if (i % 7 === 0) {
-          g.lineStyle(1, ringColor, 0.8);
-          g.lineBetween(sx - 6, sy, sx + 6, sy);
-          g.lineBetween(sx, sy - 6, sx, sy + 6);
+        // Iconic 4-Point Cross Sparkle Stars
+        if (i % 13 === 0) {
+          g.lineStyle(1.6, 0xbae6fd, 0.9);
+          g.lineBetween(sx - 10, sy, sx + 10, sy);
+          g.lineBetween(sx, sy - 10, sx, sy + 10);
+          g.fillStyle(0xffffff, 1);
+          g.fillCircle(sx, sy, 2.5);
         }
       }
+
+      // Smaller distant twin moons
+      g.fillStyle(0x93c5fd, 0.85);
+      g.fillCircle(420, 96, 18);
+      g.fillStyle(0xfde047, 0.8);
+      g.fillCircle(2450, 88, 15);
     }, 'BOTH');
+    const skyGo = skyEnv.getPhaserGameObject() as Phaser.GameObjects.Container;
+    skyGo.scrollFactorX = 0.08;
+    skyGo.setDepth(2);
     this.dichopticObjects.push(skyEnv);
 
-    // 2. Planet Specific Terrain Ground & Front Bedrock Cliff (Y=390 to Y=800)
-    const groundEnv = new EnvironmentObject(this, 0, 0, (g) => {
-      const meadowTopY = 390;
-      const cliffTopY = 615;
-
-      if (planetNum === 0) {
-        // --- PLANET 1: Earth-like Lush Green Emerald Fields ---
-        g.fillStyle(0x15803d, 0.95); // Deep emerald grass base
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 160) {
-          g.fillStyle(0x047857, 0.4);
-          g.fillEllipse(x + 40, 480, 140, 50);
-          g.fillStyle(0x0e7490, 0.35);
-          g.fillEllipse(x + 120, 540, 120, 40);
-        }
-
-        // Cobblestone Stardust Pathway
-        g.fillStyle(0x0284c7, 0.25);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0x38bdf8, 0.4);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        for (let px = 120; px < worldW - 150; px += 45) {
-          g.fillStyle(0x38bdf8, 0.35);
-          g.fillEllipse(px, 532, 18, 8);
-        }
-
-        // Fresh Green Grass Blades
-        for (let x = 10; x < worldW; x += 18) {
-          const gy = 420 + (x * 7) % 190;
-          const color = (x % 3 === 0) ? 0x22c55e : (x % 3 === 1) ? 0x10b981 : 0x34d399;
-          g.lineStyle(1.5, color, 0.85);
-          g.lineBetween(x, gy, x - 3, gy - 9);
-          g.lineBetween(x + 2, gy, x + 5, gy - 8);
-        }
-
-        // Front Cliff
-        g.fillStyle(0x0f172a, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0x15803d, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0x22c55e, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
-
-        g.lineStyle(2, 0x38bdf8, 0.8);
-        for (let x = 15; x < worldW; x += 22) {
-          g.lineBetween(x, cliffTopY - 4, x - 2, cliffTopY - 12);
-          g.lineBetween(x + 3, cliffTopY - 4, x + 6, cliffTopY - 10);
-        }
-
-      } else if (planetNum === 1) {
-        // --- PLANET 2: Golden Desert Dunes & Sandstone Canyons ---
-        g.fillStyle(0xd97706, 0.95); // Warm golden desert sand base
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 160) {
-          g.fillStyle(0xb45309, 0.45);
-          g.fillEllipse(x + 40, 470, 160, 60);
-          g.fillStyle(0x92400e, 0.35);
-          g.fillEllipse(x + 110, 530, 130, 45);
-        }
-
-        // Sandstone Trail
-        g.fillStyle(0xf59e0b, 0.35);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0xfde047, 0.5);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        for (let px = 120; px < worldW - 150; px += 45) {
-          g.fillStyle(0xfde047, 0.4);
-          g.fillEllipse(px, 532, 18, 8);
-        }
-
-        // Desert Reeds & Dry Golden Shrubs
-        for (let x = 12; x < worldW; x += 22) {
-          const gy = 430 + (x * 7) % 180;
-          const color = (x % 3 === 0) ? 0xf59e0b : (x % 3 === 1) ? 0xeab308 : 0xd97706;
-          g.lineStyle(1.5, color, 0.8);
-          g.lineBetween(x, gy, x - 2, gy - 8);
-          g.lineBetween(x + 3, gy, x + 4, gy - 7);
-        }
-
-        // Sandstone Cliff
-        g.fillStyle(0x78350f, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0xf59e0b, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0xfde047, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
-
-      } else if (planetNum === 2) {
-        // --- PLANET 3: Glowing Purple Crystal Caverns ---
-        g.fillStyle(0x3b0764, 0.95); // Deep amethyst crystal soil base
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 160) {
-          g.fillStyle(0x581c87, 0.5);
-          g.fillEllipse(x + 40, 480, 150, 50);
-          g.fillStyle(0x7e22ce, 0.4);
-          g.fillEllipse(x + 120, 540, 130, 45);
-        }
-
-        // Amethyst Gemstone Trail
-        g.fillStyle(0xa855f7, 0.3);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0xc084fc, 0.5);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        for (let px = 120; px < worldW - 150; px += 45) {
-          g.fillStyle(0xe879f9, 0.4);
-          g.fillEllipse(px, 532, 18, 8);
-        }
-
-        // Glowing Purple Crystal Shards
-        for (let x = 10; x < worldW; x += 20) {
-          const gy = 420 + (x * 7) % 190;
-          const color = (x % 3 === 0) ? 0xa855f7 : (x % 3 === 1) ? 0xc084fc : 0xe879f9;
-          g.lineStyle(2, color, 0.85);
-          g.lineBetween(x, gy, x - 3, gy - 10);
-          g.lineBetween(x + 2, gy, x + 5, gy - 9);
-        }
-
-        // Obsidian Cliff
-        g.fillStyle(0x0f0b21, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0xa855f7, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0xc084fc, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
-
-      } else if (planetNum === 3) {
-        // --- PLANET 4: Electrified Cyber Grid & Steel Fields ---
-        g.fillStyle(0x1e293b, 0.95); // Steel grey floor base
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 160) {
-          g.fillStyle(0x0e7490, 0.4);
-          g.fillEllipse(x + 50, 480, 150, 50);
-          g.fillStyle(0x0284c7, 0.35);
-          g.fillEllipse(x + 130, 540, 130, 45);
-        }
-
-        // Steel Grate Pathway
-        g.fillStyle(0x06b6d4, 0.3);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0x22d3ee, 0.6);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        // Cyber Grid Lines
-        g.lineStyle(1, 0x06b6d4, 0.4);
-        for (let gx = 0; gx < worldW; gx += 40) {
-          g.lineBetween(gx, meadowTopY, gx, cliffTopY);
-        }
-
-        // Cyber Cliff
-        g.fillStyle(0x0f172a, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0x06b6d4, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0x22d3ee, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
-
-      } else if (planetNum === 4) {
-        // --- PLANET 5: Cosmic Asteroid & Glacial Ice ---
-        g.fillStyle(0x1e3a8a, 0.95); // Dark glacial ice rock base
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 160) {
-          g.fillStyle(0x172554, 0.5);
-          g.fillEllipse(x + 40, 480, 150, 50);
-          g.fillStyle(0x0284c7, 0.4);
-          g.fillEllipse(x + 120, 540, 130, 45);
-        }
-
-        // Frosty Ice Path
-        g.fillStyle(0x38bdf8, 0.3);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0x7dd3fc, 0.6);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        // Ice Spikes
-        for (let x = 10; x < worldW; x += 22) {
-          const gy = 430 + (x * 7) % 180;
-          g.lineStyle(1.5, 0x7dd3fc, 0.8);
-          g.lineBetween(x, gy, x - 2, gy - 8);
-          g.lineBetween(x + 3, gy, x + 4, gy - 7);
-        }
-
-        // Glacial Ice Cliff
-        g.fillStyle(0x0f172a, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0x38bdf8, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0x7dd3fc, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
-
-      } else if (planetNum === 5) {
-        // --- PLANET 6: Abyssal Void & Dark Matter ---
-        g.fillStyle(0x180033, 0.95); // Deep dark matter soil base
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 160) {
-          g.fillStyle(0x311b92, 0.5);
-          g.fillEllipse(x + 40, 480, 150, 50);
-          g.fillStyle(0x4a148c, 0.4);
-          g.fillEllipse(x + 120, 540, 130, 45);
-        }
-
-        // Dark Quartz Pathway
-        g.fillStyle(0x8b5cf6, 0.3);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0xc084fc, 0.6);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        // Void Spikes
-        for (let x = 12; x < worldW; x += 22) {
-          const gy = 430 + (x * 7) % 180;
-          g.lineStyle(1.5, 0xf43f5e, 0.85);
-          g.lineBetween(x, gy, x - 3, gy - 9);
-          g.lineBetween(x + 2, gy, x + 5, gy - 8);
-        }
-
-        // Void Cliff
-        g.fillStyle(0x0a0014, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0xf43f5e, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0xf43f5e, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
-
-      } else if (planetNum === 6) {
-        // --- PLANET 7: Industrial Robot Factory & Steel Plates ---
-        g.fillStyle(0x292524, 0.95); // Dark steel diamond plate floor
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 180) {
-          // Yellow & Black Hazard Stripes
-          g.fillStyle(0xeab308, 0.4);
-          g.fillRect(x, 500, 30, 60);
-          g.fillStyle(0x1c1917, 0.5);
-          g.fillRect(x + 15, 500, 15, 60);
-        }
-
-        // Steam Pipe Pathway
-        g.fillStyle(0xf97316, 0.35);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0xfde047, 0.6);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        // Industrial Cliff
-        g.fillStyle(0x0c0a09, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0xf97316, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0xfde047, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
-
-      } else {
-        // --- PLANET 8: Red-Hot Magma & Lava Core ---
-        g.fillStyle(0x450a0a, 0.95); // Red-hot basalt rock base
-        g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
-
-        for (let x = 0; x < worldW; x += 160) {
-          // Rivers of Bubbling Molten Lava
-          g.fillStyle(0xef4444, 0.55);
-          g.fillEllipse(x + 40, 480, 160, 50);
-          g.fillStyle(0xd97706, 0.45);
-          g.fillEllipse(x + 120, 540, 120, 40);
-        }
-
-        // Hot Obsidian Pathway
-        g.fillStyle(0xf97316, 0.35);
-        g.fillRoundedRect(100, 520, worldW - 200, 24, 12);
-        g.lineStyle(1.5, 0xfbbf24, 0.6);
-        g.strokeRoundedRect(100, 520, worldW - 200, 24, 12);
-
-        // Glowing Magma Sparks
-        for (let x = 10; x < worldW; x += 20) {
-          const gy = 430 + (x * 7) % 180;
-          g.lineStyle(1.5, 0xfbbf24, 0.9);
-          g.lineBetween(x, gy, x - 2, gy - 8);
-          g.lineBetween(x + 3, gy, x + 4, gy - 7);
-        }
-
-        // Magma Cliff
-        g.fillStyle(0x111827, 0.98);
-        g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
-        g.fillStyle(0xef4444, 1);
-        g.fillRect(0, cliffTopY - 4, worldW, 8);
-        g.lineStyle(2, 0xfbbf24, 1);
-        g.lineBetween(0, cliffTopY - 4, worldW, cliffTopY - 4);
+    // 1b. Layered Twilight Mountain Ridges with Warm Amber-Gold Rim Highlights & Distant Watchtower
+    const mountainEnv = new EnvironmentObject(this, 0, 0, (g) => {
+      // Far Ridge Silhouettes
+      g.fillStyle(mtnFarColor, 0.92);
+      for (let mx = -120; mx < worldW + 240; mx += 260) {
+        const peakY = 230 + (Math.abs(mx) % 5) * 20;
+        g.beginPath();
+        g.moveTo(mx, 425);
+        g.lineTo(mx + 125, peakY);
+        g.lineTo(mx + 260, 425);
+        g.closePath();
+        g.fillPath();
       }
 
-      // Underground Fracture Lines & Crystal Roots across all worlds
-      g.lineStyle(2, 0x1e293b, 0.8);
-      for (let x = 0; x < worldW; x += 140) {
-        g.lineBetween(x, cliffTopY, x + 35, 800);
+      // Near Mountain Ridges with Warm Sunset Amber Rim Light
+      for (let mx = -80; mx < worldW + 240; mx += 280) {
+        const peakY = 260 + (Math.abs(mx) % 7) * 16;
+        g.fillStyle(mtnNearColor, 0.96);
+        g.beginPath();
+        g.moveTo(mx, 425);
+        g.lineTo(mx + 135, peakY);
+        g.lineTo(mx + 280, 425);
+        g.closePath();
+        g.fillPath();
+
+        // Warm Sunset Highlight Face on Sun-Facing Slope
+        g.fillStyle(mtnRimColor, 0.28);
+        g.beginPath();
+        g.moveTo(mx + 135, peakY);
+        g.lineTo(mx + 195, peakY + 75);
+        g.lineTo(mx + 150, 425);
+        g.lineTo(mx + 125, 425);
+        g.closePath();
+        g.fillPath();
+
+        g.lineStyle(2, mtnRimColor, 0.72);
+        g.lineBetween(mx + 135, peakY, mx + 255, 405);
+      }
+
+      // Distant Sci-Fi Watchtower Silhouette with Glowing Red Beacon on Ridges (at x=760 and x=1960)
+      [760, 1960].forEach((tx) => {
+        const ty = 320;
+        g.fillStyle(0x1e293b, 0.95);
+        g.fillRect(tx - 14, ty, 28, 105);
+        g.fillRect(tx - 22, ty - 16, 44, 18);
+        g.lineStyle(1.5, 0x38bdf8, 0.7);
+        g.strokeRect(tx - 22, ty - 16, 44, 18);
+        // Observation windows
+        g.fillStyle(0xfbbf24, 0.85);
+        g.fillRect(tx - 14, ty - 10, 8, 6);
+        g.fillRect(tx + 6, ty - 10, 8, 6);
+        // Spire & Red Beacon
+        g.lineStyle(2, 0x94a3b8, 1);
+        g.lineBetween(tx, ty - 16, tx, ty - 42);
+        g.fillStyle(0xef4444, 0.4);
+        g.fillCircle(tx, ty - 44, 9);
+        g.fillStyle(0xef4444, 1);
+        g.fillCircle(tx, ty - 44, 4);
+        g.fillStyle(0xffffff, 1);
+        g.fillCircle(tx, ty - 44, 1.5);
+      });
+    }, 'BOTH');
+    const mtnGo = mountainEnv.getPhaserGameObject() as Phaser.GameObjects.Container;
+    mtnGo.scrollFactorX = 0.28;
+    mtnGo.setDepth(4);
+    this.dichopticObjects.push(mountainEnv);
+
+    // 2. Twilight Terrain Surface, Cobblestone Road + Amber Floor Lights & Basalt Foreground Cliff (Depth 10)
+    const groundEnv = new EnvironmentObject(this, 0, 0, (g) => {
+      const meadowTopY = 408;
+      const cliffTopY = 604;
+
+      // Ground Horizon Glow Strip
+      g.fillStyle(horizonWarmGlow, 0.25);
+      g.fillRect(0, meadowTopY - 8, worldW, 14);
+
+      // Base Twilight Soil / Meadow
+      g.fillStyle(groundBaseColor, 1);
+      g.fillRect(0, meadowTopY, worldW, cliffTopY - meadowTopY);
+
+      // Undulating Rolling Hills & Mossy Twilight Patches
+      for (let x = -40; x < worldW + 120; x += 170) {
+        g.fillStyle(groundHillColor, 0.85);
+        g.fillEllipse(x + 60, 440, 190, 56);
+        g.fillStyle(groundPatchColor, 0.55);
+        g.fillEllipse(x + 120, 490, 150, 44);
+        g.fillEllipse(x + 30, 575, 160, 40);
+      }
+
+      // Crisp Horizon Rim Accent Line
+      g.lineStyle(2, mtnRimColor, 0.45);
+      g.lineBetween(0, meadowTopY, worldW, meadowTopY);
+
+      // Paved Stone Cobblestone Pathway (Y = 516..552)
+      g.fillStyle(roadBaseColor, 0.96);
+      g.fillRoundedRect(40, 516, worldW - 80, 36, 12);
+      g.lineStyle(2, 0x64748b, 0.85);
+      g.strokeRoundedRect(40, 516, worldW - 80, 36, 12);
+
+      // Cobblestone Tile Seams
+      for (let px = 65; px < worldW - 75; px += 46) {
+        g.fillStyle(roadTileColor, 0.65);
+        g.fillRoundedRect(px, 522, 34, 10, 3);
+        g.fillRoundedRect(px + 18, 536, 30, 10, 3);
+      }
+
+      // Warm Golden-Amber Glowing Road Floor Light Pads (matching reference!)
+      for (let lx = 180; lx < worldW - 140; lx += 185) {
+        g.fillStyle(0xf59e0b, 0.22);
+        g.fillEllipse(lx, 534, 58, 22);
+        g.fillStyle(0xfbbf24, 0.55);
+        g.fillEllipse(lx, 534, 34, 12);
+        g.fillStyle(0xfef08a, 0.95);
+        g.fillRoundedRect(lx - 10, 531, 20, 6, 3);
+      }
+
+      // Subtle Grass Blades & Bioluminescent Specks
+      for (let x = 14; x < worldW; x += 26) {
+        const gy = 424 + (x * 7) % 165;
+        if (gy > 508 && gy < 562) continue; // Keep road clear
+        const tuftColor = planetNum === 0 ? 0x34d399 : cliffRimColor;
+        g.lineStyle(1.8, tuftColor, 0.72);
+        g.lineBetween(x, gy, x - 3, gy - 8);
+        g.lineBetween(x + 3, gy, x + 5, gy - 7);
+      }
+
+      // Foreground Dark Basalt Rocky Cliff Ledge (Y = 604..800)
+      g.fillStyle(cliffFaceColor, 1);
+      g.fillRect(0, cliffTopY, worldW, 800 - cliffTopY);
+
+      // Jagged Basalt Cliff Edge Top Facets
+      g.fillStyle(0x1e293b, 1);
+      for (let rx = 0; rx < worldW; rx += 90) {
+        g.fillTriangle(rx, cliffTopY + 18, rx + 45, cliffTopY - 8, rx + 90, cliffTopY + 18);
+      }
+      g.lineStyle(2.5, cliffRimColor, 0.85);
+      g.lineBetween(0, cliffTopY, worldW, cliffTopY);
+
+      // Cliff Strata & Cyan/Purple Crystal Veins
+      g.lineStyle(2, 0x334155, 0.7);
+      g.lineBetween(0, cliffTopY + 34, worldW, cliffTopY + 34);
+      g.lineBetween(0, cliffTopY + 76, worldW, cliffTopY + 76);
+      for (let cx = 50; cx < worldW; cx += 190) {
+        g.fillStyle(cliffRimColor, 0.7);
+        g.fillCircle(cx, cliffTopY + 48, 3.5);
       }
     }, 'BOTH');
+    (groundEnv.getPhaserGameObject() as Phaser.GameObjects.Container).setDepth(10);
     this.dichopticObjects.push(groundEnv);
 
-    // 3. Grounded Terraced Overlooks custom styled for each world
-    const terraceCoords = [
-      { x: 750, y: 530, w: 180, label: 'Stardust Terrace' },
-      { x: 1250, y: 520, w: 200, label: 'Cosmic Overlook' },
-      { x: 1750, y: 530, w: 180, label: 'Power Terrace' },
-      { x: 2300, y: 520, w: 170, label: 'Gate Overlook' },
-      { x: 2750, y: 520, w: 220, label: 'Throne Mound' },
-    ];
+    // 2b. BASE CAMP EXPLORADOR OUTPOST BUILDING (Behind Rocket Pad at x = 185, depth 40)
+    const baseCampBuilding = new EnvironmentObject(this, 185, 514, (g) => {
+      // Soft ground foundation shadow
+      g.fillStyle(0x000000, 0.45);
+      g.fillEllipse(0, 8, 285, 24);
 
-    let terraceColor = 0x38bdf8;
-    if (planetNum === 1) terraceColor = 0xf59e0b; // Sandstone
-    else if (planetNum === 2) terraceColor = 0xa855f7; // Amethyst
-    else if (planetNum === 3) terraceColor = 0x06b6d4; // Cyber Cyan
-    else if (planetNum === 4) terraceColor = 0x38bdf8; // Glacial
-    else if (planetNum === 5) terraceColor = 0xf43f5e; // Void Crimson
-    else if (planetNum === 6) terraceColor = 0xf97316; // Industrial Orange
-    else if (planetNum === 7) terraceColor = 0xef4444; // Lava Red
+      // Left Storage Crates & Equipment Containers
+      g.fillStyle(0x334155, 1);
+      g.fillRoundedRect(-142, -32, 26, 26, 3);
+      g.lineStyle(2, 0x090d16, 1);
+      g.strokeRoundedRect(-142, -32, 26, 26, 3);
+      g.fillStyle(0xf59e0b, 0.85);
+      g.fillRect(-138, -24, 18, 4);
+
+      // Main Slanted Metallic Outpost Hull
+      g.fillStyle(0x334155, 1);
+      g.beginPath();
+      g.moveTo(-132, 2);
+      g.lineTo(-116, -126);
+      g.lineTo(106, -126);
+      g.lineTo(126, 2);
+      g.closePath();
+      g.fillPath();
+
+      // Lighter Slate Architectural Front Wall
+      g.fillStyle(0x475569, 0.95);
+      g.beginPath();
+      g.moveTo(-110, 2);
+      g.lineTo(-98, -110);
+      g.lineTo(94, -110);
+      g.lineTo(108, 2);
+      g.closePath();
+      g.fillPath();
+
+      // Crisp Building Dark Outline
+      g.lineStyle(2.8, 0x090d16, 1);
+      g.beginPath();
+      g.moveTo(-132, 2);
+      g.lineTo(-116, -126);
+      g.lineTo(106, -126);
+      g.lineTo(126, 2);
+      g.closePath();
+      g.strokePath();
+
+      // Rooftop Satellite Dish + Blinking Antennae
+      g.fillStyle(0x1e293b, 1);
+      g.fillRect(-78, -148, 12, 22);
+      g.fillStyle(0xe2e8f0, 1);
+      g.fillEllipse(-74, -162, 42, 26);
+      g.lineStyle(2.2, 0x090d16, 1);
+      g.strokeEllipse(-74, -162, 42, 26);
+      g.lineStyle(2, 0x38bdf8, 1);
+      g.lineBetween(-74, -162, -62, -176);
+      g.fillStyle(0x38bdf8, 1);
+      g.fillCircle(-62, -176, 3.5);
+
+      // Rooftop Communications Spire
+      g.lineStyle(2.5, 0x94a3b8, 1);
+      g.lineBetween(48, -126, 48, -158);
+      g.fillStyle(0xef4444, 1);
+      g.fillCircle(48, -160, 4);
+
+      // Warm Amber Roof Accent Lights
+      g.fillStyle(0xf59e0b, 1);
+      g.fillRoundedRect(-102, -118, 28, 7, 3);
+      g.fillRoundedRect(64, -118, 28, 7, 3);
+
+      // Cyan Tech Lab Window on Left Wing
+      g.fillStyle(0x0b1528, 1);
+      g.fillRoundedRect(-96, -70, 34, 24, 4);
+      g.lineStyle(2, 0x38bdf8, 0.95);
+      g.strokeRoundedRect(-96, -70, 34, 24, 4);
+      g.fillStyle(0x0ea5e9, 0.65);
+      g.fillRect(-91, -65, 24, 6);
+      g.fillRect(-91, -55, 24, 5);
+
+      // Warm Golden-Amber Lit Sliding Double Hangar Doors
+      g.fillStyle(0xf59e0b, 0.25);
+      g.fillEllipse(-12, 4, 118, 26);
+      g.fillStyle(0x1e293b, 1);
+      g.fillRoundedRect(-52, -82, 82, 84, 5);
+      g.fillStyle(0xfbbf24, 0.92);
+      g.fillRoundedRect(-46, -76, 33, 76, 3);
+      g.fillRoundedRect(-9, -76, 33, 76, 3);
+      g.fillStyle(0xfef08a, 0.85);
+      g.fillRect(-40, -70, 20, 62);
+      g.fillRect(-3, -70, 20, 62);
+      g.lineStyle(2, 0x090d16, 1);
+      g.strokeRoundedRect(-52, -82, 82, 84, 5);
+
+      // Glowing Cyan Marquee Box on Facade: "BASE CAMP EXPLORADOR"
+      g.fillStyle(0x091326, 0.98);
+      g.fillRoundedRect(-106, -138, 204, 26, 6);
+      g.lineStyle(2.2, 0x38bdf8, 1);
+      g.strokeRoundedRect(-106, -138, 204, 26, 6);
+    }, 'BOTH');
+    (baseCampBuilding.getPhaserGameObject() as Phaser.GameObjects.Container).setDepth(40);
+    this.dichopticObjects.push(baseCampBuilding);
+
+    const baseCampSignText = this.add.text(182, 514 - 125, 'BASE CAMP EXPLORADOR', {
+      fontSize: '12px',
+      fontStyle: 'bold',
+      color: '#ffffff',
+    }).setOrigin(0.5);
+    baseCampSignText.setDepth(45);
+
+    // 3. Grounded Terraced Overlooks custom styled for each world (Depth 35)
+    const terraceCoords = [
+      { x: 1050, y: 530, w: 170 },
+      { x: 1580, y: 528, w: 180 },
+      { x: 2220, y: 530, w: 170 },
+      { x: 2780, y: 526, w: 210 },
+    ];
 
     terraceCoords.forEach((p) => {
       const platObj = new EnvironmentObject(this, p.x, p.y, (g) => {
         const halfW = p.w / 2;
+        g.fillStyle(0x000000, 0.35);
+        g.fillEllipse(0, 16, p.w + 18, 12);
 
-        g.fillStyle(0x000000, 0.4);
-        g.fillEllipse(0, 18, p.w + 20, 14);
-
-        g.fillStyle(0x1e293b, 0.98);
-        g.lineStyle(2, 0x334155, 1);
+        g.fillStyle(0x1e293b, 0.95);
+        g.lineStyle(2, 0x475569, 1);
         g.beginPath();
-        g.moveTo(-halfW + 10, -10);
-        g.lineTo(-halfW, 16);
-        g.lineTo(halfW, 16);
-        g.lineTo(halfW - 10, -10);
+        g.moveTo(-halfW + 10, -8);
+        g.lineTo(-halfW, 14);
+        g.lineTo(halfW, 14);
+        g.lineTo(halfW - 10, -8);
         g.closePath();
         g.fillPath();
         g.strokePath();
 
-        g.fillStyle(terraceColor, 0.9);
-        g.fillRect(-halfW + 10, -14, p.w - 20, 5);
-        g.lineStyle(2, terraceColor, 1);
-        g.lineBetween(-halfW + 10, -14, halfW - 10, -14);
-
         g.fillStyle(terraceColor, 0.85);
-        g.fillEllipse(0, -14, 30, 8);
-        g.lineStyle(1.5, 0xffffff, 0.9);
-        g.strokeEllipse(0, -14, 30, 8);
+        g.fillRect(-halfW + 10, -11, p.w - 20, 4);
       }, 'BOTH');
+      (platObj.getPhaserGameObject() as Phaser.GameObjects.Container).setDepth(35);
       this.dichopticObjects.push(platObj);
     });
 
-    // 4. Zone Entry Gates & Milestone Arches
+    // 4. Upgraded Valle Estelar & Sector Gateway Arches (Depth 50)
     const zoneArches = [
-      { x: 700, title: 'STARDUST VALLEY', color: terraceColor },
-      { x: 1950, title: 'ENERGY OUTPOST', color: terraceColor },
-      { x: 2450, title: 'CRYSTAL CAVERN', color: terraceColor },
+      { x: 700, title: '⭐ VALLE ESTELAR', color: 0x38bdf8 },
+      { x: 1950, title: '⚡ PUESTO DE ENERGÍA', color: terraceColor },
+      { x: 2450, title: '💎 CAVERNA CRISTAL', color: 0xc084fc },
     ];
 
     zoneArches.forEach((arch) => {
       const archObj = new EnvironmentObject(this, arch.x, 530, (g) => {
+        // Warm Golden-Amber Ground Light Spill Underneath Arch
+        g.fillStyle(0xf59e0b, 0.22);
+        g.fillEllipse(0, 12, 175, 32);
+        g.fillStyle(0xfbbf24, 0.14);
+        g.fillTriangle(-70, -108, 70, -108, 95, 14);
+        g.fillTriangle(-70, -108, 70, -108, -95, 14);
+
+        // Twin Chamfered Dark Metallic Pillars with Vertical Glowing Cyan Strips
         g.fillStyle(0x0f172a, 1);
-        g.fillRect(-55, -120, 20, 120);
-        g.fillRect(35, -120, 20, 120);
-        g.lineStyle(2, arch.color, 1);
-        g.strokeRect(-55, -120, 20, 120);
-        g.strokeRect(35, -120, 20, 120);
+        g.fillRoundedRect(-76, -124, 24, 134, 4);
+        g.fillRoundedRect(52, -124, 24, 134, 4);
+        g.lineStyle(2.4, 0x020617, 1);
+        g.strokeRoundedRect(-76, -124, 24, 134, 4);
+        g.strokeRoundedRect(52, -124, 24, 134, 4);
 
-        g.fillStyle(0x1e293b, 1);
-        g.fillRect(-65, -135, 130, 24);
-        g.lineStyle(2, arch.color, 1);
-        g.strokeRect(-65, -135, 130, 24);
+        // Pillar Bases
+        g.fillStyle(0x334155, 1);
+        g.fillRoundedRect(-82, 0, 36, 12, 3);
+        g.fillRoundedRect(46, 0, 36, 12, 3);
 
+        // Vertical Glowing Cyan Energy Strips
         g.fillStyle(arch.color, 1);
-        g.fillCircle(-45, -120, 7);
-        g.fillCircle(45, -120, 7);
+        g.fillRoundedRect(-67, -110, 6, 96, 3);
+        g.fillRoundedRect(61, -110, 6, 96, 3);
+
+        // Sleek Wide Overhead Canopy Roof
+        g.fillStyle(0x1e293b, 1);
+        g.fillRoundedRect(-114, -150, 228, 34, 10);
+        g.lineStyle(2.5, arch.color, 0.95);
+        g.strokeRoundedRect(-114, -150, 228, 34, 10);
+
+        // Inner Dark Marquee Display Panel
+        g.fillStyle(0x091122, 0.98);
+        g.fillRoundedRect(-102, -144, 204, 22, 6);
+
+        // Warm Amber Ceiling Lights on Arch Underside
+        g.fillStyle(0xfde047, 1);
+        g.fillRoundedRect(-44, -118, 28, 5, 2);
+        g.fillRoundedRect(16, -118, 28, 5, 2);
       }, 'BOTH');
+      (archObj.getPhaserGameObject() as Phaser.GameObjects.Container).setDepth(50);
+
+      // Arch Sign Label
+      const archText = this.add.text(arch.x, 530 - 133, arch.title, {
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+      }).setOrigin(0.5);
+      archText.setDepth(60);
+
       this.dichopticObjects.push(archObj);
     });
   }
@@ -1105,19 +1513,19 @@ export class GameplayScene extends Phaser.Scene {
       children[i].destroy();
     }
 
-    let yOffset = 30;
+    let yOffset = 0;
     let currentActiveText = 'Mission: Explore Planet';
 
     this.objectives.forEach((obj) => {
       const check = obj.completed ? '☑' : '☐';
       const color = obj.completed ? '#10b981' : '#cbd5e1';
 
-      const lineText = this.add.text(12, yOffset, `${check} ${obj.text}`, {
+      const lineText = this.add.text(-105, -20 + yOffset, `${check} ${obj.text}`, {
         fontSize: '10px',
         color,
       });
       this.missionPanelContainer.add(lineText);
-      yOffset += 16;
+      yOffset += 18;
 
       if (!obj.completed && currentActiveText === 'Mission: Explore Planet') {
         currentActiveText = `🎯 NEXT: ${obj.text}`;
@@ -1399,6 +1807,7 @@ export class GameplayScene extends Phaser.Scene {
     SoundSystem.getInstance().playTargetFound();
 
     ShopManager.getInstance().addCrystals(50);
+    this.updateCrystalsUI();
 
     const { x, y } = crystal.getPosition();
     this.spawnParticleBurst(x, y, 0x38bdf8);
@@ -1424,10 +1833,301 @@ export class GameplayScene extends Phaser.Scene {
 
     this.showToast(`💎 Crystal Collected! (${found}/${this.targetCrystals.length})`);
 
+    // Track cumulative treasures & trigger discreet platform achievements
+    const newlyUnlocked = TreasureAchievementManager.getInstance().recordTreasureCollected();
+    AchievementManager.recordStat('space_treasure', 'sth_treasures', 1);
+    this.refreshAchievementBadge(newlyUnlocked.length > 0);
+    if (this.achievementPanelContainer?.visible) {
+      this.rebuildAchievementPanel();
+    }
+    if (newlyUnlocked.length > 0) {
+      this.spawnParticleBurst(x, y, 0xfacc15);
+    }
+
     if (remaining === 0) {
       this.completeObjective('find_crystals');
       this.showToast('🎉 All Crystals Found! Return to Spaceship Beacon!');
     }
+  }
+
+  private refreshAchievementBadge(pulse: boolean = false): void {
+    const achMgr = TreasureAchievementManager.getInstance();
+    const total = achMgr.getAllAchievements().length;
+    this.hudAchievementText?.setText(`🏆 ${achMgr.getUnlockedCount()}/${total}`);
+
+    if (pulse && this.hudAchievementContainer) {
+      this.tweens.killTweensOf(this.hudAchievementContainer);
+      this.hudAchievementContainer.setScale(1);
+      this.tweens.add({
+        targets: this.hudAchievementContainer,
+        scale: 1.24,
+        duration: 180,
+        yoyo: true,
+        repeat: 1,
+        ease: 'Back.easeOut',
+      });
+    }
+  }
+
+  private rebuildAchievementPanel(): void {
+    if (!this.achievementPanelContainer) return;
+    this.achievementPanelContainer.removeAll(true);
+
+    const achMgr = TreasureAchievementManager.getInstance();
+    const allAchs = achMgr.getAllAchievements();
+    const collected = achMgr.getCollectedCount();
+    const panelW = 310;
+    const panelH = 68 + allAchs.length * 32;
+
+    const bg = this.add.rectangle(0, 0, panelW, panelH, 0x071024, 0.96);
+    bg.setStrokeStyle(2, 0xfacc15);
+
+    const header = this.add
+      .text(0, -panelH / 2 + 22, `🏆 LOGROS DE TESOROS (${collected} 💎)`, {
+        fontSize: '12.5px',
+        fontStyle: 'bold',
+        color: '#fde047',
+      })
+      .setOrigin(0.5);
+
+    const divider = this.add.rectangle(0, -panelH / 2 + 40, panelW - 28, 1.5, 0x334155, 0.9);
+    this.achievementPanelContainer.add([bg, header, divider]);
+
+    allAchs.forEach((ach, idx) => {
+      const unlocked = achMgr.isUnlocked(ach.id);
+      const rowY = -panelH / 2 + 62 + idx * 32;
+
+      const rowBg = this.add.rectangle(
+        0,
+        rowY,
+        panelW - 24,
+        26,
+        unlocked ? 0x172554 : 0x0f172a,
+        unlocked ? 0.92 : 0.65
+      );
+      rowBg.setStrokeStyle(1, unlocked ? ach.accentColor : 0x1e293b, unlocked ? 0.85 : 0.7);
+
+      const iconTxt = this.add
+        .text(-panelW / 2 + 26, rowY, unlocked ? ach.icon : '🔒', {
+          fontSize: '14px',
+        })
+        .setOrigin(0.5);
+
+      const titleTxt = this.add
+        .text(-panelW / 2 + 44, rowY, ach.title, {
+          fontSize: '11px',
+          fontStyle: 'bold',
+          color: unlocked ? ach.accentHex : '#64748b',
+        })
+        .setOrigin(0, 0.5);
+
+      const progTxt = this.add
+        .text(
+          panelW / 2 - 20,
+          rowY,
+          unlocked ? '✓ LISTO' : `${Math.min(collected, ach.threshold)}/${ach.threshold} 💎`,
+          {
+            fontSize: '10.5px',
+            fontStyle: 'bold',
+            color: unlocked ? '#4ade80' : '#94a3b8',
+          }
+        )
+        .setOrigin(1, 0.5);
+
+      this.achievementPanelContainer?.add([rowBg, iconTxt, titleTxt, progTxt]);
+    });
+  }
+
+  private processAchievementQueue(): void {
+    if (this.isShowingAchievement || this.achievementQueue.length === 0) return;
+    const next = this.achievementQueue.shift();
+    if (!next) return;
+
+    this.isShowingAchievement = true;
+    this.showAchievementCelebration(next);
+  }
+
+  private showAchievementCelebration(ach: TreasureAchievement): void {
+    const { width } = this.scale;
+    const targetY = 104;
+    const collected = TreasureAchievementManager.getInstance().getCollectedCount();
+
+    SoundSystem.getInstance().playAchievementUnlock();
+
+    const card = this.add.container(width / 2, -65);
+    card.setDepth(760);
+    card.setScrollFactor(0);
+
+    // Card shell with glowing double border
+    const outerGlow = this.add.rectangle(0, 0, 466, 86, ach.accentColor, 0.16);
+    const cardBg = this.add.rectangle(0, 0, 454, 76, 0x071226, 0.96);
+    cardBg.setStrokeStyle(2.4, 0xfacc15);
+
+    const topRibbon = this.add.rectangle(0, -37, 250, 20, 0xfacc15, 1);
+    const topRibbonText = this.add
+      .text(0, -37, '🎉 ¡LOGRO DESBLOQUEADO! 🎉', {
+        fontSize: '10.5px',
+        fontStyle: 'bold',
+        color: '#090d16',
+      })
+      .setOrigin(0.5);
+
+    // Festive Vector Medallion + Rotating Sunburst Rays on the left
+    const emblemX = -172;
+    const sunburst = this.add.graphics();
+    sunburst.setPosition(emblemX, 2);
+    const rays = 12;
+    for (let i = 0; i < rays; i++) {
+      const a0 = (i / rays) * Math.PI * 2;
+      const a1 = a0 + Math.PI / rays;
+      sunburst.fillStyle(i % 2 === 0 ? 0xfacc15 : ach.accentColor, 0.34);
+      sunburst.fillTriangle(
+        0,
+        0,
+        Math.cos(a0) * 34,
+        Math.sin(a0) * 34,
+        Math.cos(a1) * 34,
+        Math.sin(a1) * 34
+      );
+    }
+
+    const medallion = this.add.graphics();
+    medallion.setPosition(emblemX, 2);
+    // Festive trailing ribbons
+    medallion.fillStyle(0xe11d48, 1);
+    medallion.fillTriangle(-12, 16, -2, 16, -16, 33);
+    medallion.fillTriangle(12, 16, 2, 16, 16, 33);
+    medallion.fillStyle(0xfacc15, 1);
+    medallion.fillTriangle(-8, 16, -4, 16, -11, 29);
+    medallion.fillTriangle(8, 16, 4, 16, 11, 29);
+
+    // Gold circular badge + inner cosmic core
+    medallion.fillStyle(0xfacc15, 1);
+    medallion.fillCircle(0, 0, 24);
+    medallion.fillStyle(0x0f172a, 1);
+    medallion.fillCircle(0, 0, 20);
+    medallion.lineStyle(2, ach.accentColor, 0.95);
+    medallion.strokeCircle(0, 0, 17);
+
+    // Festive top sparkle star on badge rim
+    medallion.fillStyle(0xfef08a, 1);
+    medallion.fillCircle(0, -23, 3.5);
+
+    const festiveIcon = this.add
+      .text(emblemX, 2, ach.icon, {
+        fontSize: '24px',
+      })
+      .setOrigin(0.5);
+
+    // Achievement title, description, and treasure count pill
+    const titleText = this.add
+      .text(-124, -9, ach.title, {
+        fontSize: '17px',
+        fontStyle: 'bold',
+        color: ach.accentHex,
+      })
+      .setOrigin(0, 0.5);
+
+    const descText = this.add
+      .text(-124, 15, ach.description, {
+        fontSize: '12px',
+        color: '#e2e8f0',
+      })
+      .setOrigin(0, 0.5);
+
+    const countPillBg = this.add.rectangle(168, 2, 86, 28, 0x0f1f3d, 0.95);
+    countPillBg.setStrokeStyle(1.4, ach.accentColor, 0.9);
+    const countPillText = this.add
+      .text(168, 2, `💎 ${collected}`, {
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#fef08a',
+      })
+      .setOrigin(0.5);
+
+    card.add([
+      outerGlow,
+      cardBg,
+      sunburst,
+      medallion,
+      festiveIcon,
+      topRibbon,
+      topRibbonText,
+      titleText,
+      descText,
+      countPillBg,
+      countPillText,
+    ]);
+
+    // Slide-in entrance animation
+    this.tweens.add({
+      targets: card,
+      y: targetY,
+      duration: 420,
+      ease: 'Back.easeOut',
+    });
+
+    // Continuous sunburst spin & festive icon bounce
+    this.tweens.add({
+      targets: sunburst,
+      angle: 360,
+      duration: 4200,
+      repeat: -1,
+    });
+    this.tweens.add({
+      targets: festiveIcon,
+      scale: 1.18,
+      duration: 360,
+      yoyo: true,
+      repeat: 4,
+      ease: 'Sine.easeInOut',
+    });
+
+    // Screen-space festive confetti burst around the emblem & banner
+    const confettiColors = [0xfacc15, 0x38bdf8, 0xf472b6, 0x4ade80, 0xffffff, ach.accentColor];
+    for (let i = 0; i < 24; i++) {
+      const c = this.add.graphics();
+      const col = Phaser.Utils.Array.GetRandom(confettiColors);
+      c.fillStyle(col, 1);
+      if (i % 3 === 0) {
+        c.fillCircle(0, 0, Phaser.Math.Between(3, 5));
+      } else {
+        c.fillRect(-4, -2.5, 8, 5);
+      }
+      c.setPosition(width / 2 + Phaser.Math.Between(-195, 195), targetY + Phaser.Math.Between(-14, 14));
+      c.setDepth(765);
+      c.setScrollFactor(0);
+
+      this.tweens.add({
+        targets: c,
+        x: c.x + Phaser.Math.Between(-95, 95),
+        y: c.y + Phaser.Math.Between(-55, 85),
+        angle: Phaser.Math.Between(-360, 360),
+        alpha: 0,
+        scale: 0.3,
+        duration: Phaser.Math.Between(850, 1450),
+        delay: Phaser.Math.Between(0, 260),
+        ease: 'Cubic.easeOut',
+        onComplete: () => c.destroy(),
+      });
+    }
+
+    // Dismiss smoothly after celebration
+    this.time.delayedCall(3300, () => {
+      if (!this.scene || !this.scene.isActive()) return;
+      this.tweens.add({
+        targets: card,
+        y: -75,
+        alpha: 0,
+        duration: 380,
+        ease: 'Quad.easeIn',
+        onComplete: () => {
+          card.destroy();
+          this.isShowingAchievement = false;
+          this.processAchievementQueue();
+        },
+      });
+    });
   }
 
   private completeObjective(id: string): void {
@@ -1464,8 +2164,10 @@ export class GameplayScene extends Phaser.Scene {
   private handlePlanetVictory(): void {
     const durationMs = Date.now() - this.planetStartTime;
     SoundSystem.getInstance().playTrialComplete();
+    AchievementManager.recordStat('space_treasure', 'sth_planets_cleared', 1);
 
     ShopManager.getInstance().addCrystals(150);
+    this.updateCrystalsUI();
 
     this.isVictoryActive = true;
     if (this.player) {
@@ -1483,8 +2185,13 @@ export class GameplayScene extends Phaser.Scene {
     const nextPlanetIndex = this.planetIndex + 1;
     this.unlockedPlanets = Math.max(this.unlockedPlanets, nextPlanetIndex + 1);
 
-    // Directly start rocket takeoff sequence and transition to level select screen
-    this.triggerRocketTakeoffSequence('PlanetSelectScene', nextPlanetIndex);
+    if (nextPlanetIndex >= GameConfig.gameplay.planets.length) {
+      // Completed final planet! Launch Ending Cinematic
+      this.triggerRocketTakeoffSequence('EndingCinematicScene', nextPlanetIndex);
+    } else {
+      // Transition to next level select screen
+      this.triggerRocketTakeoffSequence('PlanetSelectScene', nextPlanetIndex);
+    }
   }
 
   private triggerRocketTakeoffSequence(targetScene: string, targetPlanetIndex: number): void {
@@ -1495,47 +2202,23 @@ export class GameplayScene extends Phaser.Scene {
     const launchPadY = 530;
     const nextPlanetName = GameConfig.gameplay.planets[targetPlanetIndex]?.name || 'Próximo Sector Espacial';
 
-    // 1. Hide default beacon interactive object graphics
-    const beaconObj = this.interactiveObjects.find((o) => o.objectType === 'spaceship_beacon');
-    if (beaconObj) {
-      (beaconObj.getPhaserGameObject() as Phaser.GameObjects.Container).setVisible(false);
-    }
+    // 1. Completely destroy ground beacon spaceship & remove from dichopticObjects and interactiveObjects
+    const beaconObjs = this.interactiveObjects.filter((o) => o.objectType === 'spaceship_beacon');
+    beaconObjs.forEach((b) => b.destroy());
+    this.interactiveObjects = this.interactiveObjects.filter((o) => o.objectType !== 'spaceship_beacon');
+    this.dichopticObjects = this.dichopticObjects.filter((o) => !beaconObjs.includes(o as any));
 
-    // 2. Hide player character (beamed into rocket)
-    if (this.player) {
-      this.player.clearDestination();
-      const playerPos = this.player.getPosition();
+    // Boarded state flag for drawing player head in cockpit window
+    let isBoarded = false;
 
-      // Energy beam up visual effect
-      const beamG = this.add.graphics();
-      beamG.setDepth(100);
-      beamG.fillStyle(0x38bdf8, 0.7);
-      beamG.fillRect(playerPos.x - 12, playerPos.y - 100, 24, 100);
-      beamG.lineStyle(2, 0x67e8f9, 1);
-      beamG.strokeRect(playerPos.x - 12, playerPos.y - 100, 24, 100);
-
-      this.tweens.add({
-        targets: beamG,
-        alpha: 0,
-        scaleY: 0,
-        duration: 450,
-        onComplete: () => beamG.destroy(),
-      });
-
-      (this.player.getPhaserGameObject() as Phaser.GameObjects.Container).setVisible(false);
-    }
-
-    // 3. Smoothly pan camera to launchpad
-    this.cameras.main.pan(beaconX, 360, 700, 'Power2');
-
-    // 4. Create Flying Rocket Container at launchpad
+    // 2. Create Flying Rocket Container at launchpad
     const rocketContainer = this.add.container(beaconX, launchPadY);
     rocketContainer.setDepth(480);
 
     const rocketG = this.add.graphics();
     rocketContainer.add(rocketG);
 
-    // Draw Animated Rocket with Flame Thrusters
+    // Draw Animated Rocket with Flame Thrusters & Explorer Head in Cockpit
     const drawRocket = (thrusterPower: number = 0) => {
       rocketG.clear();
 
@@ -1578,14 +2261,170 @@ export class GameplayScene extends Phaser.Scene {
       rocketG.fillTriangle(-20, -10, -32, 10, -16, 10);
       rocketG.fillTriangle(20, -10, 32, 10, 16, 10);
 
-      // Cockpit Window
-      rocketG.fillStyle(0x38bdf8, 1);
-      rocketG.fillCircle(0, -26, 8);
-      rocketG.lineStyle(1.5, 0xffffff, 1);
-      rocketG.strokeCircle(0, -26, 8);
+      // Cockpit Window (Dark Glass Frame)
+      rocketG.fillStyle(0x0f172a, 0.95);
+      rocketG.fillCircle(0, -26, 10);
+      rocketG.lineStyle(2, 0x38bdf8, 1);
+      rocketG.strokeCircle(0, -26, 10);
+
+      if (isBoarded) {
+        // 👨‍🚀 EXPLORER HEAD INSIDE COCKPIT WINDOW!
+        const headBob = Math.sin(this.time.now * 0.015) * 1.5;
+
+        // Astronaut Helmet
+        rocketG.fillStyle(0xf8fafc, 1);
+        rocketG.fillCircle(0, -26 + headBob, 7.5);
+        rocketG.lineStyle(1.5, 0x38bdf8, 1);
+        rocketG.strokeCircle(0, -26 + headBob, 7.5);
+
+        // Helmet Ear Pads
+        rocketG.fillStyle(0x0284c7, 1);
+        rocketG.fillCircle(-7, -26 + headBob, 2);
+        rocketG.fillCircle(7, -26 + headBob, 2);
+
+        // Antenna on Helmet Top
+        rocketG.lineStyle(1.5, 0x38bdf8, 1);
+        rocketG.lineBetween(0, -33.5 + headBob, 0, -36.5 + headBob);
+        rocketG.fillStyle(0x38bdf8, 1);
+        rocketG.fillCircle(0, -37 + headBob, 1.8);
+
+        // Visor Glass
+        rocketG.fillStyle(0x0284c7, 0.95);
+        rocketG.fillEllipse(0, -26 + headBob, 10, 6);
+        rocketG.lineStyle(1, 0x38bdf8, 1);
+        rocketG.strokeEllipse(0, -26 + headBob, 10, 6);
+
+        // Expressive Glowing Cyan Eyes
+        rocketG.fillStyle(0x38bdf8, 1);
+        rocketG.fillCircle(-2.5, -26.5 + headBob, 1.5);
+        rocketG.fillCircle(2.5, -26.5 + headBob, 1.5);
+        // Eye Shine Highlights
+        rocketG.fillStyle(0xffffff, 1);
+        rocketG.fillCircle(-3, -27 + headBob, 0.6);
+        rocketG.fillCircle(2, -27 + headBob, 0.6);
+
+        // 🖐️ Waving Glove outside the side window edge
+        const waveAngle = Math.sin(this.time.now * 0.02) * 3;
+        rocketG.fillStyle(0xffffff, 1);
+        rocketG.fillCircle(11, -22 + waveAngle, 2.5);
+        rocketG.lineStyle(1, 0x0284c7, 1);
+        rocketG.strokeCircle(11, -22 + waveAngle, 2.5);
+      } else {
+        // Empty Window Glow Reflection
+        rocketG.fillStyle(0x38bdf8, 0.6);
+        rocketG.fillCircle(0, -26, 7);
+        rocketG.fillStyle(0xffffff, 0.5);
+        rocketG.fillEllipse(-2, -28, 4, 2);
+      }
     };
 
     drawRocket(0.1);
+
+    // 3. Smoothly pan camera to launchpad
+    this.cameras.main.pan(beaconX, 360, 700, 'Power2');
+
+    // Speech bubble over player: "🚀 ¡A LA NAVE!"
+    let boardBubbleText: Phaser.GameObjects.Text | null = null;
+    if (this.player) {
+      const pPos = this.player.getPosition();
+      boardBubbleText = this.add.text(pPos.x, pPos.y - 42, '🚀 ¡A LA NAVE!', {
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#38bdf8',
+        backgroundColor: '#0f172a',
+        padding: { x: 6, y: 3 },
+      }).setOrigin(0.5).setDepth(490);
+    }
+
+    // 4. Animate Player Running to Spaceship and Boarding Hatch
+    const startBoardingProcess = () => {
+      if (!this.player) {
+        isBoarded = true;
+        drawRocket(0.1);
+        this.startRocketLaunchPhases(rocketContainer, beaconX, launchPadY, nextPlanetName, targetScene, targetPlanetIndex, () => drawRocket(0.1));
+        return;
+      }
+
+      const playerContainer = this.player.getPhaserGameObject() as Phaser.GameObjects.Container;
+
+      // Tween player running to the launchpad entrance
+      this.tweens.add({
+        targets: playerContainer,
+        x: beaconX,
+        y: launchPadY + 10,
+        duration: 700,
+        ease: 'Linear',
+        onUpdate: () => {
+          if (boardBubbleText) {
+            boardBubbleText.setPosition(playerContainer.x, playerContainer.y - 42);
+          }
+        },
+        onComplete: () => {
+          if (boardBubbleText) {
+            boardBubbleText.destroy();
+          }
+
+          // Beam / Tractor Lift up into the rocket hatch
+          const tractorBeam = this.add.graphics();
+          tractorBeam.setDepth(470);
+          tractorBeam.fillStyle(0x38bdf8, 0.65);
+          tractorBeam.fillRect(beaconX - 16, launchPadY - 45, 32, 55);
+          tractorBeam.lineStyle(2, 0x67e8f9, 1);
+          tractorBeam.strokeRect(beaconX - 16, launchPadY - 45, 32, 55);
+
+          SoundSystem.getInstance().playTargetFound();
+
+          // Player gets lifted up into the ship hatch
+          this.tweens.add({
+            targets: playerContainer,
+            y: launchPadY - 30,
+            scaleX: 0.2,
+            scaleY: 0.2,
+            alpha: 0,
+            duration: 500,
+            ease: 'Quad.easeIn',
+            onComplete: () => {
+              tractorBeam.destroy();
+              playerContainer.setVisible(false);
+
+              // Explorer is now officially inside the spaceship!
+              isBoarded = true;
+              drawRocket(0.1);
+
+              // Spawn boarding celebration sparks
+              this.spawnParticleBurst(beaconX, launchPadY - 20, 0x38bdf8);
+              this.showToast('👨‍🚀 ¡EXPLORADOR A BORDADO DE LA NAVE!');
+
+              // Proceed to Rocket Launch Sequence
+              this.startRocketLaunchPhases(
+                rocketContainer,
+                beaconX,
+                launchPadY,
+                nextPlanetName,
+                targetScene,
+                targetPlanetIndex,
+                (power) => drawRocket(power)
+              );
+            },
+          });
+        },
+      });
+    };
+
+    // Delay start boarding slightly so camera pan completes
+    this.time.delayedCall(200, startBoardingProcess);
+  }
+
+  private startRocketLaunchPhases(
+    rocketContainer: Phaser.GameObjects.Container,
+    beaconX: number,
+    launchPadY: number,
+    nextPlanetName: string,
+    targetScene: string,
+    targetPlanetIndex: number,
+    drawRocketFn: (power: number) => void
+  ): void {
+    const { width, height } = this.scale;
 
     // 5. Smoke Clouds on Launchpad
     for (let i = 0; i < 14; i++) {
@@ -1609,7 +2448,6 @@ export class GameplayScene extends Phaser.Scene {
     }
 
     // 6. Cinematic Header Banner
-    const { width, height } = this.scale;
     const bannerContainer = this.add.container(width / 2, 75);
     bannerContainer.setDepth(700);
     bannerContainer.setScrollFactor(0);
@@ -1645,7 +2483,7 @@ export class GameplayScene extends Phaser.Scene {
       delay: 45,
       loop: true,
       callback: () => {
-        drawRocket(currentPower);
+        drawRocketFn(currentPower);
 
         // Trailing sparks & flame drops behind rocket
         if (currentPower > 0.25) {
@@ -1699,7 +2537,9 @@ export class GameplayScene extends Phaser.Scene {
             // Phase 3: Smooth Screen Fade Out
             this.cameras.main.fadeOut(800, 9, 13, 22);
             this.cameras.main.once('camerafadeoutcomplete', () => {
-              if (targetScene === 'GameplayScene') {
+              if (targetScene === 'EndingCinematicScene') {
+                this.scene.start('EndingCinematicScene');
+              } else if (targetScene === 'GameplayScene') {
                 this.scene.start('GameplayScene', {
                   planetIndex: targetPlanetIndex,
                   unlockedPlanets: this.unlockedPlanets,
@@ -1716,6 +2556,105 @@ export class GameplayScene extends Phaser.Scene {
     });
   }
 
+  private triggerRocketLandingSequence(): void {
+    this.isLandingSequenceActive = true;
+
+    const launchPadX = 180;
+    const launchPadY = 530;
+    const targetX = 300;
+
+    // Hide real player initially
+    if (this.player) {
+      this.player.setPosition(launchPadX, launchPadY);
+      this.player.setVisible(false);
+    }
+
+    const beaconObj = this.interactiveObjects.find((o) => o.objectType === 'spaceship_beacon');
+    if (!beaconObj) {
+      if (this.player) {
+        this.player.setPosition(targetX, launchPadY);
+        this.player.setVisible(true);
+      }
+      this.isLandingSequenceActive = false;
+      return;
+    }
+
+    // Set initial ship offset high up in the sky
+    beaconObj.shipOffsetY = -450;
+
+    // Make camera follow the spaceship
+    const beaconGo = beaconObj.getPhaserGameObject() as Phaser.GameObjects.Container;
+    if (beaconGo) {
+      this.cameras.main.startFollow(beaconGo, true, 0.08, 0.08);
+    }
+
+    // Thruster sound
+    SoundSystem.getInstance().playRocketLaunch();
+
+    // Descent tween for the ship shuttle
+    this.tweens.add({
+      targets: beaconObj,
+      shipOffsetY: 0,
+      duration: 2200,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => {
+        // Dust cloud as ship approaches landing pad
+        if (beaconObj.shipOffsetY > -120 && Math.random() < 0.4) {
+          this.spawnParticleBurst(launchPadX + Phaser.Math.Between(-35, 35), launchPadY + 12, 0x94a3b8);
+        }
+      },
+      onComplete: () => {
+        // Ensure ship sits cleanly on pad
+        beaconObj.shipOffsetY = 0;
+
+        // Touchdown FX
+        SoundSystem.getInstance().playTargetFound();
+        this.cameras.main.shake(300, 0.008);
+
+        this.spawnParticleBurst(launchPadX - 25, launchPadY + 10, 0xe2e8f0);
+        this.spawnParticleBurst(launchPadX + 25, launchPadY + 10, 0xe2e8f0);
+        this.spawnParticleBurst(launchPadX, launchPadY + 10, 0x38bdf8);
+
+        // Delayed player exit using the real PlayerEntity
+        this.time.delayedCall(350, () => {
+          if (this.player) {
+            this.player.setPosition(launchPadX, launchPadY);
+            this.player.setVisible(true);
+            const pGo = this.player.getPhaserGameObject() as Phaser.GameObjects.Container;
+            if (pGo) {
+              this.cameras.main.startFollow(pGo, true, 0.08, 0.08);
+            }
+
+            // Smooth walk from ship hatch to level start position (x=300)
+            this.tweens.add({
+              targets: pGo,
+              x: targetX,
+              duration: 900,
+              ease: 'Power1.easeOut',
+              onUpdate: () => {
+                if (this.player) {
+                  this.player.facingRight = true;
+                  // Trigger walking animation frames on real player avatar
+                  this.player.update(16, 2000, 2000);
+                }
+              },
+              onComplete: () => {
+                if (this.player) {
+                  this.player.clearDestination();
+                  this.player.update(0, 2000, 2000); // Stand idle
+                }
+                this.isLandingSequenceActive = false;
+                this.showToast(`🚀 ¡Aterrizaje Exitoso en ${this.currentPlanet.name}! Explorador listo.`);
+              },
+            });
+          } else {
+            this.isLandingSequenceActive = false;
+          }
+        });
+      },
+    });
+  }
+
   private spawnParticleBurst(x: number, y: number, color: number): void {
     for (let i = 0; i < 14; i++) {
       const angle = (i * Math.PI * 2) / 14;
@@ -1724,6 +2663,7 @@ export class GameplayScene extends Phaser.Scene {
       dot.fillStyle(color, 1);
       dot.fillCircle(0, 0, 4);
       dot.setPosition(x, y);
+      dot.setDepth(280);
 
       this.tweens.add({
         targets: dot,
@@ -1740,10 +2680,12 @@ export class GameplayScene extends Phaser.Scene {
 
   private spawnFloatingText(x: number, y: number, msg: string): void {
     const text = this.add.text(x, y - 10, msg, {
-      fontSize: '16px',
+      fontSize: '15px',
       fontStyle: 'bold',
       color: '#38bdf8',
     }).setOrigin(0.5);
+    text.setStroke('#090d16', 3);
+    text.setDepth(285);
 
     this.tweens.add({
       targets: text,
@@ -1762,15 +2704,94 @@ export class GameplayScene extends Phaser.Scene {
   }
 
   public toggleDiagnosticMode(): void {
-    if (!this.dichopticRenderer) return;
-    const current = this.dichopticRenderer.getViewMode();
-    const nextMode: CompositorViewMode = current === 'ANAGLYPH' ? 'DIAGNOSTIC_SPLIT' : 'ANAGLYPH';
-    this.dichopticRenderer.setViewMode(nextMode);
-    this.showToast(`[DIAGNOSTICS] View Mode: ${nextMode}`);
+    if (!this.isDiagnosticMode) {
+      this.isDiagnosticMode = true;
+      DichopticObject.directRenderMode = false;
+      this.dichopticObjects.forEach((obj) => obj.syncDirectRenderVisibility(false));
+      if (!this.dichopticRenderer) {
+        const { width, height } = this.scale;
+        this.dichopticRenderer = new DichopticRenderer(this, width, height);
+      }
+      this.dichopticRenderer.setViewMode('ANAGLYPH');
+      this.showToast('[DIAGNÓSTICO] Modo Anaglifo Activado (Pulsa [D] para Volver)');
+    } else {
+      this.isDiagnosticMode = false;
+      DichopticObject.directRenderMode = true;
+      this.dichopticObjects.forEach((obj) => obj.syncDirectRenderVisibility(true));
+      if (this.dichopticRenderer) {
+        this.dichopticRenderer.destroy();
+        this.dichopticRenderer = undefined;
+      }
+      this.showToast('🎨 Modo Color Completo Activado');
+    }
+  }
+
+  private updateCrystalsUI(): void {
+    if (this.hudCrystalText) {
+      this.hudCrystalText.setText(`💎 ${ShopManager.getInstance().crystals}`);
+    }
+  }
+
+  private togglePause(): void {
+    if (this.isVictoryActive || this.isPlayerDying) return;
+    this.isPaused = !this.isPaused;
+    SoundSystem.getInstance().playButtonClick();
+
+    if (this.isPaused) {
+      if (this.player) this.player.clearDestination();
+      const { width, height } = this.scale;
+      const modal = this.add.container(width / 2, height / 2);
+      modal.setDepth(820);
+      modal.setScrollFactor(0);
+      this.pauseModalContainer = modal;
+
+      const backdrop = this.add.rectangle(0, 0, width, height, 0x050918, 0.78);
+      backdrop.setInteractive();
+      const card = this.add.rectangle(0, 0, 380, 260, 0x0b152a, 0.98);
+      card.setStrokeStyle(2.5, 0x38bdf8);
+
+      const title = this.add.text(0, -86, '⏸️ JUEGO EN PAUSA', {
+        fontSize: '22px',
+        fontStyle: 'bold',
+        color: '#f8fafc',
+      }).setOrigin(0.5);
+
+      const createBtn = (y: number, label: string, fill: number, border: number, onClick: () => void) => {
+        const btn = this.add.container(0, y);
+        const bg = this.add.rectangle(0, 0, 260, 40, fill, 1);
+        bg.setStrokeStyle(2, border);
+        bg.setInteractive({ useHandCursor: true });
+        const txt = this.add.text(0, 0, label, {
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#ffffff',
+        }).setOrigin(0.5);
+        btn.add([bg, txt]);
+        bg.on('pointerdown', (p: Phaser.Input.Pointer) => {
+          p.event.stopPropagation();
+          onClick();
+        });
+        return btn;
+      };
+
+      const resumeBtn = createBtn(-22, '▶ CONTINUAR MISIÓN', 0x0284c7, 0x38bdf8, () => this.togglePause());
+      const contrastBtn = createBtn(32, '⚙️ AJUSTE DE CONTRASTE', 0x065f46, 0x34d399, () => {
+        window.dispatchEvent(new CustomEvent('open-clinical-settings'));
+      });
+      const mapBtn = createBtn(86, '◀ VOLVER AL MAPA', 0x1e293b, 0x64748b, () => {
+        this.isPaused = false;
+        this.scene.start('PlanetSelectScene', { unlockedPlanets: this.unlockedPlanets });
+      });
+
+      modal.add([backdrop, card, title, resumeBtn, contrastBtn, mapBtn]);
+    } else if (this.pauseModalContainer) {
+      this.pauseModalContainer.destroy();
+      this.pauseModalContainer = undefined;
+    }
   }
 
   public fireLaserWeapon(): void {
-    if (this.isVictoryActive || this.isPlayerDying || !this.player) return;
+    if (this.isVictoryActive || this.isPlayerDying || this.isLandingSequenceActive || !this.player) return;
 
     const now = this.time.now;
 
@@ -1850,28 +2871,69 @@ export class GameplayScene extends Phaser.Scene {
   }
 
   private updateWeaponButtonUI(): void {
-    if (!this.hudWeaponText || !this.hudWeaponBg) return;
-
     const maxShots = ShopManager.getInstance().getMaxShotsBeforeOverheat();
+
+    // Update Center Top Segmented Energy Bar (5 glowing blocks)
+    if (this.hudEnergySegmentsGraphics) {
+      const eg = this.hudEnergySegmentsGraphics;
+      eg.clear();
+      const totalSegments = 5;
+      const segW = 19;
+      const segH = 16;
+      const gap = 3;
+
+      let activeSegments = totalSegments;
+      let fillColor = 0x22c55e;
+      let highlightColor = 0x86efac;
+
+      if (this.isOverheated) {
+        activeSegments = 0;
+        fillColor = 0xef4444;
+      } else if (this.consecutiveShots > 0) {
+        const ratioRemaining = Math.max(0, (maxShots - this.consecutiveShots) / maxShots);
+        activeSegments = Math.max(1, Math.ceil(ratioRemaining * totalSegments));
+        if (activeSegments <= 2) {
+          fillColor = 0xf59e0b;
+          highlightColor = 0xfde047;
+        }
+      }
+
+      for (let i = 0; i < totalSegments; i++) {
+        const sx = i * (segW + gap);
+        if (i < activeSegments) {
+          eg.fillStyle(fillColor, 1);
+          eg.fillRoundedRect(sx, 0, segW, segH, 3);
+          eg.fillStyle(highlightColor, 0.55);
+          eg.fillRoundedRect(sx + 2, 2, segW - 4, 5, 2);
+        } else {
+          eg.fillStyle(0x1e293b, 0.65);
+          eg.fillRoundedRect(sx, 0, segW, segH, 3);
+          eg.lineStyle(1, 0x334155, 0.8);
+          eg.strokeRoundedRect(sx, 0, segW, segH, 3);
+        }
+      }
+    }
+
+    if (!this.hudWeaponText || !this.hudWeaponBg) return;
 
     if (this.isOverheated) {
       const rem = Math.max(0, Math.ceil((this.overheatEndTime - this.time.now) / 1000));
       this.hudWeaponText.setText(`🔥 CALIENTE (${rem}s)`);
       this.hudWeaponBg.setFillStyle(0xef4444, 0.95);
-      this.hudWeaponBg.setStrokeStyle(2.5, 0xfca5a5);
+      this.hudWeaponBg.setStrokeStyle(2, 0xfca5a5);
     } else if (this.consecutiveShots > 0) {
-      this.hudWeaponText.setText(`🔥 DISPARAR (${this.consecutiveShots}/${maxShots})`);
+      this.hudWeaponText.setText(`💥 DISPARAR (${this.consecutiveShots}/${maxShots})`);
       if (this.consecutiveShots >= Math.floor(maxShots * 0.7)) {
         this.hudWeaponBg.setFillStyle(0xeab308, 0.95);
-        this.hudWeaponBg.setStrokeStyle(2.5, 0xfde047);
+        this.hudWeaponBg.setStrokeStyle(2, 0xfde047);
       } else {
         this.hudWeaponBg.setFillStyle(0xd97706, 0.95);
-        this.hudWeaponBg.setStrokeStyle(2.5, 0xfbbf24);
+        this.hudWeaponBg.setStrokeStyle(2, 0xfbbf24);
       }
     } else {
-      this.hudWeaponText.setText('💥 DISPARAR 👉');
+      this.hudWeaponText.setText('💥 DISPARAR [ESPACIO]');
       this.hudWeaponBg.setFillStyle(0xd97706, 0.95);
-      this.hudWeaponBg.setStrokeStyle(2.5, 0xfbbf24);
+      this.hudWeaponBg.setStrokeStyle(2, 0xfbbf24);
     }
   }
 
@@ -1909,7 +2971,7 @@ export class GameplayScene extends Phaser.Scene {
       particle.fillStyle(pColor, Phaser.Math.FloatBetween(0.8, 1.0));
       particle.fillCircle(0, 0, Phaser.Math.Between(2, 5));
       particle.setPosition(enemyX + offsetX, enemyY + offsetY);
-      particle.setDepth(450);
+      particle.setDepth(280);
 
       const floatY = Phaser.Math.Between(45, 125);
       const floatX = Phaser.Math.Between(-40, 40);
@@ -1930,11 +2992,13 @@ export class GameplayScene extends Phaser.Scene {
 
     const earnedCrystals = enemy.enemyType === 'boss_crystal_lord' ? 100 : 25;
     ShopManager.getInstance().addCrystals(earnedCrystals);
+    this.updateCrystalsUI();
     this.spawnFloatingText(enemyX, enemyY - 20, '✨ DESVANECIDO EN POLVO');
     this.spawnFloatingText(enemyX, enemyY - 45, `+${earnedCrystals} 💎 CRISTALES`);
 
     if (enemy.enemyType === 'boss_crystal_lord') {
       this.completeObjective('defeat_boss');
+      AchievementManager.recordStat('space_treasure', 'sth_boss_defeated', 1);
       this.showToast('👑 ¡EL SEÑOR DE CRISTAL SE HA DESVANECIDO EN POLVO!');
     } else {
       this.showToast(`✨ ¡${enemy.enemyName} se desvaneció en polvo!`);
@@ -1942,31 +3006,37 @@ export class GameplayScene extends Phaser.Scene {
   }
 
   private updateHealthBarUI(): void {
-    if (!this.hudHealthBarFill || !this.hudHealthText) return;
-
-    const maxW = 144;
-    const barH = 20;
     const ratio = Phaser.Math.Clamp(this.playerHp / this.playerMaxHp, 0, 1);
-    const currentW = Math.max(0, maxW * ratio);
 
-    this.hudHealthBarFill.clear();
+    this.hudHeartGraphics.forEach((hg, index) => {
+      hg.clear();
+      const heartThresholdLow = index / 3;
+      const heartThresholdMid = (index + 0.5) / 3;
+      const isFull = ratio > heartThresholdMid;
+      const isHalf = !isFull && ratio > heartThresholdLow;
 
-    let barColor = 0x22c55e;
-    if (ratio <= 0.25) {
-      barColor = 0xef4444;
-    } else if (ratio <= 0.5) {
-      barColor = 0xf59e0b;
+      const fillCol = isFull ? 0xef4444 : isHalf ? 0xf97316 : 0x1e293b;
+      const strokeCol = isFull || isHalf ? 0x090d16 : 0x475569;
+
+      // Crisp Vector Heart Shape
+      hg.fillStyle(fillCol, 1);
+      hg.fillCircle(-5, -2, 6.2);
+      hg.fillCircle(5, -2, 6.2);
+      hg.fillTriangle(-11, 0, 11, 0, 0, 12);
+
+      hg.lineStyle(2, strokeCol, 1);
+      hg.strokeCircle(-5, -2, 6.2);
+      hg.strokeCircle(5, -2, 6.2);
+
+      if (isFull || isHalf) {
+        hg.fillStyle(0xffffff, 0.6);
+        hg.fillCircle(-6.5, -4, 2);
+      }
+    });
+
+    if (this.hudHealthText) {
+      this.hudHealthText.setText(`${Math.max(0, Math.ceil(this.playerHp))}`);
     }
-
-    if (currentW > 0) {
-      this.hudHealthBarFill.fillStyle(barColor, 0.95);
-      this.hudHealthBarFill.fillRoundedRect(-72, -10, currentW, barH, 4);
-
-      this.hudHealthBarFill.fillStyle(0xffffff, 0.25);
-      this.hudHealthBarFill.fillRoundedRect(-72, -10, currentW, barH / 2, 3);
-    }
-
-    this.hudHealthText.setText(`❤️ ${Math.max(0, Math.ceil(this.playerHp))} / ${this.playerMaxHp}`);
   }
 
   public damagePlayer(amount: number, enemyName: string): void {
@@ -1982,6 +3052,7 @@ export class GameplayScene extends Phaser.Scene {
 
     this.playerHp = Math.max(0, this.playerHp - amount);
     this.updateHealthBarUI();
+    AchievementManager.resetErrorFreeStreak('space_treasure');
 
     SoundSystem.getInstance().playIncorrectClick();
     this.cameras.main.shake(250, 0.015);
@@ -2026,6 +3097,9 @@ export class GameplayScene extends Phaser.Scene {
     if (this.player) {
       this.player.clearDestination();
     }
+
+    // Reset all store upgrades and crystals back to base starting values on death
+    ShopManager.getInstance().resetProgress();
 
     const pPos = this.player.getPosition();
     const px = pPos.x;
@@ -2213,47 +3287,55 @@ export class GameplayScene extends Phaser.Scene {
 
     const g = this.add.graphics();
     g.setPosition(attack.x, attack.y);
+    g.setDepth(480); // Set high depth so bullet is visible above terrain and characters
+
+    // Muzzle flash particle burst at enemy position
+    this.spawnParticleBurst(attack.x, attack.y, attack.color);
 
     if (attack.projectileType === 'crystal_spike') {
-      // Sharp crimson spike
+      // Sharp Crimson Spike
       g.fillStyle(attack.color, 1);
-      g.fillTriangle(-8, -4, 12, 0, -8, 4);
-      g.lineStyle(1.5, 0xffffff, 0.9);
-      g.strokeTriangle(-8, -4, 12, 0, -8, 4);
+      g.fillTriangle(-12, -6, 16, 0, -12, 6);
+      g.lineStyle(2, 0xffffff, 1);
+      g.strokeTriangle(-12, -6, 16, 0, -12, 6);
     } else if (attack.projectileType === 'star_blade') {
       // Purple Crescent Blade Wave
       g.fillStyle(attack.color, 1);
-      g.fillCircle(0, 0, 7);
+      g.fillCircle(0, 0, 9);
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(-2, -2, 4);
       g.lineStyle(2, 0xf0abfc, 1);
-      g.strokeCircle(0, 0, 9);
+      g.strokeCircle(0, 0, 11);
     } else if (attack.projectileType === 'shock_orb') {
       // Heavy Orange Energy Sphere
       g.fillStyle(attack.color, 1);
-      g.fillCircle(0, 0, 9);
-      g.fillStyle(0xfde047, 0.9);
-      g.fillCircle(-2, -2, 4);
-      g.lineStyle(2, 0xffffff, 0.9);
-      g.strokeCircle(0, 0, 9);
+      g.fillCircle(0, 0, 11);
+      g.fillStyle(0xfde047, 1);
+      g.fillCircle(-3, -3, 5);
+      g.lineStyle(2, 0xffffff, 1);
+      g.strokeCircle(0, 0, 11);
     } else if (attack.projectileType === 'boss_orb') {
       // Giant Dark Crystal Boss Orb
       g.fillStyle(attack.color, 1);
-      g.fillCircle(0, 0, 13);
+      g.fillCircle(0, 0, 16);
       g.fillStyle(0xf472b6, 1);
-      g.fillCircle(-3, -3, 5);
-      g.lineStyle(2, 0xfbbf24, 1);
-      g.strokeCircle(0, 0, 13);
+      g.fillCircle(-4, -4, 7);
+      g.lineStyle(2.5, 0xfbbf24, 1);
+      g.strokeCircle(0, 0, 16);
     } else if (attack.projectileType === 'photon_beam') {
       // Cyan Photon Laser Beam
       g.fillStyle(attack.color, 1);
-      g.fillRoundedRect(-12, -3, 24, 6, 3);
+      g.fillRoundedRect(-16, -5, 32, 10, 5);
       g.fillStyle(0xffffff, 1);
-      g.fillRoundedRect(-8, -1.5, 16, 3, 1.5);
+      g.fillRoundedRect(-12, -2.5, 24, 5, 2.5);
     } else {
       // Default Plasma Laser Bullet
       g.fillStyle(attack.color, 1);
-      g.fillCircle(0, 0, 6);
-      g.fillStyle(0xffffff, 0.9);
-      g.fillCircle(-2, -2, 2.5);
+      g.fillCircle(0, 0, 8);
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(-2, -2, 3.5);
+      g.lineStyle(2, 0xffffff, 0.9);
+      g.strokeCircle(0, 0, 8);
     }
 
     const angle = Math.atan2(vy, vx);
@@ -2270,11 +3352,16 @@ export class GameplayScene extends Phaser.Scene {
       distance: 0,
     });
 
-    SoundSystem.getInstance().playLaserShot();
+    if (!this.player || Math.abs(attack.x - this.player.getPosition().x) < 750) {
+      SoundSystem.getInstance().playLaserShot();
+    }
   }
 
   update(time: number, delta: number): void {
-    const { width } = this.scale;
+    if (this.isPaused) return;
+    if (!this.isVictoryActive && !this.isPlayerDying && !this.isLandingSequenceActive) {
+      AchievementManager.tickErrorFree('space_treasure', delta);
+    }
 
     // Overheat countdown & streak cooling logic
     if (this.isOverheated) {
@@ -2297,15 +3384,16 @@ export class GameplayScene extends Phaser.Scene {
 
       // Check Zone name based on player coordinates
       const pPos = this.player.getPosition();
-      let newZone = 'Landing Zone';
-      if (pPos.x > 700 && pPos.x <= 1950) newZone = 'Stardust Valley';
-      if (pPos.x > 1950 && pPos.x <= 2450) newZone = 'Energy Outpost';
-      if (pPos.x > 2450) newZone = 'Crystal Cavern';
+      let newZone = 'Valle Estelar';
+      if (pPos.x <= 700) newZone = 'Base Camp';
+      if (pPos.x > 700 && pPos.x <= 1950) newZone = 'Valle Estelar';
+      if (pPos.x > 1950 && pPos.x <= 2450) newZone = 'Puesto de Energía';
+      if (pPos.x > 2450) newZone = 'Caverna Cristal';
 
       if (newZone !== this.currentZoneName) {
         this.currentZoneName = newZone;
-        this.hudZoneText.setText(`📍 Zone: ${newZone}`);
-        this.showToast(`📍 Entering ${newZone}`);
+        this.hudZoneText.setText(`• ${newZone}`);
+        this.showToast(`📍 Entrando en ${newZone}`);
 
         // Telemetry RECORD AREA_ENTERED
         TelemetryService.getInstance().record('AREA_ENTERED', {
@@ -2320,6 +3408,15 @@ export class GameplayScene extends Phaser.Scene {
         const dist = Phaser.Math.Distance.Between(pPos.x, pPos.y, npc.getPosition().x, npc.getPosition().y);
         npc.setPromptVisible(dist <= 75);
         npc.update(delta);
+      });
+
+      // Interactive map flora sway & proximity squishy bounce for 8-year-old fun
+      this.sceneryObjects.forEach((decor) => {
+        decor.update(time, delta);
+        const dist = Phaser.Math.Distance.Between(pPos.x, pPos.y, decor.getPosition().x, decor.getPosition().y);
+        if (dist <= 55) {
+          decor.triggerBounce(time);
+        }
       });
 
       this.interactiveObjects.forEach((io) => {
@@ -2371,6 +3468,9 @@ export class GameplayScene extends Phaser.Scene {
       // Update Laser Projectiles & Check Collision against Enemies
       for (let i = this.laserProjectiles.length - 1; i >= 0; i--) {
         const proj = this.laserProjectiles[i];
+        const prevX = proj.x;
+        const prevY = proj.y;
+
         const step = proj.vx * (delta / 1000);
         proj.x += step;
         proj.distance += Math.abs(step);
@@ -2379,9 +3479,8 @@ export class GameplayScene extends Phaser.Scene {
         let hit = false;
         for (const enemy of this.enemies) {
           if (!enemy.isDefeated) {
-            const ePos = enemy.getPosition();
-            const dist = Phaser.Math.Distance.Between(proj.x, proj.y, ePos.x, ePos.y);
-            if (dist < 42) {
+            const bounds = enemy.getHitBounds();
+            if (lineSegmentIntersectsAABB(prevX, prevY, proj.x, proj.y, bounds.minX, bounds.minY, bounds.maxX, bounds.maxY)) {
               hit = true;
               this.spawnParticleBurst(proj.x, proj.y, 0x38bdf8);
               const dmg = ShopManager.getInstance().getLaserDamage();
@@ -2406,16 +3505,22 @@ export class GameplayScene extends Phaser.Scene {
       this.enemies.forEach((enemy) => {
         if (!enemy.isDefeated) {
           const attacks = enemy.update(delta / 1000, pPos.x, pPos.y);
-          if (attacks && Array.isArray(attacks)) {
+          if (
+            attacks &&
+            Array.isArray(attacks) &&
+            !this.isLandingSequenceActive &&
+            !this.isVictoryActive &&
+            !this.isPlayerDying
+          ) {
             attacks.forEach((atk) => this.spawnEnemyProjectile(atk));
           }
 
           const ePos = enemy.getPosition();
           const dist = Phaser.Math.Distance.Between(pPos.x, pPos.y, ePos.x, ePos.y);
 
-          // Contact check: damage the explorer if in range and not invulnerable/dying
-          if (dist <= 42 && !this.isPlayerDying && !this.isPlayerInvulnerable) {
-            const dmg = enemy.enemyType === 'boss_crystal_lord' ? 35 : 25;
+          // Physical contact check: damage only on direct body overlap (dist <= 22)
+          if (dist <= 22 && !this.isPlayerDying && !this.isPlayerInvulnerable) {
+            const dmg = enemy.enemyType === 'boss_crystal_lord' ? 20 : 12;
             this.damagePlayer(dmg, enemy.enemyName);
           }
         }
@@ -2424,24 +3529,54 @@ export class GameplayScene extends Phaser.Scene {
       // Update Enemy Projectiles
       for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
         const proj = this.enemyProjectiles[i];
+        const prevX = proj.x;
+        const prevY = proj.y;
         const dtSec = delta / 1000;
         proj.x += proj.vx * dtSec;
         proj.y += proj.vy * dtSec;
         proj.distance += Math.hypot(proj.vx * dtSec, proj.vy * dtSec);
         proj.graphics.setPosition(proj.x, proj.y);
 
-        // Check collision with player
-        const distToPlayer = Phaser.Math.Distance.Between(proj.x, proj.y, pPos.x, pPos.y);
-        if (distToPlayer <= 36 && !this.isPlayerDying && !this.isPlayerInvulnerable) {
+        // Particle trail behind traveling projectile
+        if (Math.random() < 0.3) {
+          this.spawnParticleBurst(proj.x - proj.vx * 0.02, proj.y - proj.vy * 0.02, 0xef4444);
+        }
+
+        // Check continuous segment collision with player bounding box
+        const playerMinX = pPos.x - 26;
+        const playerMaxX = pPos.x + 26;
+        const playerMinY = pPos.y - 55;
+        const playerMaxY = pPos.y + 20;
+
+        if (
+          !this.isPlayerDying &&
+          !this.isPlayerInvulnerable &&
+          lineSegmentIntersectsAABB(
+            prevX,
+            prevY,
+            proj.x,
+            proj.y,
+            playerMinX,
+            playerMinY,
+            playerMaxX,
+            playerMaxY
+          )
+        ) {
           this.spawnParticleBurst(proj.x, proj.y, 0xef4444);
           this.damagePlayer(proj.damage, proj.weaponName);
-          this.showToast(`💥 ¡Ataque de ${proj.weaponName}! (-${proj.damage} HP)`);
+          this.showToast(`💥 ¡IMPACTO DE ${proj.weaponName.toUpperCase()}! (-${proj.damage} HP)`);
           proj.graphics.destroy();
           this.enemyProjectiles.splice(i, 1);
           continue;
         }
 
-        if (proj.distance > 750) {
+        if (
+          proj.x < -120 ||
+          proj.x > this.worldWidth + 120 ||
+          proj.y < -120 ||
+          proj.y > this.worldHeight + 120 ||
+          proj.distance > 4200
+        ) {
           proj.graphics.destroy();
           this.enemyProjectiles.splice(i, 1);
         }
@@ -2468,16 +3603,23 @@ export class GameplayScene extends Phaser.Scene {
     }
 
 
-    // Sort dichoptic objects by Y coordinate for 2.5D visual depth (preserving background sky/ground at index 0 and 1)
-    if (this.dichopticObjects.length > 2) {
-      const bgObjects = this.dichopticObjects.slice(0, 2);
-      const gameplayObjs = this.dichopticObjects.slice(2);
-      gameplayObjs.sort((a, b) => a.getPosition().y - b.getPosition().y);
-      this.dichopticObjects = [...bgObjects, ...gameplayObjs];
-    }
+    // Dynamic Y-sorted depth for gameplay entities (190..235) in direct render mode
+    const ySortDepth = (entity: DichopticObject) => {
+      const go = entity.getPhaserGameObject() as Phaser.GameObjects.Container;
+      if (go) {
+        go.setDepth(190 + (entity.getPosition().y - 400) * 0.15);
+      }
+    };
 
-    // 2. Render Dichoptic Anaglyph Pipeline with active camera scroll
-    if (this.dichopticRenderer) {
+    if (this.player) ySortDepth(this.player);
+    this.npcs.forEach(ySortDepth);
+    this.interactiveObjects.forEach(ySortDepth);
+    this.targetCrystals.forEach(ySortDepth);
+    this.enemies.forEach(ySortDepth);
+    this.powerups.forEach(ySortDepth);
+
+    // 2. Render Dichoptic Anaglyph Pipeline ONLY when diagnostic mode [D] is active
+    if (this.isDiagnosticMode && this.dichopticRenderer) {
       this.dichopticRenderer.render(
         this.dichopticObjects,
         this.currentPlanet.bgColor,

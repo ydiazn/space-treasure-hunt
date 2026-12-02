@@ -1,8 +1,10 @@
 import Phaser from 'phaser';
 import { VisualChannel } from '../../types';
+import { GameConfig } from '../config/GameConfig';
 
 export interface RenderableObject {
   channel: VisualChannel;
+  visible?: boolean;
   getPhaserGameObject(): Phaser.GameObjects.GameObject;
 }
 
@@ -27,7 +29,12 @@ export class LeftEyeRenderer {
     this.renderTexture.clear();
     this.renderTexture.fill(backgroundFill, 1);
 
+    const is3D = GameConfig.dichoptic.stereoDisparityEnabled;
+
     for (const obj of objects) {
+      if ((obj as any).visible === false) {
+        continue;
+      }
       if (obj.channel === 'LEFT' || obj.channel === 'BOTH') {
         const go = obj.getPhaserGameObject();
         if (go && go.active) {
@@ -36,11 +43,28 @@ export class LeftEyeRenderer {
           container.setVisible(true);
 
           const isUI = container.scrollFactorX === 0 || (go as any).isUI === true;
+          const sfX = container.scrollFactorX !== undefined ? container.scrollFactorX : 1;
+          const sfY = container.scrollFactorY !== undefined ? container.scrollFactorY : 1;
+
+          // Compute horizontal 3D stereoscopic offset
+          let stereoOffset = 0;
+          if (is3D) {
+            if (isUI) {
+              stereoOffset = -3;
+            } else if (sfX < 0.5) {
+              stereoOffset = 4; // Far background recessed
+            } else if ((obj as any).isTarget || (obj as any).isPlayer) {
+              stereoOffset = -12; // Pop-out priority targets & player
+            } else {
+              stereoOffset = -8; // Standard game elements
+            }
+          }
+
           if (isUI) {
-            this.renderTexture.draw(go);
+            this.renderTexture.draw(go, stereoOffset, 0);
           } else {
-            const screenX = container.x - cameraScrollX;
-            const screenY = container.y - cameraScrollY;
+            const screenX = container.x - cameraScrollX * sfX + stereoOffset;
+            const screenY = container.y - cameraScrollY * sfY;
             this.renderTexture.draw(go, screenX, screenY);
           }
 

@@ -17,7 +17,7 @@ export class TutorialScene extends Phaser.Scene {
     this.add.rectangle(width / 2, height / 2, width, height, 0x0f172a);
 
     // Title
-    this.add.text(width / 2, height * 0.12, '🚀 Explorer Guide', {
+    this.add.text(width / 2, height * 0.12, '🚀 Guía Espacial', {
       fontSize: '28px',
       fontStyle: 'bold',
       color: '#f8fafc',

@@ -1,6 +1,6 @@
 {
-  "name": "Space Treasure Hunt",
-  "description": "Space Treasure Hunt v2.0 - 10-level dichoptic red/cyan exploration game with enemies, powerups, and boss El Señor de Cristal.",
-  "requestFramePermissions": [],
+  "name": "NeuroVision - Binocular Treatment Platform",
+  "description": "Clinical Dichoptic Vision Therapy Platform for Amblyopia with games catalog including Space Treasure Hunt, 90s X-Galaga Retro Defender, 90s Neon Arkanoid Brick Breaker, 90s Cyber Pac Neon Maze, 90s Neon Dash Rhythm Jump, and 90s Road Fighter Cyber Highway.",
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

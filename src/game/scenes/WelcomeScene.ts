@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { GameConfig } from '../config/GameConfig';
 import { SoundSystem } from '../systems/SoundSystem';
+import { TutorialModeManager } from '../systems/TutorialModeManager';
 
 export class WelcomeScene extends Phaser.Scene {
   constructor() {
@@ -10,40 +11,65 @@ export class WelcomeScene extends Phaser.Scene {
   create(): void {
     const { width, height } = this.scale;
 
-    // Background
-    this.add.rectangle(width / 2, height / 2, width, height, 0x0f172a);
+    // Deep space background
+    this.add.rectangle(width / 2, height / 2, width, height, 0x090d16);
 
-    // Decorative floating shapes
+    // Animated Twinkling Starfield
+    const starGraphics = this.add.graphics();
+    starGraphics.fillStyle(0xffffff, 0.8);
+    const stars: { x: number; y: number; r: number; speed: number }[] = [];
+    for (let i = 0; i < 60; i++) {
+      stars.push({
+        x: Phaser.Math.Between(10, width - 10),
+        y: Phaser.Math.Between(10, height - 10),
+        r: Phaser.Math.FloatBetween(1, 3),
+        speed: Phaser.Math.FloatBetween(0.002, 0.008),
+      });
+    }
+
+    this.events.on('update', () => {
+      starGraphics.clear();
+      const time = this.time.now;
+      stars.forEach((s) => {
+        const alpha = 0.3 + Math.sin(time * s.speed + s.x) * 0.4;
+        starGraphics.fillStyle(0xffffff, alpha);
+        starGraphics.fillCircle(s.x, s.y, s.r);
+      });
+    });
+
+    // Decorative glowing nebulae
     const g = this.add.graphics();
-    g.lineStyle(2, 0x38bdf8, 0.3);
-    g.strokeCircle(width * 0.15, height * 0.2, 60);
-    g.lineStyle(2, 0xf43f5e, 0.3);
-    g.strokeCircle(width * 0.85, height * 0.8, 80);
+    g.fillStyle(0x0284c7, 0.15);
+    g.fillCircle(width * 0.15, height * 0.2, 120);
+    g.fillStyle(0x7e22ce, 0.15);
+    g.fillCircle(width * 0.85, height * 0.8, 140);
 
     // Title Card
-    this.add.text(width / 2, height * 0.14, '🚀 SPACE TREASURE HUNT v2.0', {
+    const titleText = this.add.text(width / 2, height * 0.1, '🚀 SPACE TREASURE HUNT', {
       fontSize: '38px',
       fontStyle: 'bold',
       color: '#f8fafc',
     }).setOrigin(0.5);
+    titleText.setStroke('#0f172a', 6);
 
     // Subtitle / Explorer Badge
-    this.add.text(width / 2, height * 0.22, '✨ ¡10 NIVELES, ENEMIGOS, PODERES Y JEFE FINAL! ✨', {
+    const badgeText = this.add.text(width / 2, height * 0.185, '✨ ¡10 NIVELES, ENEMIGOS, PODERES Y JEFE FINAL! ✨', {
       fontSize: '15px',
       fontStyle: 'bold',
-      color: '#38bdf8',
-      backgroundColor: '#1e293b',
-      padding: { x: 16, y: 6 },
+      color: '#fde047',
+      backgroundColor: '#0f172a',
+      padding: { x: 18, y: 7 },
     }).setOrigin(0.5);
+    badgeText.setStroke('#78350f', 2);
 
     // V2.0 Feature Highlights Container
-    const boxWidth = Math.min(width * 0.85, 680);
-    const boxHeight = 220;
-    const boxBg = this.add.rectangle(width / 2, height * 0.52, boxWidth, boxHeight, 0x1e293b, 0.95);
-    boxBg.setStrokeStyle(2, 0x3b82f6);
+    const boxWidth = Math.min(width * 0.85, 760);
+    const boxHeight = 160;
+    const boxBg = this.add.rectangle(width / 2, height * 0.39, boxWidth, boxHeight, 0x1e293b, 0.95);
+    boxBg.setStrokeStyle(2.5, 0x38bdf8);
 
-    const featureTitle = '🌟 NOVEDADES EN LA VERSIÓN 2.0 🌟';
-    this.add.text(width / 2, height * 0.38, featureTitle, {
+    const featureTitle = '🌟 NOVEDADES Y MISIONES ESPACIALES 🌟';
+    this.add.text(width / 2, height * 0.30, featureTitle, {
       fontSize: '16px',
       fontStyle: 'bold',
       color: '#fbbf24',
@@ -59,60 +85,77 @@ export class WelcomeScene extends Phaser.Scene {
       '🎨 Colores Vibrantes y Misiones Únicas\n' +
       '🕶️ Entrenamiento Dichoptico para la Vista';
 
-    this.add.text(width / 2 - boxWidth / 4, height * 0.53, featuresLeft, {
+    this.add.text(width / 2 - boxWidth / 4, height * 0.41, featuresLeft, {
       fontSize: '14px',
       color: '#f1f5f9',
-      lineSpacing: 10,
+      lineSpacing: 8,
     }).setOrigin(0.5);
 
-    this.add.text(width / 2 + boxWidth / 4, height * 0.53, featuresRight, {
+    this.add.text(width / 2 + boxWidth / 4, height * 0.41, featuresRight, {
       fontSize: '14px',
       color: '#f1f5f9',
-      lineSpacing: 10,
+      lineSpacing: 8,
     }).setOrigin(0.5);
 
-    // Optical & Research Disclaimer
-    const disclaimerText =
-      'Research Prototype Notice: This application is an experimental research tool for dichoptic visual training.\n' +
-      'It does not constitute a clinically validated treatment or medical device.';
+    // Action Buttons Container (10 Games in a balanced 4+4+2 grid)
+    const btnConfigs = [
+      { x: width / 2 - 345, y: height * 0.585, w: 214, h: 36, color: 0xd97706, stroke: 0xfde047, label: '▶ AVENTURA ESPACIAL', scene: 'PlanetSelectScene' },
+      { x: width / 2 - 115, y: height * 0.585, w: 214, h: 36, color: 0x0284c7, stroke: 0x38bdf8, label: '👾 X-GALAGA 90s', scene: 'XGalagaWelcomeScene' },
+      { x: width / 2 + 115, y: height * 0.585, w: 214, h: 36, color: 0xbe123c, stroke: 0xfb7185, label: '🧱 ARKANOID 90s', scene: 'ArkanoidWelcomeScene' },
+      { x: width / 2 + 345, y: height * 0.585, w: 214, h: 36, color: 0xb45309, stroke: 0xfbbf24, label: '🟡 CYBER PAC 90s', scene: 'CyberPacWelcomeScene' },
 
-    this.add.text(width / 2, height * 0.72, disclaimerText, {
-      fontSize: '12px',
-      color: '#94a3b8',
-      align: 'center',
-      wordWrap: { width: boxWidth },
-    }).setOrigin(0.5);
+      { x: width / 2 - 345, y: height * 0.668, w: 214, h: 36, color: 0x0284c7, stroke: 0x38bdf8, label: '🔷 NEON DASH 90s', scene: 'NeonDashWelcomeScene' },
+      { x: width / 2 - 115, y: height * 0.668, w: 214, h: 36, color: 0x059669, stroke: 0x34d399, label: '🏎️ ROAD FIGHTER', scene: 'RoadFighterWelcomeScene' },
+      { x: width / 2 + 115, y: height * 0.668, w: 214, h: 36, color: 0xea580c, stroke: 0xfde047, label: '⚔️ STICKMAN DUELIST', scene: 'StickmanDuelistWelcomeScene' },
+      { x: width / 2 + 345, y: height * 0.668, w: 214, h: 36, color: 0x7c3aed, stroke: 0xc084fc, label: '🏃 NEON PARKOUR', scene: 'ParkourWelcomeScene' },
 
-    // Start Button (Anaglyph Check first)
-    const btnWidth = 240;
-    const btnHeight = 52;
-    const btnContainer = this.add.container(width / 2, height * 0.85);
+      { x: width / 2 - 260, y: height * 0.752, w: 236, h: 38, color: 0x0891b2, stroke: 0x22d3ee, label: '🛡️ CORE DEFENSE', scene: 'CoreDefenseWelcomeScene' },
+      { x: width / 2, y: height * 0.752, w: 236, h: 38, color: 0xdb2777, stroke: 0xf9a8d4, label: '🫧 BUBBLE SHOOTER', scene: 'BubbleShooterWelcomeScene' },
+      { x: width / 2 + 260, y: height * 0.752, w: 236, h: 38, color: 0x16a34a, stroke: 0x86efac, label: '⛏️ VOXEL CRAFT', scene: 'VoxelCraftWelcomeScene' },
+    ];
 
-    const btnBg = this.add.rectangle(0, 0, btnWidth, btnHeight, 0x2563eb, 1);
-    btnBg.setStrokeStyle(2, 0x60a5fa);
-    btnBg.setInteractive({ useHandCursor: true });
+    const allBtnContainers: Phaser.GameObjects.Container[] = [];
 
-    const btnText = this.add.text(0, 0, 'BEGIN ANAGLYPH CHECK ▶', {
-      fontSize: '18px',
-      fontStyle: 'bold',
-      color: '#ffffff',
-    }).setOrigin(0.5);
+    btnConfigs.forEach((btnDef) => {
+      const container = this.add.container(btnDef.x, btnDef.y);
+      const bg = this.add.rectangle(0, 0, btnDef.w, btnDef.h, btnDef.color, 1);
+      bg.setStrokeStyle(2, btnDef.stroke);
+      bg.setInteractive({ useHandCursor: true });
 
-    btnContainer.add([btnBg, btnText]);
+      const text = this.add.text(0, 0, btnDef.label, {
+        fontSize: '13px',
+        fontStyle: 'bold',
+        fontFamily: 'monospace',
+        color: '#ffffff',
+      }).setOrigin(0.5);
 
-    btnBg.on('pointerover', () => {
-      btnBg.setFillStyle(0x1d4ed8);
-      btnContainer.setScale(1.03);
+      container.add([bg, text]);
+      allBtnContainers.push(container);
+
+      bg.on('pointerdown', () => {
+        SoundSystem.getInstance().playButtonClick();
+        this.scene.start(btnDef.scene);
+      });
     });
 
-    btnBg.on('pointerout', () => {
-      btnBg.setFillStyle(0x2563eb);
-      btnContainer.setScale(1);
+    // Button pulse tween
+    this.tweens.add({
+      targets: allBtnContainers,
+      scaleX: 1.02,
+      scaleY: 1.02,
+      duration: 900,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
     });
 
-    btnBg.on('pointerdown', () => {
-      SoundSystem.getInstance().playButtonClick();
-      this.scene.start('AnaglyphCheckScene');
+    // Tutorial Mode Toggle for Space Treasure Hunt on Main Menu
+    TutorialModeManager.createMenuToggle(this, {
+      x: width / 2,
+      y: height * 0.88,
+      gameId: 'space_treasure',
+      width: 286,
+      height: 34,
     });
   }
 }

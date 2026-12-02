@@ -77,36 +77,60 @@ export class SessionCompleteScene extends Phaser.Scene {
       lineSpacing: 10,
     }).setOrigin(0.5);
 
-    // Restart Button
-    const btnWidth = 240;
-    const btnHeight = 52;
-    const btnContainer = this.add.container(width / 2, height * 0.82);
+    // Action Buttons
+    const btnWidth = 220;
+    const btnHeight = 48;
+    const btnContainer = this.add.container(width / 2 - 120, height * 0.82);
 
     const btnBg = this.add.rectangle(0, 0, btnWidth, btnHeight, 0x2563eb, 1);
     btnBg.setStrokeStyle(2, 0x60a5fa);
     btnBg.setInteractive({ useHandCursor: true });
 
-    const btnText = this.add.text(0, 0, 'EXPLORE AGAIN ▶', {
-      fontSize: '18px',
+    const btnText = this.add.text(0, 0, 'OTRO PLANETA ▶', {
+      fontSize: '16px',
       fontStyle: 'bold',
       color: '#ffffff',
     }).setOrigin(0.5);
 
     btnContainer.add([btnBg, btnText]);
 
+    const catalogBtnContainer = this.add.container(width / 2 + 120, height * 0.82);
+    const catalogBtnBg = this.add.rectangle(0, 0, btnWidth, btnHeight, 0x0f172a, 1);
+    catalogBtnBg.setStrokeStyle(2, 0x334155);
+    catalogBtnBg.setInteractive({ useHandCursor: true });
+
+    const catalogBtnText = this.add.text(0, 0, '◂ MENÚ PRINCIPAL', {
+      fontSize: '16px',
+      fontStyle: 'bold',
+      color: '#94a3b8',
+    }).setOrigin(0.5);
+
+    catalogBtnContainer.add([catalogBtnBg, catalogBtnText]);
+
     btnBg.on('pointerover', () => {
       btnBg.setFillStyle(0x1d4ed8);
       btnContainer.setScale(1.03);
     });
-
     btnBg.on('pointerout', () => {
       btnBg.setFillStyle(0x2563eb);
       btnContainer.setScale(1);
     });
-
     btnBg.on('pointerdown', () => {
       SoundSystem.getInstance().playButtonClick();
       this.scene.start('PlanetSelectScene');
+    });
+
+    catalogBtnBg.on('pointerover', () => {
+      catalogBtnBg.setFillStyle(0x1e293b);
+      catalogBtnContainer.setScale(1.03);
+    });
+    catalogBtnBg.on('pointerout', () => {
+      catalogBtnBg.setFillStyle(0x0f172a);
+      catalogBtnContainer.setScale(1);
+    });
+    catalogBtnBg.on('pointerdown', () => {
+      SoundSystem.getInstance().playButtonClick();
+      this.scene.start('WelcomeScene');
     });
   }
 }

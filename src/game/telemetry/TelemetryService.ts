@@ -37,6 +37,10 @@ export class TelemetryService {
     return event;
   }
 
+  public logEvent(eventType: TelemetryEventType, payload?: Record<string, unknown>): TelemetryEvent {
+    return this.record(eventType, payload);
+  }
+
   public getEvents(): readonly TelemetryEvent[] {
     return [...this.events];
   }

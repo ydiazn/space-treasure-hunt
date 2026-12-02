@@ -14,12 +14,14 @@ export const GameConfig: GameConfigType = {
   clinical: {
     amblyopicEye: 'LEFT',
     fellowEye: 'RIGHT',
+    fellowEyeContrast: 70, // 70% contrast by default for healthy eye
   },
   dichoptic: {
     technology: 'ANAGLYPH',
+    anaglyphVariant: 'FULL_COLOR',
     leftEyeChannel: 'RED',
     rightEyeChannel: 'CYAN',
-    contrastBalancingEnabled: false,
+    contrastBalancingEnabled: true,
     stereoDisparityEnabled: false,
   },
   session: {

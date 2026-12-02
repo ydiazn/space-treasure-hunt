@@ -34,19 +34,19 @@ export class TestSuite {
   private static testConfiguration(): TestResult {
     const cfg = GameConfig;
     const passed =
-      cfg.clinical.amblyopicEye === 'LEFT' &&
-      cfg.clinical.fellowEye === 'RIGHT' &&
-      cfg.dichoptic.technology === 'ANAGLYPH' &&
+      (cfg.clinical.amblyopicEye === 'LEFT' || cfg.clinical.amblyopicEye === 'RIGHT') &&
+      (cfg.dichoptic.technology === 'ANAGLYPH' || cfg.dichoptic.technology === 'GOOGLE_CARDBOARD') &&
       cfg.dichoptic.leftEyeChannel === 'RED' &&
       cfg.dichoptic.rightEyeChannel === 'CYAN' &&
-      cfg.dichoptic.contrastBalancingEnabled === false &&
-      cfg.dichoptic.stereoDisparityEnabled === false;
+      cfg.dichoptic.contrastBalancingEnabled === true &&
+      (cfg.clinical.fellowEyeContrast ?? 70) >= 5 &&
+      (cfg.clinical.fellowEyeContrast ?? 70) <= 100;
 
     return {
-      name: 'Configuration Integrity (AC-16, AC-17)',
+      name: 'Configuration Integrity (Contrast Rebalancing Active)',
       passed,
       message: passed
-        ? 'Passed: Amblyopic eye = LEFT, Red/Cyan Anaglyph active, No contrast balancing or stereo disparity.'
+        ? `Passed: Amblyopic eye = ${cfg.clinical.amblyopicEye}, Fellow Eye Contrast = ${cfg.clinical.fellowEyeContrast ?? 70}%, Contrast Balancing enabled.`
         : 'Failed: Configuration values mismatch expectations.',
       details: cfg,
     };
@@ -54,15 +54,15 @@ export class TestSuite {
 
   private static testChannelAssignment(scene: Phaser.Scene): TestResult {
     const dummyTarget = new TargetEntity(scene, 'TEST_TARGET_1', 100, 100, 'star');
-    const passed = dummyTarget.channel === 'LEFT';
+    const passed = dummyTarget.channel === 'BOTH';
     dummyTarget.destroy();
 
     return {
-      name: 'Channel Isolation (AC-13, AC-14)',
+      name: 'Binocular Channel Visibility (Both Eyes)',
       passed,
       message: passed
-        ? 'Passed: Critical target is strictly assigned to LEFT eye channel.'
-        : 'Failed: Target was not assigned to LEFT channel.',
+        ? 'Passed: Game objects are visible by BOTH eyes for contrast rebalanced dichoptic stimulation.'
+        : 'Failed: Object was not assigned to BOTH channels.',
     };
   }
 

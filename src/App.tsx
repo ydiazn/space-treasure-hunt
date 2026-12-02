@@ -2,43 +2,157 @@ import React, { useEffect, useRef, useState } from 'react';
 import Phaser from 'phaser';
 import { createPhaserGame } from './game/PhaserGame';
 import { GameConfig } from './game/config/GameConfig';
+import { ClinicalSettingsManager } from './game/config/ClinicalSettingsManager';
+import { ClinicalSettingsModal } from './components/ClinicalSettingsModal';
 import { GameplayScene } from './game/scenes/GameplayScene';
 import { SoundSystem } from './game/systems/SoundSystem';
 import { TelemetryService } from './game/telemetry/TelemetryService';
 import { TestResult, TestSuite } from './game/diagnostics/TestSuite';
 import { CompositorViewMode } from './game/rendering/AnaglyphCompositor';
 import { TelemetryEvent } from './types';
-import { Eye, Volume2, VolumeX, ShieldAlert, Activity, CheckCircle2, XCircle, RefreshCw, Maximize, Minimize } from 'lucide-react';
+import { GamesCatalog } from './components/GamesCatalog';
+import { ClinicalAnalyticsDashboard } from './components/ClinicalAnalyticsDashboard';
+import { DichopticCalibrationTool } from './components/DichopticCalibrationTool';
+import { PatientProtocolCard } from './components/PatientProtocolCard';
+import { RoadFighterProposalSidebar } from './components/RoadFighterProposalSidebar';
+import { EyeTrackingTest } from './components/EyeTrackingTest';
+import { AchievementsModal } from './components/AchievementsModal';
+import { AchievementToastOverlay } from './components/AchievementToastOverlay';
+import { AchievementManager } from './game/systems/AchievementManager';
+import { VoxelCraft3DGame } from './components/VoxelCraft3DGame';
+import { WorldConquerorGame } from './components/WorldConquerorGame';
+import { GuardianesDelReinoGame } from './components/GuardianesDelReinoGame';
+import { FutbolProGame } from './components/FutbolProGame';
+import { useResponsiveDevice } from './hooks/useResponsiveDevice';
+import { VoxelBiomeId, VoxelGameMode } from './game/scenes/voxelCraftData';
+import {
+  Eye,
+  Volume2,
+  VolumeX,
+  ShieldAlert,
+  Activity,
+  CheckCircle2,
+  XCircle,
+  RefreshCw,
+  Maximize,
+  Minimize,
+  Sliders,
+  Music,
+  Gamepad2,
+  LayoutGrid,
+  BarChart3,
+  Glasses,
+  UserCheck,
+  ChevronLeft,
+  Camera,
+  Trophy,
+} from 'lucide-react';
+
+type PlatformTab = 'CATALOG' | 'GAME' | 'EYETRACK' | 'ANALYTICS' | 'CALIBRATION' | 'PROTOCOL';
 
 export default function App() {
   const gameRef = useRef<Phaser.Game | null>(null);
+  const appRootRef = useRef<HTMLDivElement>(null);
+  const gameViewportRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  const {
+    deviceType,
+    isLandscape,
+    isShortLandscape,
+    hasTouch,
+    width: viewportWidth,
+    height: viewportHeight,
+  } = useResponsiveDevice();
+
+  const [activeTab, setActiveTab] = useState<PlatformTab>('GAME');
+  const [currentActiveGameScene, setCurrentActiveGameScene] = useState<string>('FutbolProScene');
   const [muted, setMuted] = useState(false);
+  const [isMusicPlaying, setIsMusicPlaying] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [showClinicalSettings, setShowClinicalSettings] = useState(false);
+  const [clinicalState, setClinicalState] = useState(ClinicalSettingsManager.getSettings());
   const [currentViewMode, setCurrentViewMode] = useState<CompositorViewMode>('ANAGLYPH');
   const [testResults, setTestResults] = useState<TestResult[]>([]);
   const [telemetryEvents, setTelemetryEvents] = useState<TelemetryEvent[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
+  const [showAchievements, setShowAchievements] = useState(false);
+  const [unlockedAchievementsCount, setUnlockedAchievementsCount] = useState(
+    AchievementManager.getUnlockedCount()
+  );
+  const [voxel3DSession, setVoxel3DSession] = useState<{
+    biomeId: VoxelBiomeId;
+    mode: VoxelGameMode;
+  } | null>(null);
+  const [worldConquerorActive, setWorldConquerorActive] = useState(false);
+  const [guardianesActive, setGuardianesActive] = useState(false);
+  const [futbolProActive, setFutbolProActive] = useState(true);
 
   useEffect(() => {
     if (containerRef.current && !gameRef.current) {
       gameRef.current = createPhaserGame(containerRef.current.id);
     }
+  }, []);
 
+  useEffect(() => {
+    if (gameRef.current) {
+      const id = setTimeout(() => {
+        gameRef.current?.scale.refresh();
+      }, 90);
+      return () => clearTimeout(id);
+    }
+  }, [deviceType, viewportWidth, viewportHeight]);
+
+  useEffect(() => {
     const onFSChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+      const nativeFs = !!document.fullscreenElement;
+      setIsFullscreen(nativeFs);
+      if (nativeFs) setCssFullscreen(false);
     };
     document.addEventListener('fullscreenchange', onFSChange);
 
     // Subscribe to Telemetry
-    const unsubscribe = TelemetryService.getInstance().subscribe(() => {
+    const unsubscribeTelemetry = TelemetryService.getInstance().subscribe(() => {
       setTelemetryEvents([...TelemetryService.getInstance().getEvents()]);
+    });
+
+    // Subscribe to Clinical Settings changes
+    const unsubscribeClinical = ClinicalSettingsManager.subscribe(() => {
+      setClinicalState(ClinicalSettingsManager.getSettings());
+    });
+
+    // Custom window event listener to open settings modal from Phaser HUD
+    const handleOpenSettings = () => {
+      setShowClinicalSettings(true);
+    };
+    window.addEventListener('open-clinical-settings', handleOpenSettings);
+
+    // Custom window event to mount the Three.js 3D Voxel Craft viewport
+    const handleStartVoxel3D = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ biomeId: VoxelBiomeId; mode: VoxelGameMode }>).detail;
+      if (detail) {
+        setWorldConquerorActive(false);
+        setGuardianesActive(false);
+        setFutbolProActive(false);
+        setVoxel3DSession(detail);
+        setCurrentActiveGameScene('VoxelCraftScene');
+        setActiveTab('GAME');
+      }
+    };
+    window.addEventListener('voxel-craft-3d-start', handleStartVoxel3D);
+
+    const unsubscribeAchievements = AchievementManager.subscribe(() => {
+      setUnlockedAchievementsCount(AchievementManager.getUnlockedCount());
     });
 
     return () => {
       document.removeEventListener('fullscreenchange', onFSChange);
-      unsubscribe();
+      window.removeEventListener('open-clinical-settings', handleOpenSettings);
+      window.removeEventListener('voxel-craft-3d-start', handleStartVoxel3D);
+      unsubscribeTelemetry();
+      unsubscribeClinical();
+      unsubscribeAchievements();
       if (gameRef.current) {
         gameRef.current.destroy(true);
         gameRef.current = null;
@@ -46,12 +160,106 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (activeTab === 'GAME' && gameRef.current) {
+      setTimeout(() => {
+        if (gameRef.current) {
+          gameRef.current.scale.refresh();
+          const canvas = containerRef.current?.querySelector('canvas');
+          canvas?.focus();
+        }
+      }, 60);
+    } else if (activeTab !== 'GAME') {
+      setCssFullscreen(false);
+      if (
+        document.fullscreenElement &&
+        (document.fullscreenElement === gameViewportRef.current ||
+          document.fullscreenElement === containerRef.current?.parentElement)
+      ) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+  }, [activeTab]);
+
+  const handleLaunchGame = (sceneKey: string) => {
+    setVoxel3DSession(null);
+    setCurrentActiveGameScene(sceneKey);
+    setActiveTab('GAME');
+
+    if (sceneKey === 'FutbolProScene') {
+      setFutbolProActive(true);
+      setGuardianesActive(false);
+      setWorldConquerorActive(false);
+      if (gameRef.current) {
+        const activeScenes = gameRef.current.scene.getScenes(true);
+        activeScenes.forEach((s) => s.scene.stop());
+      }
+      return;
+    }
+
+    if (sceneKey === 'GuardianesDelReinoScene') {
+      setFutbolProActive(false);
+      setGuardianesActive(true);
+      setWorldConquerorActive(false);
+      if (gameRef.current) {
+        const activeScenes = gameRef.current.scene.getScenes(true);
+        activeScenes.forEach((s) => s.scene.stop());
+      }
+      return;
+    }
+
+    if (sceneKey === 'WorldConquerorScene') {
+      setFutbolProActive(false);
+      setGuardianesActive(false);
+      setWorldConquerorActive(true);
+      if (gameRef.current) {
+        const activeScenes = gameRef.current.scene.getScenes(true);
+        activeScenes.forEach((s) => s.scene.stop());
+      }
+      return;
+    }
+
+    setFutbolProActive(false);
+    setGuardianesActive(false);
+    setWorldConquerorActive(false);
+    setTimeout(() => {
+      if (gameRef.current) {
+        gameRef.current.scale.refresh();
+        const canvas = containerRef.current?.querySelector('canvas');
+        canvas?.focus();
+        const activeScenes = gameRef.current.scene.getScenes(true);
+        activeScenes.forEach((s) => s.scene.stop());
+        gameRef.current.scene.start(sceneKey);
+      }
+    }, 60);
+  };
+
+  const effectiveFullscreen = isFullscreen || cssFullscreen;
+
   const handleToggleFullscreen = () => {
-    const wrapper = containerRef.current?.parentElement;
-    if (!document.fullscreenElement && wrapper) {
-      wrapper.requestFullscreen?.().catch(() => {});
-    } else if (document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {});
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+      setCssFullscreen(false);
+      return;
+    }
+    if (cssFullscreen) {
+      setCssFullscreen(false);
+      return;
+    }
+
+    const target =
+      activeTab === 'GAME'
+        ? gameViewportRef.current ?? containerRef.current?.parentElement
+        : appRootRef.current;
+    const el = target ?? document.documentElement;
+
+    if (el.requestFullscreen) {
+      el.requestFullscreen().catch(() => {
+        // Fallback for sandboxed iframes or browsers that block native fullscreen
+        setCssFullscreen(true);
+      });
+    } else {
+      setCssFullscreen(true);
     }
   };
 
@@ -59,6 +267,11 @@ export default function App() {
     const newMuted = !muted;
     setMuted(newMuted);
     SoundSystem.getInstance().setMuted(newMuted);
+  };
+
+  const handleToggleMusic = () => {
+    const playing = SoundSystem.getInstance().toggleSupernovaBGM();
+    setIsMusicPlaying(playing);
   };
 
   const handleRunTests = () => {
@@ -82,69 +295,163 @@ export default function App() {
   };
 
   const handleTriggerAnaglyphCheck = () => {
-    if (gameRef.current) {
-      const activeScenes = gameRef.current.scene.getScenes(true);
-      if (activeScenes.length > 0) {
-        activeScenes[0].scene.start('AnaglyphCheckScene');
-      }
-    }
+    handleLaunchGame('AnaglyphCheckScene');
   };
 
+  const isPhone = deviceType === 'phone';
+  const isTablet = deviceType === 'tablet';
+  const isCompactChrome = isPhone || isShortLandscape;
+
+  const activeGameName = currentActiveGameScene.includes('FutbolPro')
+    ? 'Fútbol Pro: Liga Mundial'
+    : currentActiveGameScene.includes('GuardianesDelReino')
+    ? 'Guardianes del Reino: La Última Fortaleza'
+    : currentActiveGameScene.includes('WorldConqueror')
+    ? 'World Conqueror: Iron Front'
+    : currentActiveGameScene.includes('VoxelCraft')
+    ? 'Voxel Craft 3D: Block World'
+    : currentActiveGameScene.includes('BubbleShooter')
+    ? 'Prism Pop: Bubble Shooter'
+    : currentActiveGameScene.includes('CoreDefense')
+    ? 'Core Defense: Neon Bastion'
+    : currentActiveGameScene.includes('Parkour')
+    ? 'Neon Parkour: Rooftop Rush'
+    : currentActiveGameScene.includes('StickmanDuelist')
+    ? 'Stickman Duelist: Ragdoll Arena'
+    : currentActiveGameScene.includes('RoadFighter')
+    ? 'Reto Vial Cuba: Road Fighter 90s'
+    : currentActiveGameScene.includes('NeonDash')
+    ? 'Neon Dash 90s (Rhythm Jump)'
+    : currentActiveGameScene.includes('CyberPac')
+    ? 'Cyber Pac 90s (Neon Maze)'
+    : currentActiveGameScene.includes('Arkanoid')
+    ? 'Neon Arkanoid 90s (Brick Breaker)'
+    : currentActiveGameScene.includes('XGalaga')
+    ? 'X-Galaga 90s (Retro Shmup)'
+    : 'Space Treasure Hunt v2.0';
+
+  const mainContainerClass = isCompactChrome
+    ? 'flex-1 p-1.5 sm:p-2.5 w-full max-w-7xl mx-auto flex flex-col justify-start safe-px'
+    : isTablet
+    ? 'flex-1 p-3 sm:p-4 w-full max-w-7xl mx-auto flex flex-col justify-start safe-px'
+    : 'flex-1 p-4 sm:p-6 w-full max-w-7xl mx-auto flex flex-col justify-start';
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-      {/* Header Bar */}
-      <header className="bg-slate-900/90 border-b border-slate-800 px-6 py-3 flex items-center justify-between sticky top-0 z-40 backdrop-blur">
-        <div className="flex items-center space-x-3">
-          <div className="bg-blue-600/20 p-2 rounded-lg border border-blue-500/30 text-blue-400">
-            <Eye className="w-5 h-5" />
+    <div
+      ref={appRootRef}
+      data-device={deviceType}
+      className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col font-sans overflow-x-hidden overflow-y-auto"
+    >
+      {/* Platform Top Header */}
+      <header
+        className={`bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 sticky top-0 z-40 backdrop-blur safe-px ${
+          isCompactChrome ? 'px-2.5 py-1.5' : isTablet ? 'px-4 py-2' : 'px-4 sm:px-6 py-2.5'
+        }`}
+      >
+        <div className="flex items-center space-x-2.5">
+          <div
+            className={`bg-blue-600/20 rounded-xl border border-blue-500/30 text-blue-400 ${
+              isCompactChrome ? 'p-1.5' : 'p-2'
+            }`}
+          >
+            <Eye className={isCompactChrome ? 'w-4 h-4' : 'w-5 h-5'} />
           </div>
           <div>
-            <h1 className="font-bold text-lg text-slate-100 tracking-wide flex items-center gap-2">
-              Space Treasure Hunt
-              <span className="text-xs font-mono font-medium bg-blue-950 text-blue-400 border border-blue-800 px-2 py-0.5 rounded-full">
-                TGS-002 v1.0
-              </span>
-            </h1>
-            <p className="text-xs text-slate-400">
-              Amblyopic Eye: <span className="text-red-400 font-semibold">{GameConfig.clinical.amblyopicEye} (Red Channel)</span> | Fellow Eye: <span className="text-cyan-400 font-semibold">{GameConfig.clinical.fellowEye} (Cyan Channel)</span>
-            </p>
+            <div className="flex items-center space-x-2">
+              <h1
+                className={`font-bold text-slate-100 tracking-tight ${
+                  isCompactChrome ? 'text-sm' : 'text-base sm:text-lg'
+                }`}
+              >
+                NeuroVision
+              </h1>
+              {!isCompactChrome && (
+                <span className="hidden sm:inline text-[11px] font-semibold text-blue-300">
+                  · Plataforma Binocular
+                </span>
+              )}
+            </div>
+            {!isCompactChrome && (
+              <p className="hidden sm:flex text-[11px] text-slate-400 items-center gap-1.5 mt-0.5 tabular-nums">
+                <span>
+                  Ambliope:{' '}
+                  <strong className={clinicalState.amblyopicEye === 'LEFT' ? 'text-red-400' : 'text-cyan-400'}>
+                    {clinicalState.amblyopicEye === 'LEFT' ? 'OD (Izquierdo)' : 'OS (Derecho)'} (100%)
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Sano:{' '}
+                  <strong className={clinicalState.fellowEye === 'RIGHT' ? 'text-cyan-400' : 'text-red-400'}>
+                    {clinicalState.fellowEye === 'RIGHT' ? 'OS (Derecho)' : 'OD (Izquierdo)'} ({clinicalState.fellowEyeContrast}%)
+                  </strong>
+                </span>
+              </p>
+            )}
           </div>
         </div>
 
-        {/* Controls */}
-        <div className="flex items-center space-x-3">
+        {/* Global Toolbar Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            onClick={() => setShowAchievements(true)}
+            className={`rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-xs font-semibold text-amber-300 border border-amber-500/35 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              isCompactChrome ? 'px-2.5 min-h-[40px]' : 'px-3 py-1.5'
+            }`}
+            title="Ver Logros Desbloqueables de Todos los Juegos"
+          >
+            <Trophy className="w-3.5 h-3.5 text-amber-400" />
+            {!isCompactChrome && (
+              <span className="hidden sm:inline">
+                Logros ({unlockedAchievementsCount}/{AchievementManager.getTotalCount()})
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setShowClinicalSettings(true)}
+            className={`rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-xs font-semibold text-emerald-300 border border-emerald-500/30 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              isCompactChrome ? 'px-2.5 min-h-[40px]' : 'px-3 py-1.5'
+            }`}
+            title="Ajustar Contraste y Ojo Ambliope"
+          >
+            <Sliders className="w-3.5 h-3.5 text-emerald-400" />
+            {!isCompactChrome && <span className="hidden sm:inline">Config. Contraste</span>}
+          </button>
+
           <button
             onClick={handleToggleFullscreen}
-            className="px-3 py-1.5 rounded-lg bg-blue-600/30 hover:bg-blue-600/50 text-xs font-semibold text-blue-200 border border-blue-500/40 transition flex items-center space-x-1.5 shadow-sm"
+            className={`rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 border border-slate-700 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              isCompactChrome ? 'px-2.5 min-h-[40px]' : 'px-2.5 py-1.5'
+            }`}
             title="Pantalla Completa"
           >
-            {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
-            <span>{isFullscreen ? 'Salir Fullscreen' : 'Pantalla Completa'}</span>
+            {effectiveFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+            {!isCompactChrome && (
+              <span className="hidden md:inline">{effectiveFullscreen ? 'Salir' : 'Fullscreen'}</span>
+            )}
           </button>
 
-          <button
-            onClick={handleTriggerAnaglyphCheck}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 transition flex items-center space-x-1.5"
-          >
-            <span>Glasses Check</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setShowDiagnostics(!showDiagnostics);
-              if (!showDiagnostics && testResults.length === 0) {
-                handleRunTests();
-              }
-            }}
-            className="px-3 py-1.5 rounded-lg bg-indigo-900/40 hover:bg-indigo-900/60 text-xs font-medium text-indigo-300 border border-indigo-700/50 transition flex items-center space-x-1.5"
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Dev Diagnostics</span>
-          </button>
+          {!isCompactChrome && (
+            <button
+              onClick={handleToggleMusic}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                isMusicPlaying
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+              }`}
+              title="Música Jumper (Waterflame)"
+            >
+              <Music className={`w-3.5 h-3.5 ${isMusicPlaying ? 'text-amber-400' : 'text-slate-400'}`} />
+              <span className="hidden sm:inline">{isMusicPlaying ? 'Jumper ON' : 'Jumper BGM'}</span>
+            </button>
+          )}
 
           <button
             onClick={handleToggleMute}
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition border border-slate-700"
+            className={`rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition border border-slate-700 flex items-center justify-center cursor-pointer ${
+              isCompactChrome ? 'min-w-[40px] min-h-[40px]' : 'p-1.5'
+            }`}
             title={muted ? 'Unmute' : 'Mute'}
           >
             {muted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
@@ -152,24 +459,454 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Game Container Area */}
-      <main className="flex-1 flex flex-col items-center justify-center p-2 sm:p-4">
-        <div className="w-full max-w-6xl bg-slate-900 rounded-xl border border-slate-800 shadow-2xl p-2 relative overflow-hidden flex items-center justify-center min-h-[640px]">
-          <div
-            id="phaser-game-container"
-            ref={containerRef}
-            className="rounded-lg overflow-hidden w-full h-full min-h-[600px] bg-slate-950 flex items-center justify-center"
+      {/* Platform Navigation Tabs */}
+      <nav className={`bg-slate-900 border-b border-slate-800 safe-px ${isCompactChrome ? 'px-2' : 'px-4 sm:px-6'}`}>
+        <div className={`flex items-center space-x-1 sm:space-x-2 overflow-x-auto no-scrollbar ${isCompactChrome ? 'py-1' : 'py-2'}`}>
+          <button
+            onClick={() => setActiveTab('CATALOG')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+              isPhone ? 'min-h-[38px]' : ''
+            } ${
+              activeTab === 'CATALOG'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-950'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Catálogo' : 'Catálogo de Juegos'}</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('GAME')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+              isPhone ? 'min-h-[38px]' : ''
+            } ${
+              activeTab === 'GAME'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-950'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <Gamepad2 className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Jugar' : 'Sala de Juego Activa'}</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('EYETRACK')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+              isPhone ? 'min-h-[38px]' : ''
+            } ${
+              activeTab === 'EYETRACK'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-950'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Mirada' : 'Test de Mirada (Webcam)'}</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('CALIBRATION')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+              isPhone ? 'min-h-[38px]' : ''
+            } ${
+              activeTab === 'CALIBRATION'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-950'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <Glasses className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Calibración' : 'Calibración & Supresión'}</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('ANALYTICS')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+              isPhone ? 'min-h-[38px]' : ''
+            } ${
+              activeTab === 'ANALYTICS'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-950'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Métricas' : 'Telemetría & Métricas'}</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('PROTOCOL')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+              isPhone ? 'min-h-[38px]' : ''
+            } ${
+              activeTab === 'PROTOCOL'
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-950'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Ficha' : 'Ficha & Protocolo'}</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Main Content Area */}
+      <main className={mainContainerClass}>
+        {activeTab === 'CATALOG' && (
+          <GamesCatalog
+            onSelectGame={handleLaunchGame}
+            activeSceneKey={currentActiveGameScene}
+            deviceType={deviceType}
           />
+        )}
+
+        {activeTab === 'EYETRACK' && <EyeTrackingTest />}
+
+        {activeTab === 'CALIBRATION' && <DichopticCalibrationTool />}
+
+        {activeTab === 'ANALYTICS' && <ClinicalAnalyticsDashboard />}
+
+        {activeTab === 'PROTOCOL' && <PatientProtocolCard />}
+
+        {/* Phaser Game Viewport (Kept mounted for fast responsive rendering) */}
+        <div className={`${isPhone ? 'space-y-1.5' : 'space-y-3'} ${activeTab === 'GAME' ? 'block' : 'hidden'}`}>
+          {/* Quick Active Game Header Bar */}
+          {isPhone ? (
+            <div className="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 rounded-xl text-xs">
+              <button
+                onClick={() => setActiveTab('CATALOG')}
+                className="px-2.5 min-h-[36px] rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1 shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Catálogo</span>
+              </button>
+              <select
+                aria-label="Seleccionar juego activo"
+                value={currentActiveGameScene}
+                onChange={(e) => handleLaunchGame(e.target.value)}
+                className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2 min-h-[36px] text-xs font-bold text-emerald-300 truncate"
+              >
+                <option value="FutbolProScene">Fútbol Pro: Liga Mundial</option>
+                <option value="GuardianesDelReinoScene">Guardianes del Reino</option>
+                <option value="WorldConquerorScene">World Conqueror</option>
+                <option value="VoxelCraftWelcomeScene">Voxel Craft 3D</option>
+                <option value="BubbleShooterWelcomeScene">Prism Pop Bubble</option>
+                <option value="CoreDefenseWelcomeScene">Core Defense</option>
+                <option value="ParkourWelcomeScene">Neon Parkour</option>
+                <option value="StickmanDuelistWelcomeScene">Stickman Duelist</option>
+                <option value="RoadFighterWelcomeScene">Road Fighter 90s</option>
+                <option value="NeonDashWelcomeScene">Neon Dash 90s</option>
+                <option value="CyberPacWelcomeScene">Cyber Pac 90s</option>
+                <option value="ArkanoidWelcomeScene">Arkanoid 90s</option>
+                <option value="XGalagaWelcomeScene">X-Galaga 90s</option>
+                <option value="WelcomeScene">Space Treasure Hunt</option>
+              </select>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between bg-slate-900/90 border border-slate-800 px-4 py-2.5 rounded-xl text-xs">
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  onClick={() => setActiveTab('CATALOG')}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center space-x-1"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Volver al Catálogo</span>
+                </button>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-300 font-semibold">
+                  Juego Activo:{' '}
+                  <strong className="text-blue-400">{activeGameName}</strong>
+                </span>
+              </div>
+
+            <div className="flex items-center space-x-1.5 overflow-x-auto py-1">
+              <button
+                onClick={() => handleLaunchGame('FutbolProScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap ${
+                  currentActiveGameScene.includes('FutbolPro')
+                    ? 'bg-emerald-500/30 text-emerald-200 border border-emerald-400/50'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Fútbol Pro
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('GuardianesDelReinoScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('GuardianesDelReino')
+                    ? 'bg-amber-500/30 text-amber-200 border border-amber-400/50'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Guardianes del Reino
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('WelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  !currentActiveGameScene.includes('FutbolPro') &&
+                  !currentActiveGameScene.includes('GuardianesDelReino') &&
+                  !currentActiveGameScene.includes('XGalaga') &&
+                  !currentActiveGameScene.includes('Arkanoid') &&
+                  !currentActiveGameScene.includes('CyberPac') &&
+                  !currentActiveGameScene.includes('NeonDash') &&
+                  !currentActiveGameScene.includes('RoadFighter') &&
+                  !currentActiveGameScene.includes('StickmanDuelist') &&
+                  !currentActiveGameScene.includes('Parkour') &&
+                  !currentActiveGameScene.includes('CoreDefense') &&
+                  !currentActiveGameScene.includes('BubbleShooter') &&
+                  !currentActiveGameScene.includes('VoxelCraft') &&
+                  !currentActiveGameScene.includes('WorldConqueror')
+                    ? 'bg-amber-600/30 text-amber-300 border border-amber-500/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Space Treasure
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('XGalagaWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('XGalaga')
+                    ? 'bg-cyan-600/30 text-cyan-300 border border-cyan-500/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                X-Galaga 90s
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('ArkanoidWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('Arkanoid')
+                    ? 'bg-rose-600/30 text-rose-300 border border-rose-500/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Arkanoid 90s
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('CyberPacWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('CyberPac')
+                    ? 'bg-amber-500/30 text-amber-300 border border-amber-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Cyber Pac 90s
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('NeonDashWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('NeonDash')
+                    ? 'bg-sky-500/30 text-sky-300 border border-sky-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Neon Dash 90s
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('RoadFighterWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('RoadFighter')
+                    ? 'bg-emerald-500/30 text-emerald-300 border border-emerald-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Road Fighter 90s
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('StickmanDuelistWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('StickmanDuelist')
+                    ? 'bg-orange-500/30 text-orange-300 border border-orange-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Stickman Duelist
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('ParkourWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('Parkour')
+                    ? 'bg-violet-500/30 text-violet-300 border border-violet-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Neon Parkour
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('CoreDefenseWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('CoreDefense')
+                    ? 'bg-cyan-500/30 text-cyan-300 border border-cyan-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Core Defense
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('BubbleShooterWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('BubbleShooter')
+                    ? 'bg-pink-500/30 text-pink-300 border border-pink-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Bubble Shooter
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('VoxelCraftWelcomeScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('VoxelCraft')
+                    ? 'bg-lime-500/30 text-lime-300 border border-lime-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Voxel Craft
+              </button>
+
+              <button
+                onClick={() => handleLaunchGame('WorldConquerorScene')}
+                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  currentActiveGameScene.includes('WorldConqueror')
+                    ? 'bg-amber-500/30 text-amber-300 border border-amber-400/40'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                World Conqueror
+              </button>
+
+              <button
+                onClick={() => {
+                  setShowDiagnostics(!showDiagnostics);
+                  if (!showDiagnostics && testResults.length === 0) {
+                    handleRunTests();
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-indigo-900/40 hover:bg-indigo-900/60 text-[11px] text-indigo-300 border border-indigo-700/50 flex items-center space-x-1"
+              >
+                <Activity className="w-3 h-3" />
+                <span>Diagnósticos</span>
+              </button>
+            </div>
+          </div>
+          )}
+
+          {/* Main Layout Grid: Phaser Canvas + Right Proposal Sidebar */}
+          <div className="flex flex-col lg:flex-row gap-4 items-start justify-between w-full">
+            {/* Game Viewport: Three.js 3D Voxel Craft or Phaser Canvas */}
+            <div
+              ref={gameViewportRef}
+              className={
+                cssFullscreen
+                  ? 'fixed inset-0 z-50 w-screen h-[100dvh] bg-[#060d1f] p-0 rounded-none border-0 overflow-hidden flex items-stretch justify-center'
+                  : isFullscreen
+                  ? 'w-screen h-[100dvh] bg-[#060d1f] p-0 rounded-none border-0 overflow-hidden flex items-stretch justify-center'
+                  : isShortLandscape
+                  ? 'flex-1 w-full bg-slate-900 rounded-xl border border-slate-800 shadow-2xl p-1 relative overflow-hidden flex items-center justify-center h-[calc(100dvh-110px)] min-h-[300px]'
+                  : isPhone
+                  ? 'flex-1 w-full bg-slate-900 rounded-xl border border-slate-800 shadow-2xl p-1 relative overflow-hidden flex items-center justify-center min-h-[420px] h-[calc(100dvh-146px)]'
+                  : isTablet
+                  ? 'flex-1 w-full bg-slate-900 rounded-2xl border border-slate-800 shadow-2xl p-1.5 relative overflow-hidden flex items-center justify-center min-h-[520px] h-[calc(100dvh-180px)] max-h-[760px]'
+                  : 'flex-1 w-full bg-slate-900 rounded-2xl border border-slate-800 shadow-2xl p-2 relative overflow-hidden flex items-center justify-center min-h-[640px]'
+              }
+            >
+              {voxel3DSession && activeTab === 'GAME' && (
+                <div className="w-full h-full">
+                  <VoxelCraft3DGame
+                    biomeId={voxel3DSession.biomeId}
+                    mode={voxel3DSession.mode}
+                    isFullscreen={effectiveFullscreen}
+                    onToggleFullscreen={handleToggleFullscreen}
+                    onExitToMenu={() => handleLaunchGame('VoxelCraftWelcomeScene')}
+                  />
+                </div>
+              )}
+              {worldConquerorActive && activeTab === 'GAME' && (
+                <div className="w-full h-full">
+                  <WorldConquerorGame
+                    isFullscreen={effectiveFullscreen}
+                    onToggleFullscreen={handleToggleFullscreen}
+                    onExitToCatalog={() => setActiveTab('CATALOG')}
+                  />
+                </div>
+              )}
+              {guardianesActive && activeTab === 'GAME' && (
+                <div className="w-full h-full">
+                  <GuardianesDelReinoGame
+                    isFullscreen={effectiveFullscreen}
+                    onToggleFullscreen={handleToggleFullscreen}
+                    onExitToCatalog={() => setActiveTab('CATALOG')}
+                  />
+                </div>
+              )}
+              {futbolProActive && activeTab === 'GAME' && (
+                <div className="w-full h-full">
+                  <FutbolProGame
+                    deviceType={deviceType}
+                    isLandscape={isLandscape}
+                    isShortLandscape={isShortLandscape}
+                    hasTouch={hasTouch}
+                    isFullscreen={effectiveFullscreen}
+                    onToggleFullscreen={handleToggleFullscreen}
+                    onExitToCatalog={() => setActiveTab('CATALOG')}
+                  />
+                </div>
+              )}
+              {isFullscreen && activeTab === 'GAME' && <AchievementToastOverlay />}
+              <div
+                id="phaser-game-container"
+                ref={containerRef}
+                tabIndex={0}
+                onPointerDown={() => {
+                  const canvas = containerRef.current?.querySelector('canvas');
+                  canvas?.focus();
+                  if (gameRef.current) {
+                    gameRef.current.scale.refresh();
+                  }
+                }}
+                className={`rounded-xl overflow-hidden w-full h-full bg-slate-950 flex items-center justify-center shadow-inner focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer ${
+                  isShortLandscape ? 'min-h-[290px]' : isPhone ? 'min-h-[380px]' : isTablet ? 'min-h-[500px]' : 'min-h-[600px]'
+                } ${
+                  (voxel3DSession || worldConquerorActive || guardianesActive || futbolProActive) && activeTab === 'GAME' ? 'hidden' : ''
+                }`}
+              />
+            </div>
+
+            {/* Right Proposal Sidebar (Shown when RoadFighter active, matching reference image) */}
+            {currentActiveGameScene.includes('RoadFighter') && (
+              <RoadFighterProposalSidebar
+                onSelectSector={(sectorIdx) => {
+                  if (gameRef.current) {
+                    const roadScene = gameRef.current.scene.getScene('RoadFighterScene') as any;
+                    if (roadScene && roadScene.scene.isActive()) {
+                      roadScene.loadSector?.(sectorIdx);
+                    }
+                  }
+                }}
+              />
+            )}
+          </div>
         </div>
       </main>
 
-      {/* Optical Disclaimer Footer Banner */}
-      <footer className="bg-slate-900/80 border-t border-slate-800/80 px-6 py-3 text-xs text-slate-400 flex items-start space-x-3">
-        <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-        <p className="leading-relaxed">
-          <strong className="text-slate-300">Optical & Clinical Disclaimer:</strong> This prototype implements logical dichoptic separation using red/cyan anaglyph rendering. The quality of physical interocular separation depends on the display, red/cyan glasses, ambient conditions, color characteristics, and optical crosstalk. This prototype does not constitute a clinically calibrated optical system.
-        </p>
-      </footer>
+      {/* Optical Disclaimer Footer */}
+      {!isPhone && (
+        <footer className="bg-slate-900/80 border-t border-slate-800/80 px-6 py-2.5 text-xs text-slate-400 flex items-start space-x-3">
+          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <p className="leading-relaxed text-[11px]">
+            <strong className="text-slate-300">Aviso Clínico:</strong> Esta plataforma utiliza estimulación dicóptica experimental mediante separación cromática (Anaglifo Rojo/Cian) y atenuación de contraste interocular. Consulte a su especialista en optometría o terapia visual para la prescripción de los parámetros óptimos.
+          </p>
+        </footer>
+      )}
 
       {/* Dev Diagnostics Modal */}
       {showDiagnostics && (
@@ -253,30 +990,25 @@ export default function App() {
                   )}
                 </div>
               </div>
-
-              {/* Telemetry Event Stream */}
-              <div className="space-y-2">
-                <h3 className="font-semibold text-slate-200 text-xs uppercase tracking-wider text-slate-400">
-                  Telemetry Event Stream ({telemetryEvents.length} events logged)
-                </h3>
-                <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 max-h-48 overflow-y-auto font-mono text-[11px] text-slate-300 space-y-1">
-                  {telemetryEvents.length === 0 ? (
-                    <p className="text-slate-600 italic">No events logged yet.</p>
-                  ) : (
-                    telemetryEvents.map((evt, idx) => (
-                      <div key={idx} className="flex space-x-2 py-0.5 border-b border-slate-900/50">
-                        <span className="text-slate-500">[{new Date(evt.timestamp).toLocaleTimeString()}]</span>
-                        <span className="text-blue-400 font-bold">{evt.eventType}</span>
-                        <span className="text-slate-400 truncate">{JSON.stringify(evt.payload || {})}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
             </div>
           </div>
         </div>
       )}
+
+      {/* Clinical Settings Modal */}
+      <ClinicalSettingsModal
+        isOpen={showClinicalSettings}
+        onClose={() => setShowClinicalSettings(false)}
+      />
+
+      {/* Platform Unlockable Achievements Modal */}
+      <AchievementsModal
+        isOpen={showAchievements}
+        onClose={() => setShowAchievements(false)}
+      />
+
+      {!(isFullscreen && activeTab === 'GAME') && <AchievementToastOverlay />}
     </div>
   );
 }
+
