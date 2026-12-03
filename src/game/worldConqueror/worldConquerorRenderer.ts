@@ -36,6 +36,7 @@ import {
   lonLatToWorldUnit,
 } from './worldAtlasGeo';
 import { getHistoricalFlagImage } from './worldFlags';
+import { getCityMonument, type WcMonumentDef } from './worldMonuments';
 import type { WcGeneralId } from './worldConquerorData';
 import { COMMANDER_PORTRAIT_URLS } from '../../components/WorldConquerorUnitArt';
 
@@ -805,6 +806,678 @@ function drawIsometricBuilding(
   }
 }
 
+function drawCityMonument25D(
+  ctx: CanvasRenderingContext2D,
+  monument: WcMonumentDef,
+  cx: number,
+  cy: number,
+  s: number,
+  t: number,
+  lowPowerMode = false
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(s, s);
+
+  // Stone plaza plinth under landmark
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(0, 1.5, 11.5, 5.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.ellipse(0, 0.5, 9.5, 4.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const arch = monument.archetype;
+
+  if (arch === 'eiffel') {
+    // Torre Eiffel — wrought-iron lattice tower with curved arches & spire
+    ctx.strokeStyle = '#3b2b20';
+    ctx.fillStyle = '#785a42';
+    ctx.lineWidth = 1.3;
+    // Four spread legs & main arch
+    ctx.beginPath();
+    ctx.moveTo(-8.5, 0);
+    ctx.quadraticCurveTo(-4, -10, -1.6, -24);
+    ctx.lineTo(1.6, -24);
+    ctx.quadraticCurveTo(4, -10, 8.5, 0);
+    ctx.lineTo(5.2, 0);
+    ctx.quadraticCurveTo(2.4, -7, 0, -7);
+    ctx.quadraticCurveTo(-2.4, -7, -5.2, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cross bracing + 1st & 2nd observation decks
+    ctx.fillStyle = '#9a7859';
+    ctx.fillRect(-5.6, -9.5, 11.2, 2);
+    ctx.fillRect(-3.6, -17.5, 7.2, 1.8);
+    ctx.strokeStyle = '#c4a484';
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(-4.8, -1.5);
+    ctx.lineTo(4.2, -9);
+    ctx.moveTo(4.8, -1.5);
+    ctx.lineTo(-4.2, -9);
+    ctx.moveTo(-3.2, -10);
+    ctx.lineTo(2.8, -17);
+    ctx.moveTo(3.2, -10);
+    ctx.lineTo(-2.8, -17);
+    ctx.stroke();
+
+    // Top deck + antenna spire + beacon
+    ctx.fillStyle = '#d6b793';
+    ctx.fillRect(-2.1, -25.2, 4.2, 1.8);
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(0, -25.2);
+    ctx.lineTo(0, -32.5);
+    ctx.stroke();
+    if (!lowPowerMode) {
+      ctx.fillStyle = `rgba(254, 240, 138, ${0.6 + 0.4 * Math.sin(t * 4)})`;
+      ctx.beginPath();
+      ctx.arc(0, -32.8, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (arch === 'big_ben') {
+    // Big Ben / Elizabeth Tower
+    ctx.fillStyle = '#d6c39a';
+    ctx.fillRect(-4.2, -21, 5.2, 21);
+    ctx.fillStyle = '#9f8b66';
+    ctx.fillRect(1, -21, 3.2, 21);
+    // Glowing clock dial box
+    ctx.fillStyle = '#b99f6b';
+    ctx.fillRect(-4.8, -26.5, 9.6, 5.8);
+    ctx.fillStyle = '#fef9c3';
+    ctx.beginPath();
+    ctx.arc(-1.2, -23.6, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(-1.2, -23.6);
+    ctx.lineTo(-1.2, -25.1);
+    ctx.moveTo(-1.2, -23.6);
+    ctx.lineTo(-0.1, -23.1);
+    ctx.stroke();
+    // Steep copper spire
+    ctx.fillStyle = '#1e3a3a';
+    ctx.beginPath();
+    ctx.moveTo(-5, -26.5);
+    ctx.lineTo(0, -34.5);
+    ctx.lineTo(5, -26.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(-0.5, -36.5, 1, 2.2);
+  } else if (arch === 'brandenburg') {
+    // Puerta de Brandeburgo
+    ctx.fillStyle = '#b4a488';
+    ctx.fillRect(-10.5, -2.2, 21, 2.5);
+    // Six Doric columns
+    ctx.fillStyle = '#ede3cf';
+    for (let i = -8.5; i <= 8.5; i += 3.4) {
+      ctx.fillRect(i - 0.9, -14.5, 1.8, 12.5);
+    }
+    // Dark arched passages between columns
+    ctx.fillStyle = '#332920';
+    for (let i = -6.8; i <= 6.8; i += 3.4) {
+      ctx.fillRect(i - 0.7, -11.5, 1.4, 9.5);
+    }
+    // Entablature & attic
+    ctx.fillStyle = '#dfd1b6';
+    ctx.fillRect(-11, -17.8, 22, 3.6);
+    ctx.fillStyle = '#c8b698';
+    ctx.fillRect(-5.5, -20.2, 11, 2.4);
+    // Quadriga bronze chariot & horses silhouette
+    ctx.fillStyle = '#1f4d3f';
+    ctx.fillRect(-4.2, -23.2, 8.4, 3);
+    ctx.fillStyle = '#ca8a04';
+    ctx.beginPath();
+    ctx.arc(0, -24.5, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (arch === 'colosseum') {
+    // Coliseo Romano
+    ctx.fillStyle = '#cbb999';
+    ctx.beginPath();
+    ctx.ellipse(0, -3, 11, 5.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Outer wall tiers (broken higher left side, lower right side)
+    ctx.fillStyle = '#e7d9bf';
+    ctx.beginPath();
+    ctx.moveTo(-10.8, -3);
+    ctx.lineTo(-10.8, -14.5);
+    ctx.quadraticCurveTo(-3, -17.5, 3, -15.5);
+    ctx.lineTo(3, -12.5);
+    ctx.lineTo(10.8, -10.5);
+    ctx.lineTo(10.8, -3);
+    ctx.quadraticCurveTo(0, 2.5, -10.8, -3);
+    ctx.closePath();
+    ctx.fill();
+    // Interior shaded bowl
+    ctx.fillStyle = '#6d5c46';
+    ctx.beginPath();
+    ctx.ellipse(0, -9.8, 7.6, 2.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Signature dark Roman arches
+    ctx.fillStyle = '#292018';
+    for (const ax of [-8, -4.5, -1, 2.5, 6, 8.8]) {
+      ctx.fillRect(ax - 0.9, -7.2, 1.8, 3.2);
+      if (ax <= 3) ctx.fillRect(ax - 0.9, -12.2, 1.8, 3.0);
+    }
+  } else if (arch === 'basil') {
+    // Catedral de San Basilio
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(-8, -11, 16, 11);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-3.2, -21, 6.4, 11);
+    // Central gold tent spire
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath();
+    ctx.moveTo(-3.4, -21);
+    ctx.lineTo(0, -30.5);
+    ctx.lineTo(3.4, -21);
+    ctx.closePath();
+    ctx.fill();
+    // Colorful onion domes
+    const domes: Array<[number, number, number, string, string]> = [
+      [-6.8, -13.5, 3.1, '#0ea5e9', '#bae6fd'],
+      [6.8, -13.5, 3.1, '#16a34a', '#fde047'],
+      [-3.4, -15.5, 2.7, '#dc2626', '#fef08a'],
+      [3.4, -15.5, 2.7, '#7c3aed', '#f9a8d4'],
+    ];
+    for (const [dx, dy, r, c1, c2] of domes) {
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(dx - r * 0.65, dy + r * 0.4, r * 1.3, 4);
+      ctx.fillStyle = c1;
+      ctx.beginPath();
+      ctx.arc(dx, dy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = c2;
+      ctx.beginPath();
+      ctx.moveTo(dx - r * 0.6, dy - r * 0.4);
+      ctx.lineTo(dx, dy - r * 2.0);
+      ctx.lineTo(dx + r * 0.6, dy - r * 0.4);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (arch === 'liberty') {
+    // Estatua de la Libertad
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-6, -9, 12, 9);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-4.2, -13, 8.4, 4.2);
+    // Verdigris copper robed figure
+    ctx.fillStyle = '#2dd4bf';
+    ctx.beginPath();
+    ctx.moveTo(-3.6, -13);
+    ctx.lineTo(-2.1, -24.5);
+    ctx.lineTo(2.1, -24.5);
+    ctx.lineTo(3.4, -13);
+    ctx.closePath();
+    ctx.fill();
+    // Raised torch arm + golden flame
+    ctx.strokeStyle = '#14b8a6';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(1.4, -22);
+    ctx.lineTo(4.2, -29.5);
+    ctx.stroke();
+    ctx.fillStyle = '#5eead4';
+    ctx.beginPath();
+    ctx.arc(0, -25.8, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(4.3, -30.5, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (arch === 'capitol') {
+    // Capitolio / Palacio neoclásico con cúpula
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(-11, -9, 22, 9);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-5.5, -14.5, 11, 14.5);
+    // Colonnade stripes
+    ctx.fillStyle = '#64748b';
+    for (let x = -9; x <= 9; x += 2.6) {
+      ctx.fillRect(x, -7.2, 1, 5.2);
+    }
+    // Rotunda drum + white dome
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(-4.2, -18.5, 8.4, 4.2);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, -18.5, 4.3, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-0.8, -26.5, 1.6, 3.8);
+  } else if (arch === 'pyramids') {
+    // Pirámides de Guiza
+    ctx.fillStyle = '#e5b869';
+    ctx.beginPath();
+    ctx.moveTo(-11.5, 0);
+    ctx.lineTo(-2.5, -18);
+    ctx.lineTo(1.5, 1.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#9e7634';
+    ctx.beginPath();
+    ctx.moveTo(-2.5, -18);
+    ctx.lineTo(7.5, 0);
+    ctx.lineTo(1.5, 1.5);
+    ctx.closePath();
+    ctx.fill();
+    // Companion pyramid
+    ctx.fillStyle = '#ecc57a';
+    ctx.beginPath();
+    ctx.moveTo(2, 0.5);
+    ctx.lineTo(7.8, -11.5);
+    ctx.lineTo(9.8, 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#8b662b';
+    ctx.beginPath();
+    ctx.moveTo(7.8, -11.5);
+    ctx.lineTo(13, 0);
+    ctx.lineTo(9.8, 1);
+    ctx.closePath();
+    ctx.fill();
+  } else if (arch === 'taj_mahal') {
+    // Taj Mahal
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(-10.5, -3, 21, 3);
+    // 4 slender minarets
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-9.8, -16, 1.7, 13);
+    ctx.fillRect(8.1, -16, 1.7, 13);
+    // Main white marble facade + dark iwan arch
+    ctx.fillRect(-6.5, -13, 13, 10);
+    ctx.fillStyle = '#475569';
+    ctx.beginPath();
+    ctx.roundRect(-2.4, -10.5, 4.8, 7.5, [2.4, 2.4, 0, 0]);
+    ctx.fill();
+    // Onion central dome + side chhatris
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, -15.5, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-4.8, -14.2, 1.8, Math.PI, 0);
+    ctx.arc(4.8, -14.2, 1.8, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(-0.5, -23.5, 1, 3.8);
+  } else if (arch === 'forbidden_city') {
+    // Ciudad Prohibida / Puerta Imperial
+    ctx.fillStyle = '#991b1b';
+    ctx.fillRect(-10.5, -8.5, 21, 8.5);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-2, -5.5, 4, 5.5);
+    // Sweeping golden eaves
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath();
+    ctx.moveTo(-12.5, -8.5);
+    ctx.quadraticCurveTo(0, -10.5, 12.5, -8.5);
+    ctx.lineTo(9, -13);
+    ctx.lineTo(-9, -13);
+    ctx.closePath();
+    ctx.fill();
+    // Upper pavilion + top gold roof
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(-6.8, -18, 13.6, 5.2);
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.moveTo(-9.5, -17.5);
+    ctx.quadraticCurveTo(0, -20, 9.5, -17.5);
+    ctx.lineTo(5.5, -22.5);
+    ctx.lineTo(-5.5, -22.5);
+    ctx.closePath();
+    ctx.fill();
+  } else if (arch === 'pagoda') {
+    // Pagoda multinivel japonesa / asiática
+    ctx.fillStyle = '#991b1b';
+    ctx.fillRect(-5.5, -21, 11, 21);
+    for (let tier = 0; tier < 4; tier++) {
+      const w = 10.5 - tier * 1.8;
+      const ty = -5 - tier * 5.2;
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(-w, ty);
+      ctx.quadraticCurveTo(0, ty - 1.5, w, ty);
+      ctx.lineTo(w * 0.62, ty - 3.2);
+      ctx.lineTo(-w * 0.62, ty - 3.2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(-0.7, -30.5, 1.4, 7.5);
+  } else if (arch === 'redeemer') {
+    // Cristo Redentor sobre el Corcovado
+    ctx.fillStyle = '#15803d';
+    ctx.beginPath();
+    ctx.moveTo(-10, 0);
+    ctx.lineTo(-4, -10.5);
+    ctx.lineTo(4, -10.5);
+    ctx.lineTo(10, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(-3.4, -14.5, 6.8, 4.2);
+    // White Art Deco figure with outstretched arms
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-1.7, -25.5, 3.4, 11);
+    ctx.fillRect(-8.8, -24.2, 17.6, 2.2);
+    ctx.beginPath();
+    ctx.arc(0, -27.2, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (arch === 'parthenon') {
+    // Partenón de la Acrópolis
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-11, -3, 22, 3);
+    ctx.fillStyle = '#f8fafc';
+    for (let x = -9; x <= 9; x += 3) {
+      ctx.fillRect(x - 0.8, -12.5, 1.6, 9.5);
+    }
+    // Triangular sculpted pediment
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.moveTo(-11.5, -12.5);
+    ctx.lineTo(0, -18.5);
+    ctx.lineTo(11.5, -12.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  } else if (arch === 'opera_house') {
+    // Ópera de Sídney (velas blancas)
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-11.5, -2.5, 23, 2.8);
+    const drawSail = (sx: number, sw: number, sh: number, c: string) => {
+      ctx.fillStyle = c;
+      ctx.beginPath();
+      ctx.moveTo(sx - sw, -2.5);
+      ctx.quadraticCurveTo(sx - sw * 0.3, -sh, sx + sw * 0.45, -sh * 0.96);
+      ctx.quadraticCurveTo(sx + sw * 0.25, -sh * 0.35, sx + sw, -2.5);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawSail(-4.5, 5.2, 14, '#e2e8f0');
+    drawSail(0.5, 6.0, 18.5, '#ffffff');
+    drawSail(6.0, 4.6, 12.5, '#f1f5f9');
+  } else if (arch === 'mayan_pyramid') {
+    // Pirámide Mesoamericana escalonada
+    const steps = 4;
+    for (let i = 0; i < steps; i++) {
+      const hw = 10.5 - i * 2.1;
+      const sy = -i * 4.0;
+      ctx.fillStyle = i % 2 === 0 ? '#a8a29e' : '#c7c2bd';
+      ctx.fillRect(-hw, sy - 4.0, hw * 2, 4.0);
+    }
+    // Central staircase + summit temple
+    ctx.fillStyle = '#d6d3d1';
+    ctx.fillRect(-2.4, -16, 4.8, 16);
+    ctx.fillStyle = '#78716c';
+    ctx.fillRect(-3.6, -20.5, 7.2, 4.5);
+  } else if (arch === 'machu_picchu') {
+    // Ciudadela Inca con andenes verdes
+    ctx.fillStyle = '#15803d';
+    ctx.beginPath();
+    ctx.moveTo(-12, 0);
+    ctx.lineTo(-4, -12);
+    ctx.lineTo(4, -15);
+    ctx.lineTo(12, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#a8a29e';
+    ctx.fillRect(-7.5, -5.5, 15, 3);
+    ctx.fillRect(-5.2, -9.5, 10.4, 3);
+    ctx.fillStyle = '#e7e5e4';
+    ctx.fillRect(-2.8, -14.2, 5.6, 4.7);
+  } else if (arch === 'sagrada_familia') {
+    // Sagrada Familia
+    ctx.fillStyle = '#d6bfa0';
+    ctx.fillRect(-8, -11, 16, 11);
+    for (const [tx, th] of [
+      [-6.5, 22],
+      [-2.2, 27],
+      [2.2, 27],
+      [6.5, 22],
+    ]) {
+      ctx.fillStyle = '#e3cfb2';
+      ctx.beginPath();
+      ctx.moveTo(tx - 1.8, -10);
+      ctx.lineTo(tx, -th);
+      ctx.lineTo(tx + 1.8, -10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(tx, -th - 1.1, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (arch === 'hagia_sophia') {
+    // Gran Mezquita / Santa Sofía con cúpula y minaretes
+    ctx.fillStyle = '#e7d7be';
+    ctx.fillRect(-8, -11, 16, 11);
+    // Central grand dome
+    ctx.fillStyle = '#94a3b8';
+    ctx.beginPath();
+    ctx.arc(0, -11, 6.2, Math.PI, 0);
+    ctx.fill();
+    // Flanking minarets
+    for (const mx of [-9.5, 9.5]) {
+      ctx.fillStyle = '#f5ebd8';
+      ctx.fillRect(mx - 1.2, -23, 2.4, 23);
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(mx - 1.5, -23);
+      ctx.lineTo(mx, -28);
+      ctx.lineTo(mx + 1.5, -23);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (arch === 'triumph_arch') {
+    // Arco del Triunfo / Puerta Azadi
+    ctx.fillStyle = '#e7decb';
+    ctx.fillRect(-8.5, -16, 17, 16);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-9.6, -18.8, 19.2, 3);
+    // Grand central vault cutout
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.roundRect(-3.5, -11.5, 7, 11.5, [3.5, 3.5, 0, 0]);
+    ctx.fill();
+  } else if (arch === 'obelisk') {
+    // Obelisco monumental
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-4.5, -4, 9, 4);
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(-3.2, -4);
+    ctx.lineTo(-1.8, -26);
+    ctx.lineTo(0, -31);
+    ctx.lineTo(0, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#94a3b8';
+    ctx.beginPath();
+    ctx.moveTo(0, -4);
+    ctx.lineTo(0, -31);
+    ctx.lineTo(1.8, -26);
+    ctx.lineTo(3.2, -4);
+    ctx.closePath();
+    ctx.fill();
+  } else if (arch === 'clock_tower') {
+    // Torre del Reloj / Ayuntamiento Europeo
+    ctx.fillStyle = '#d6c3a5';
+    ctx.fillRect(-5, -19, 10, 19);
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(0, -14.5, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(0, -14.5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b91c1c';
+    ctx.beginPath();
+    ctx.moveTo(-6, -19);
+    ctx.lineTo(0, -29);
+    ctx.lineTo(6, -19);
+    ctx.closePath();
+    ctx.fill();
+  } else if (arch === 'cathedral_spire') {
+    // Catedral Gótica de doble aguja
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-7.5, -12, 15, 12);
+    for (const sx of [-4.6, 4.6]) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(sx - 2, -18, 4, 6);
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(sx - 2.3, -18);
+      ctx.lineTo(sx, -29);
+      ctx.lineTo(sx + 2.3, -18);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(0, -8.5, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (arch === 'citadel_keep') {
+    // Alcázar / Torre Fortaleza Medieval
+    ctx.fillStyle = '#c2b29b';
+    ctx.fillRect(-7.5, -14, 15, 14);
+    ctx.fillStyle = '#8b7b65';
+    ctx.fillRect(0, -14, 7.5, 14);
+    // Crenellations
+    ctx.fillStyle = '#d6c8b4';
+    for (let bx = -7.5; bx <= 5; bx += 4) {
+      ctx.fillRect(bx, -17, 2.4, 3);
+    }
+    ctx.fillStyle = '#292524';
+    ctx.beginPath();
+    ctx.roundRect(-2.4, -7.5, 4.8, 7.5, [2.4, 2.4, 0, 0]);
+    ctx.fill();
+  } else if (arch === 'stupa') {
+    // Estupa Dorada Asiática
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-8.5, -4, 17, 4);
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(0, -7, 6.2, Math.PI, 0);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-3.2, -12);
+    ctx.lineTo(0, -28.5);
+    ctx.lineTo(3.2, -12);
+    ctx.closePath();
+    ctx.fill();
+  } else if (arch === 'modern_tower') {
+    // Torre / Rascacielos Emblemático
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(-5.2, -16, 4.2, 16);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(1.0, -16, 4.2, 16);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(-5.2, -23, 3.2, 7);
+    ctx.fillRect(2.0, -23, 3.2, 7);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-2, -18, 4, 1.5);
+    ctx.strokeStyle = '#bae6fd';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-3.6, -23);
+    ctx.lineTo(-3.6, -29.5);
+    ctx.moveTo(3.6, -23);
+    ctx.lineTo(3.6, -29.5);
+    ctx.stroke();
+  } else if (arch === 'windmill') {
+    // Molino Histórico Holandés
+    ctx.fillStyle = '#b45309';
+    ctx.beginPath();
+    ctx.moveTo(-5.5, 0);
+    ctx.lineTo(-3.4, -15.5);
+    ctx.lineTo(3.4, -15.5);
+    ctx.lineTo(5.5, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.arc(0, -15.5, 3.6, Math.PI, 0);
+    ctx.fill();
+    // Rotating sails
+    const ang = (t * 0.65) % (Math.PI * 2);
+    ctx.save();
+    ctx.translate(0, -13);
+    ctx.rotate(ang);
+    ctx.strokeStyle = '#fef3c7';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-10, 0);
+    ctx.lineTo(10, 0);
+    ctx.moveTo(0, -10);
+    ctx.lineTo(0, 10);
+    ctx.stroke();
+    ctx.restore();
+  } else if (arch === 'lighthouse') {
+    // Faro Marítimo
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(-4.8, 0);
+    ctx.lineTo(-2.6, -21);
+    ctx.lineTo(2.6, -21);
+    ctx.lineTo(4.8, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(-3.8, -8, 7.6, 4);
+    ctx.fillRect(-3.0, -16, 6.0, 3.5);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(-2.4, -24.5, 4.8, 3.5);
+    if (!lowPowerMode) {
+      ctx.fillStyle = `rgba(254, 240, 138, ${0.28 + 0.16 * Math.sin(t * 3)})`;
+      ctx.beginPath();
+      ctx.moveTo(2.4, -22.5);
+      ctx.lineTo(15, -26);
+      ctx.lineTo(15, -19);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else {
+    // 'atomium' — Esferas metálicas y estructura vanguardista
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -24);
+    ctx.moveTo(-6, -11);
+    ctx.lineTo(6, -19);
+    ctx.moveTo(6, -11);
+    ctx.lineTo(-6, -19);
+    ctx.stroke();
+    for (const [ax, ay, r, col] of [
+      [0, -25, 3.2, '#facc15'],
+      [-6.5, -11, 2.3, '#e2e8f0'],
+      [6.5, -11, 2.3, '#e2e8f0'],
+      [-6.5, -19, 2.3, '#e2e8f0'],
+      [6.5, -19, 2.3, '#e2e8f0'],
+      [0, -15, 2.6, '#f8fafc'],
+    ] as const) {
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(ax, ay, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawCity25D(
   ctx: CanvasRenderingContext2D,
   city: WcCity,
@@ -835,6 +1508,7 @@ function drawCity25D(
     : '#9f3b31';
   const roofAlt = isPlayer ? '#c27a3e' : isAlly ? '#2e8b57' : isNeutral ? '#8b7e6d' : '#b85337';
   const compact = size < 24;
+  const monument = getCityMonument(city);
 
   // Ultra-clean strategic globe marker when zoomed all the way out to view entire world
   if (size < 14) {
@@ -854,6 +1528,17 @@ function drawCity25D(
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+
+    if (monument && (city.level >= 3 || city.id.startsWith('cap_'))) {
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r - 3.6);
+      ctx.lineTo(cx + 2.1, cy - r - 1.5);
+      ctx.lineTo(cx, cy - r + 0.5);
+      ctx.lineTo(cx - 2.1, cy - r - 1.5);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     if (isSelected || (isPlayer && city.level >= 2) || (city.level >= 3 && city.id.startsWith('cap_'))) {
       const label = city.name;
@@ -908,21 +1593,25 @@ function drawCity25D(
   }
 
   // Cluster of 2.5D isometric architectural buildings scaled by city level (1..3)
-  drawIsometricBuilding(ctx, cx - 12 * s, cy + 2 * s, 8 * s, 7 * s, 11 * s, '#e2d5be', '#9c8f7a', roofAlt, lowPowerMode);
-  drawIsometricBuilding(ctx, cx + 11 * s, cy + 3 * s, 8 * s, 7 * s, 12 * s, '#d8cbb4', '#8e816e', roofMain, lowPowerMode);
-  if (city.level >= 2) {
-    drawIsometricBuilding(ctx, cx - 3 * s, cy - 5 * s, 10 * s, 8 * s, 16 * s, '#efe5d1', '#a69882', roofMain, lowPowerMode);
+  drawIsometricBuilding(ctx, cx - 13 * s, cy + 2 * s, 7.5 * s, 6.5 * s, 10 * s, '#e2d5be', '#9c8f7a', roofAlt, lowPowerMode);
+  drawIsometricBuilding(ctx, cx + 12.5 * s, cy + 3 * s, 7.5 * s, 6.5 * s, 11 * s, '#d8cbb4', '#8e816e', roofMain, lowPowerMode);
+  if (monument) {
+    drawCityMonument25D(ctx, monument, cx, cy - 1.5 * s, s, t, lowPowerMode);
+  } else {
+    if (city.level >= 2) {
+      drawIsometricBuilding(ctx, cx - 3 * s, cy - 5 * s, 10 * s, 8 * s, 16 * s, '#efe5d1', '#a69882', roofMain, lowPowerMode);
+    }
+    if (city.level >= 3) {
+      drawIsometricBuilding(ctx, cx + 4 * s, cy - 7 * s, 7 * s, 6 * s, 21 * s, '#f3ebd8', '#b0a28c', '#c89b3c', lowPowerMode);
+    }
   }
-  if (city.level >= 3) {
-    drawIsometricBuilding(ctx, cx + 4 * s, cy - 7 * s, 7 * s, 6 * s, 21 * s, '#f3ebd8', '#b0a28c', '#c89b3c', lowPowerMode);
-  }
-  drawIsometricBuilding(ctx, cx + 1 * s, cy + 7 * s, 9 * s, 7 * s, 10 * s, '#e5d8c0', '#9a8c76', roofAlt, lowPowerMode);
+  drawIsometricBuilding(ctx, cx + 1 * s, cy + 7.5 * s, 8 * s, 6 * s, 8.5 * s, '#e5d8c0', '#9a8c76', roofAlt, lowPowerMode);
 
-  // Waving faction or national flag mounted atop main citadel
+  // Waving faction or national flag mounted atop citadel (shifted cleanly left when landmark stands center)
   drawWavingFlag(
     ctx,
-    cx - 2 * s,
-    cy - (city.level >= 3 ? 22 : 16) * s,
+    monument ? cx - 15 * s : cx - 2 * s,
+    monument ? cy - 11 * s : cy - (city.level >= 3 ? 22 : 16) * s,
     city.owner,
     Math.max(0.55, s * 1.15),
     t,
@@ -1019,6 +1708,24 @@ function drawCity25D(
     ctx.font = `bold ${Math.max(8, Math.round(8.5 * s))}px sans-serif`;
     ctx.fillStyle = '#facc15';
     ctx.fillText(starsStr, cx, nameY + 11);
+  }
+
+  if (!compact && monument && (size >= 29 || isSelected)) {
+    const monY = nameY + (!hasOccupyingUnit ? 22 : 12);
+    const monText = `🏛 ${monument.name}`;
+    const monFont = Math.max(8, Math.round(8.8 * s));
+    ctx.font = `bold ${monFont}px sans-serif`;
+    const mw =
+      (lowPowerMode ? monText.length * monFont * 0.56 : ctx.measureText(monText).width) + 10;
+    ctx.fillStyle = 'rgba(20, 14, 4, 0.85)';
+    ctx.beginPath();
+    ctx.roundRect(cx - mw / 2, monY - 5.5, mw, 11.5, 4);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText(monText, cx, monY + 0.5);
   }
 
   ctx.textBaseline = 'alphabetic';
@@ -2347,27 +3054,54 @@ function drawInfantrySquad(
   s: number,
   t: number,
   countryId?: string,
-  highDetail = true
+  highDetail = true,
+  variant: 'militia' | 'infantry' | 'assault_infantry' = 'infantry'
 ): void {
-  const isPlayer = owner === 'player';
+  const isPlayer = owner === 'player' || owner === 'ally';
   const activeMap = getActiveWorldCountryMap();
   const country = countryId ? activeMap[countryId] ?? WORLD_COUNTRY_MAP[countryId] : undefined;
-  const tunicMain = isPlayer ? '#4c6d45' : '#58606b';
-  const tunicShade = isPlayer ? '#2d4429' : '#323842';
-  const trousers = isPlayer ? '#3b4e38' : '#3a404a';
-  const helmetLight = isPlayer ? '#638957' : '#4a535f';
-  const helmetDark = isPlayer ? '#2f492b' : '#232931';
+  const isMilitia = variant === 'militia';
+  const isAssault = variant === 'assault_infantry';
+
+  const tunicMain = isMilitia
+    ? isPlayer
+      ? '#6b7280'
+      : '#64748b'
+    : isAssault
+    ? isPlayer
+      ? '#3f6212'
+      : '#3b483f'
+    : isPlayer
+    ? '#4c6d45'
+    : '#58606b';
+  const tunicShade = isMilitia
+    ? '#374151'
+    : isAssault
+    ? isPlayer
+      ? '#1a2e05'
+      : '#1f2924'
+    : isPlayer
+    ? '#2d4429'
+    : '#323842';
+  const trousers = isMilitia ? '#3f3f46' : isPlayer ? '#3b4e38' : '#3a404a';
+  const helmetLight = isAssault ? (isPlayer ? '#4d7c0f' : '#3f4d43') : isPlayer ? '#638957' : '#4a535f';
+  const helmetDark = isAssault ? '#1e293b' : isPlayer ? '#2f492b' : '#232931';
   const accentStripe = isPlayer ? '#93c5fd' : country ? country.colorHex : '#f87171';
 
   // Faction/Nation standard behind squad leader
   drawWavingFlag(ctx, cx + 1.5 * s, cy - 9.5 * s, owner, s * 0.92, t, false, countryId);
 
-  // Staggered 3-soldier tactical wedge (back-left, back-right, front-center squad leader)
-  const soldiers: Array<[number, number, number, number]> = [
-    [-11.5, -0.5, 0.94, 0.4],
-    [11.5, -0.2, 0.94, 1.9],
-    [0, 3.8, 1.04, 0],
-  ];
+  // Militia deploys 2 reserve riflemen; Regular/Assault deploys 3-soldier tactical wedge
+  const soldiers: Array<[number, number, number, number]> = isMilitia
+    ? [
+        [-7.5, 0.4, 0.94, 0.4],
+        [7.5, 2.2, 1.0, 1.8],
+      ]
+    : [
+        [-11.5, -0.5, 0.94, 0.4],
+        [11.5, -0.2, 0.94, 1.9],
+        [0, 3.8, 1.04, 0],
+      ];
 
   for (const [ox, oy, k, phase] of soldiers) {
     const bob = Math.sin(t * 2.6 + phase + cx * 0.05) * 0.45 * s;
@@ -2381,8 +3115,8 @@ function drawInfantrySquad(
     ctx.ellipse(sx + 0.8 * sk, sy + 6.4 * sk, 5.4 * sk, 2.2 * sk, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Field backpack slung behind back
-    if (highDetail) {
+    // Field backpack slung behind back (skipped on light Militia reserve troops)
+    if (highDetail && !isMilitia) {
       ctx.fillStyle = isPlayer ? '#715b3e' : '#4b443b';
       ctx.strokeStyle = '#1e293b';
       ctx.lineWidth = Math.max(0.7, 0.85 * sk);
@@ -2390,8 +3124,7 @@ function drawInfantrySquad(
       ctx.roundRect(sx - 5.2 * sk, sy - 9.2 * sk, 3.4 * sk, 6.2 * sk, 1.2 * sk);
       ctx.fill();
       ctx.stroke();
-      // Bedroll on pack top
-      ctx.fillStyle = '#9ca3af';
+      ctx.fillStyle = isAssault ? '#4d7c0f' : '#9ca3af';
       ctx.beginPath();
       ctx.roundRect(sx - 5.4 * sk, sy - 10.2 * sk, 3.6 * sk, 1.5 * sk, 0.7 * sk);
       ctx.fill();
@@ -2417,14 +3150,13 @@ function drawInfantrySquad(
     ctx.lineTo(sx + 2.3 * sk, sy + 2.5 * sk);
     ctx.stroke();
 
-    // Boots
     ctx.fillStyle = '#111827';
     ctx.beginPath();
     ctx.ellipse(sx - 2.4 * sk, sy + 5.2 * sk, 1.9 * sk, 1.1 * sk, 0, 0, Math.PI * 2);
     ctx.ellipse(sx + 3.0 * sk, sy + 5.2 * sk, 1.9 * sk, 1.1 * sk, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Tailored Greatcoat / Tunic Torso with shaded gradient
+    // Tunic / Combat Jacket
     const torsoGrad = ctx.createLinearGradient(sx - 4 * sk, sy - 9 * sk, sx + 4 * sk, sy);
     torsoGrad.addColorStop(0, tunicMain);
     torsoGrad.addColorStop(1, tunicShade);
@@ -2440,23 +3172,28 @@ function drawInfantrySquad(
     ctx.fill();
     ctx.stroke();
 
-    // Leather belt, ammo pouches & Y-straps
     if (highDetail) {
       ctx.fillStyle = '#3b2416';
       ctx.fillRect(sx - 3.8 * sk, sy - 3.6 * sk, 7.6 * sk, 1.4 * sk);
-      // Brass belt buckle
       ctx.fillStyle = '#facc15';
       ctx.fillRect(sx - 0.7 * sk, sy - 3.6 * sk, 1.5 * sk, 1.3 * sk);
-      // Webbing straps + shoulder tabs
-      ctx.strokeStyle = '#5c3c24';
-      ctx.lineWidth = Math.max(0.7, 0.95 * sk);
-      ctx.beginPath();
-      ctx.moveTo(sx - 2.2 * sk, sy - 9.2 * sk);
-      ctx.lineTo(sx - 1.2 * sk, sy - 3.6 * sk);
-      ctx.moveTo(sx + 2.2 * sk, sy - 9.2 * sk);
-      ctx.lineTo(sx + 1.2 * sk, sy - 3.6 * sk);
-      ctx.stroke();
-      // Collar/shoulder faction insignia
+      if (isAssault) {
+        // Assault ammo chest rig + stick grenades
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(sx - 3.2 * sk, sy - 7.8 * sk, 2.2 * sk, 2.8 * sk);
+        ctx.fillRect(sx + 1.0 * sk, sy - 7.8 * sk, 2.2 * sk, 2.8 * sk);
+        ctx.fillStyle = '#84cc16';
+        ctx.fillRect(sx - 3.0 * sk, sy - 6.0 * sk, 1.2 * sk, 1.8 * sk);
+      } else {
+        ctx.strokeStyle = '#5c3c24';
+        ctx.lineWidth = Math.max(0.7, 0.95 * sk);
+        ctx.beginPath();
+        ctx.moveTo(sx - 2.2 * sk, sy - 9.2 * sk);
+        ctx.lineTo(sx - 1.2 * sk, sy - 3.6 * sk);
+        ctx.moveTo(sx + 2.2 * sk, sy - 9.2 * sk);
+        ctx.lineTo(sx + 1.2 * sk, sy - 3.6 * sk);
+        ctx.stroke();
+      }
       ctx.fillStyle = accentStripe;
       ctx.fillRect(sx - 3.4 * sk, sy - 9.1 * sk, 1.4 * sk, 1.1 * sk);
       ctx.fillRect(sx + 2.0 * sk, sy - 9.1 * sk, 1.4 * sk, 1.1 * sk);
@@ -2467,64 +3204,75 @@ function drawInfantrySquad(
     ctx.beginPath();
     ctx.arc(sx + 0.2 * sk, sy - 11.7 * sk, 2.35 * sk, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(120, 53, 15, 0.25)';
-    ctx.beginPath();
-    ctx.arc(sx + 0.2 * sk, sy - 11.1 * sk, 2.1 * sk, 0.1 * Math.PI, 0.9 * Math.PI);
-    ctx.fill();
 
-    // Shaded Steel Combat Helmet (Allied M1 dome vs flared Stahlhelm)
-    const helmGrad = ctx.createLinearGradient(sx - 3 * sk, sy - 15 * sk, sx + 3 * sk, sy - 11 * sk);
-    helmGrad.addColorStop(0, helmetLight);
-    helmGrad.addColorStop(1, helmetDark);
-    ctx.fillStyle = helmGrad;
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = Math.max(0.75, 0.9 * sk);
-    ctx.beginPath();
-    if (isPlayer) {
-      ctx.arc(sx, sy - 12.2 * sk, 3.2 * sk, Math.PI * 1.04, -0.04 * Math.PI);
-      ctx.lineTo(sx + 3.6 * sk, sy - 11.8 * sk);
-      ctx.lineTo(sx - 3.6 * sk, sy - 11.8 * sk);
+    // Headgear: Garrison side-cap for Militia, M1/Stahlhelm for Regular & Camo Helmet+Goggles for Assault
+    if (isMilitia) {
+      ctx.fillStyle = '#475569';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = Math.max(0.7, 0.85 * sk);
+      ctx.beginPath();
+      ctx.ellipse(sx + 0.2 * sk, sy - 13.7 * sk, 3.4 * sk, 1.55 * sk, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     } else {
-      // Distinctive flared German-style brim
-      ctx.arc(sx, sy - 12.6 * sk, 3.0 * sk, Math.PI, 0);
-      ctx.lineTo(sx + 3.8 * sk, sy - 11.2 * sk);
-      ctx.lineTo(sx - 3.8 * sk, sy - 11.2 * sk);
+      const helmGrad = ctx.createLinearGradient(sx - 3 * sk, sy - 15 * sk, sx + 3 * sk, sy - 11 * sk);
+      helmGrad.addColorStop(0, helmetLight);
+      helmGrad.addColorStop(1, helmetDark);
+      ctx.fillStyle = helmGrad;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = Math.max(0.75, 0.9 * sk);
+      ctx.beginPath();
+      if (isPlayer) {
+        ctx.arc(sx, sy - 12.2 * sk, 3.2 * sk, Math.PI * 1.04, -0.04 * Math.PI);
+        ctx.lineTo(sx + 3.6 * sk, sy - 11.8 * sk);
+        ctx.lineTo(sx - 3.6 * sk, sy - 11.8 * sk);
+      } else {
+        ctx.arc(sx, sy - 12.6 * sk, 3.0 * sk, Math.PI, 0);
+        ctx.lineTo(sx + 3.8 * sk, sy - 11.2 * sk);
+        ctx.lineTo(sx - 3.8 * sk, sy - 11.2 * sk);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      if (isAssault && highDetail) {
+        // Tactical dust goggles strapped across helmet brow
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(sx - 2.1 * sk, sy - 13.2 * sk, 4.2 * sk, 1.15 * sk);
+      }
     }
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
 
-    // Metallic rim glint on helmet crown
-    ctx.strokeStyle = 'rgba(241, 245, 249, 0.55)';
-    ctx.lineWidth = Math.max(0.6, 0.8 * sk);
-    ctx.beginPath();
-    ctx.arc(sx - 0.5 * sk, sy - 12.7 * sk, 2.1 * sk, Math.PI * 1.15, Math.PI * 1.65);
-    ctx.stroke();
-
-    // Detailed Bolt-Action Rifle + Wooden Stock + Bayonet Glint + Forearm
-    // Rifle steel barrel
+    // Weapon: Carbine (Militia), Bayonet Rifle (Infantry), Drum-Mag SMG (Assault)
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = Math.max(1.3, 1.8 * sk);
     ctx.beginPath();
     ctx.moveTo(sx - 3.6 * sk, sy - 3.5 * sk);
-    ctx.lineTo(sx + 7.2 * sk, sy - 13.4 * sk);
+    ctx.lineTo(sx + (isAssault ? 6.2 : 7.2) * sk, sy - (isAssault ? 11.8 : 13.4) * sk);
     ctx.stroke();
-    // Steel barrel specular edge
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = Math.max(0.6, 0.8 * sk);
     ctx.beginPath();
-    ctx.moveTo(sx + 1.8 * sk, sy - 8.8 * sk);
-    ctx.lineTo(sx + 7.5 * sk, sy - 13.8 * sk);
+    ctx.moveTo(sx + 1.8 * sk, sy - 8.4 * sk);
+    ctx.lineTo(sx + (isAssault ? 6.4 : 7.5) * sk, sy - (isAssault ? 12.0 : 13.8) * sk);
     ctx.stroke();
-    // Wooden stock & handguard
     ctx.strokeStyle = '#92400e';
     ctx.lineWidth = Math.max(1.3, 1.9 * sk);
     ctx.beginPath();
     ctx.moveTo(sx - 3.8 * sk, sy - 3.3 * sk);
-    ctx.lineTo(sx + 2.6 * sk, sy - 9.2 * sk);
+    ctx.lineTo(sx + 2.4 * sk, sy - 9.0 * sk);
     ctx.stroke();
-    // Bayonet tip glint
-    if (highDetail) {
+
+    if (isAssault) {
+      // Distinctive PPSh/Tommy drum magazine under SMG
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 0.65 * sk;
+      ctx.beginPath();
+      ctx.arc(sx + 2.6 * sk, sy - 6.6 * sk, 1.75 * sk, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (!isMilitia && highDetail) {
+      // Bayonet glint
       ctx.strokeStyle = '#f8fafc';
       ctx.lineWidth = Math.max(0.65, 0.85 * sk);
       ctx.beginPath();
@@ -2532,7 +3280,7 @@ function drawInfantrySquad(
       ctx.lineTo(sx + 9.2 * sk, sy - 15.2 * sk);
       ctx.stroke();
     }
-    // Hands gripping stock & forend
+
     ctx.fillStyle = '#e7bd9d';
     ctx.beginPath();
     ctx.arc(sx - 0.8 * sk, sy - 6.0 * sk, 1.15 * sk, 0, Math.PI * 2);
@@ -2541,22 +3289,120 @@ function drawInfantrySquad(
   }
 }
 
-function drawArmoredTank(
+function drawArmoredCar(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   owner: WcFaction,
-  heavy: boolean,
   s: number,
   t: number,
   countryId?: string,
   highDetail = true,
   hpRatio = 1
 ): void {
-  const isPlayer = owner === 'player';
+  const isPlayer = owner === 'player' || owner === 'ally';
+  const dir = isPlayer ? -1 : 1;
+  const u = s * 0.98;
+  drawWavingFlag(ctx, cx - dir * 7 * u, cy - 11 * u, owner, s * 0.84, t, false, countryId);
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(dir, 1);
+
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.48)';
+  ctx.beginPath();
+  ctx.ellipse(0, 7.2 * u, 19.5 * u, 6.2 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sloped 8x8 recon scout armored hull (Greyhound / Sd.Kfz.234 Puma)
+  const hullGrad = ctx.createLinearGradient(0, -8 * u, 0, 4 * u);
+  hullGrad.addColorStop(0, isPlayer ? '#7a9e52' : '#85909d');
+  hullGrad.addColorStop(1, isPlayer ? '#3d5428' : '#434b57');
+  ctx.fillStyle = hullGrad;
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(0.9, 1.1 * u);
+  ctx.beginPath();
+  ctx.moveTo(-16.5 * u, 2.2 * u);
+  ctx.lineTo(-14.2 * u, -5.8 * u);
+  ctx.lineTo(10.8 * u, -6.2 * u);
+  ctx.lineTo(17.8 * u, -1.2 * u);
+  ctx.lineTo(16.2 * u, 3.0 * u);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Four large rugged off-road rubber tires
+  for (const wx of [-11.5, -3.8, 4.2, 11.8]) {
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(wx * u, 4.8 * u, 3.45 * u, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = isPlayer ? '#6f9249' : '#717d8a';
+    ctx.beginPath();
+    ctx.arc(wx * u, 4.8 * u, 1.75 * u, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(wx * u, 4.8 * u, 0.7 * u, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Sleek recon turret + 20mm/50mm autocannon + whip antenna
+  ctx.fillStyle = isPlayer ? '#8bb061' : '#96a1ae';
+  ctx.beginPath();
+  ctx.roundRect(-6.5 * u, -12.6 * u, 12.2 * u, 6.6 * u, 2.6 * u);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(2.2, 3.0 * u);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(5.2 * u, -9.6 * u);
+  ctx.lineTo(18.5 * u, -11.4 * u);
+  ctx.stroke();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = Math.max(1.0, 1.4 * u);
+  ctx.beginPath();
+  ctx.moveTo(5.4 * u, -9.8 * u);
+  ctx.lineTo(18.2 * u, -11.6 * u);
+  ctx.stroke();
+
+  if (highDetail) {
+    const whip = Math.sin(t * 4.8 + cx * 0.04) * 1.4 * u;
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 0.8 * u;
+    ctx.beginPath();
+    ctx.moveTo(-4.8 * u, -12.5 * u);
+    ctx.quadraticCurveTo(-7 * u, -19 * u, -8.5 * u + whip, -25.5 * u);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  if (highDetail && hpRatio < 0.5) {
+    drawSmokeWisp(ctx, cx, cy - 8 * s, s, t, cx * 0.11, true);
+  }
+}
+
+function drawArmoredTank(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  owner: WcFaction,
+  armorKind: 'light_tank' | 'tank' | 'tank_destroyer' | 'heavy_tank',
+  s: number,
+  t: number,
+  countryId?: string,
+  highDetail = true,
+  hpRatio = 1
+): void {
+  const heavy = armorKind === 'heavy_tank';
+  const isTd = armorKind === 'tank_destroyer';
+  const isLight = armorKind === 'light_tank';
+  const isPlayer = owner === 'player' || owner === 'ally';
   const activeMap = getActiveWorldCountryMap();
   const country = countryId ? activeMap[countryId] ?? WORLD_COUNTRY_MAP[countryId] : undefined;
-  const k = heavy ? 1.16 : 1.0;
+  const k = heavy ? 1.16 : isTd ? 1.08 : isLight ? 0.90 : 1.0;
   const dir = isPlayer ? -1 : 1;
 
   // Engine subtle idle vibration
@@ -2765,12 +3611,18 @@ function drawArmoredTank(
     ctx.stroke();
   }
 
-  // Main armored turret body
+  // Main armored turret vs low-profile Tank Destroyer casemate superstructure
   ctx.fillStyle = turretGrad;
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = Math.max(0.9, 1.15 * u);
   ctx.beginPath();
-  if (heavy) {
+  if (isTd) {
+    // Low-profile sloped fixed casemate superstructure (Jagdpanther / StuG III / SU-100)
+    ctx.moveTo(-12.5 * u, -6.5 * u);
+    ctx.lineTo(13.2 * u, -6.5 * u);
+    ctx.lineTo(8.5 * u, -14.8 * u);
+    ctx.lineTo(-9.5 * u, -14.8 * u);
+  } else if (heavy) {
     // Angular Tiger/IS-2 heavy turret profile
     ctx.moveTo(-9.8 * u, -9.2 * u);
     ctx.lineTo(9.8 * u, -9.2 * u);
@@ -2778,6 +3630,9 @@ function drawArmoredTank(
     ctx.lineTo(7.4 * u, -18.2 * u);
     ctx.lineTo(-8.2 * u, -18.2 * u);
     ctx.lineTo(-10.2 * u, -14.2 * u);
+  } else if (isLight) {
+    // Agile compact Stuart/T-70 light turret
+    ctx.roundRect(-7.4 * u, -16.4 * u, 14.5 * u, 7.6 * u, 3.4 * u);
   } else {
     // Rounded Sherman / T-34 cast turret
     ctx.roundRect(-9.2 * u, -17.4 * u, 18.2 * u, 8.6 * u, 4.0 * u);
@@ -2789,7 +3644,7 @@ function drawArmoredTank(
   // Turret sunlit roof bevel
   ctx.fillStyle = hullBright;
   ctx.beginPath();
-  ctx.roundRect(-7.4 * u, -17.9 * u, 13.6 * u, 3.6 * u, 1.8 * u);
+  ctx.roundRect((isTd ? -7.8 : -7.4) * u, (isTd ? -14.6 : -17.9) * u, (isTd ? 14.2 : 13.6) * u, 3.0 * u, 1.5 * u);
   ctx.fill();
 
   // Commander cupola hatch + radio whip antenna
@@ -2798,7 +3653,7 @@ function drawArmoredTank(
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = Math.max(0.7, 0.85 * u);
     ctx.beginPath();
-    ctx.ellipse(-3.6 * u, -18.4 * u, 3.2 * u, 1.6 * u, 0, 0, Math.PI * 2);
+    ctx.ellipse(-3.6 * u, (isTd ? -15.0 : -18.4) * u, 3.0 * u, 1.5 * u, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -2807,7 +3662,7 @@ function drawArmoredTank(
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = Math.max(0.65, 0.8 * u);
     ctx.beginPath();
-    ctx.moveTo(-6.8 * u, -17.4 * u);
+    ctx.moveTo(-6.8 * u, (isTd ? -14.4 : -17.4) * u);
     ctx.quadraticCurveTo(-8.2 * u + whip * 0.5, -24 * u, -9.5 * u + whip, -29.5 * u);
     ctx.stroke();
   }
@@ -2816,15 +3671,15 @@ function drawArmoredTank(
   if (isPlayer) {
     ctx.fillStyle = '#f8fafc';
     ctx.beginPath();
-    ctx.arc(-1.5 * u, -12.8 * u, 2.3 * u, 0, Math.PI * 2);
+    ctx.arc(-1.5 * u, (isTd ? -10.5 : -12.8) * u, 2.3 * u, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#2563eb';
     ctx.beginPath();
-    ctx.arc(-1.5 * u, -12.8 * u, 1.15 * u, 0, Math.PI * 2);
+    ctx.arc(-1.5 * u, (isTd ? -10.5 : -12.8) * u, 1.15 * u, 0, Math.PI * 2);
     ctx.fill();
   } else {
     const cxI = -1.5 * u;
-    const cyI = -12.8 * u;
+    const cyI = (isTd ? -10.5 : -12.8) * u;
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = Math.max(1.4, 2.1 * u);
     ctx.beginPath();
@@ -2843,43 +3698,45 @@ function drawArmoredTank(
     ctx.stroke();
   }
 
-  // Armored Gun Mantlet Collar
+  // Armored Gun Mantlet Collar (Saukopf pig-head mantlet on Tank Destroyer!)
   ctx.fillStyle = hullDark;
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = Math.max(0.8, 1.0 * u);
   ctx.beginPath();
-  ctx.roundRect(7.4 * u, -15.6 * u, 3.8 * u, 4.6 * u, 1.2 * u);
+  ctx.roundRect((isTd ? 8.8 : 7.4) * u, (isTd ? -12.8 : -15.6) * u, 3.8 * u, 4.6 * u, 1.2 * u);
   ctx.fill();
   ctx.stroke();
 
-  // Main High-Velocity Cannon Barrel + Bore Evacuator + Muzzle Brake
-  const barrelEndX = (heavy ? 26.5 : 23.8) * u;
-  const barrelEndY = (heavy ? -16.8 : -16.2) * u;
+  // Main High-Velocity Cannon Barrel (Extra-long HV 88mm on Tank Destroyer, shorter on Light Tank)
+  const barrelStartX = (isTd ? 11.4 : 9.8) * u;
+  const barrelStartY = (isTd ? -10.6 : -13.5) * u;
+  const barrelEndX = (isTd ? 28.5 : heavy ? 26.5 : isLight ? 19.8 : 23.8) * u;
+  const barrelEndY = (isTd ? -12.4 : heavy ? -16.8 : isLight ? -15.4 : -16.2) * u;
   ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = Math.max(3.2, (heavy ? 4.8 : 3.8) * u);
+  ctx.lineWidth = Math.max(3.0, (heavy || isTd ? 4.8 : isLight ? 3.2 : 3.8) * u);
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(9.8 * u, -13.5 * u);
+  ctx.moveTo(barrelStartX, barrelStartY);
   ctx.lineTo(barrelEndX, barrelEndY);
   ctx.stroke();
 
   // Cylindrical barrel upper metallic highlight
   ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = Math.max(1.4, (heavy ? 2.1 : 1.6) * u);
+  ctx.lineWidth = Math.max(1.3, (heavy || isTd ? 2.1 : 1.5) * u);
   ctx.beginPath();
-  ctx.moveTo(10.0 * u, -14.1 * u);
+  ctx.moveTo(barrelStartX + 0.2 * u, barrelStartY - 0.6 * u);
   ctx.lineTo(barrelEndX - 0.8 * u, barrelEndY - 0.5 * u);
   ctx.stroke();
 
-  // Slotted Heavy Muzzle Brake
+  // Slotted Heavy Muzzle Brake (Heavy Tank & Tank Destroyer)
   ctx.fillStyle = '#334155';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = Math.max(0.7, 0.9 * u);
   ctx.beginPath();
-  ctx.roundRect(barrelEndX - 1.5 * u, barrelEndY - 2.2 * u, (heavy ? 4.2 : 3.2) * u, (heavy ? 4.4 : 3.6) * u, 0.9 * u);
+  ctx.roundRect(barrelEndX - 1.5 * u, barrelEndY - 2.2 * u, (heavy || isTd ? 4.2 : 2.8) * u, (heavy || isTd ? 4.4 : 3.4) * u, 0.9 * u);
   ctx.fill();
   ctx.stroke();
-  if (heavy && highDetail) {
+  if ((heavy || isTd) && highDetail) {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(barrelEndX - 0.2 * u, barrelEndY - 1.2 * u, 1.4 * u, 2.2 * u);
   }
@@ -2894,6 +3751,109 @@ function drawArmoredTank(
   }
 }
 
+function drawMortarTeam(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  owner: WcFaction,
+  s: number,
+  t: number,
+  countryId?: string,
+  highDetail = true
+): void {
+  const isPlayer = owner === 'player' || owner === 'ally';
+  const dir = isPlayer ? -1 : 1;
+  drawWavingFlag(ctx, cx - dir * 10 * s, cy - 8 * s, owner, s * 0.82, t, false, countryId);
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(dir, 1);
+
+  // Ground shadow + sandbag parapet ring
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(0, 6.2 * s, 18 * s, 6.4 * s, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (const [bx, by] of [
+    [6, 4.5],
+    [11, 2.8],
+    [13.5, 0.4],
+    [10, 5.8],
+    [2, 5.8],
+  ]) {
+    ctx.fillStyle = '#b69f74';
+    ctx.strokeStyle = '#3f3422';
+    ctx.lineWidth = 0.75 * s;
+    ctx.beginPath();
+    ctx.ellipse(bx * s, by * s, 3.6 * s, 1.9 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Heavy circular steel mortar baseplate + angled bipod
+  ctx.fillStyle = '#334155';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 0.9 * s;
+  ctx.beginPath();
+  ctx.ellipse(-2 * s, 3.6 * s, 5.2 * s, 2.2 * s, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = Math.max(1.4, 2.0 * s);
+  ctx.beginPath();
+  ctx.moveTo(4.5 * s, -4.5 * s);
+  ctx.lineTo(1.5 * s, 3.8 * s);
+  ctx.moveTo(4.5 * s, -4.5 * s);
+  ctx.lineTo(7.5 * s, 2.8 * s);
+  ctx.stroke();
+
+  // Steep 65-deg 120mm mortar tube
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(3.6, 4.8 * s);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-2.2 * s, 3.2 * s);
+  ctx.lineTo(8.2 * s, -12.6 * s);
+  ctx.stroke();
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = Math.max(1.8, 2.5 * s);
+  ctx.beginPath();
+  ctx.moveTo(-1.8 * s, 2.8 * s);
+  ctx.lineTo(8.0 * s, -12.3 * s);
+  ctx.stroke();
+
+  // 2-man mortar crewman + shell crate
+  const crewX = -7.5 * s;
+  ctx.fillStyle = isPlayer ? '#4c6d45' : '#58606b';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 0.8 * s;
+  ctx.beginPath();
+  ctx.roundRect(crewX - 2.6 * s, -6.5 * s, 5.2 * s, 7.6 * s, 1.5 * s);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#e7bd9d';
+  ctx.beginPath();
+  ctx.arc(crewX + 0.2 * s, -8.5 * s, 2.0 * s, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = isPlayer ? '#5d8252' : '#333b45';
+  ctx.beginPath();
+  ctx.arc(crewX, -9.2 * s, 2.5 * s, Math.PI, 0);
+  ctx.fill();
+
+  if (highDetail) {
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(-15 * s, 0, 5.5 * s, 4.2 * s);
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(-12.2 * s, -0.4 * s, 1.1 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 function drawFieldArtillery(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -2903,19 +3863,21 @@ function drawFieldArtillery(
   t: number,
   countryId?: string,
   highDetail = true,
-  hpRatio = 1
+  hpRatio = 1,
+  heavyHowitzer = false
 ): void {
-  const isPlayer = owner === 'player';
+  const isPlayer = owner === 'player' || owner === 'ally';
   const dir = isPlayer ? -1 : 1;
+  const k = heavyHowitzer ? 1.12 : 1.0;
   const gunBright = isPlayer ? '#6f8e68' : '#7b8694';
   const gunMid = isPlayer ? '#496647' : '#525d69';
   const gunDark = isPlayer ? '#2a3d2b' : '#313842';
 
-  drawWavingFlag(ctx, cx - dir * 11 * s, cy - 6.5 * s, owner, s * 0.85, t, false, countryId);
+  drawWavingFlag(ctx, cx - dir * 11 * s * k, cy - 6.5 * s * k, owner, s * 0.85, t, false, countryId);
 
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.scale(dir, 1);
+  ctx.scale(dir * k, k);
 
   // Ground shadow
   ctx.fillStyle = 'rgba(2, 6, 23, 0.48)';
@@ -3131,12 +4093,11 @@ function drawFieldArtillery(
   }
 }
 
-function drawNavalWarship(
+function drawSubmarine25D(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   owner: WcFaction,
-  battleship: boolean,
   s: number,
   t: number,
   countryId?: string,
@@ -3144,7 +4105,176 @@ function drawNavalWarship(
   hpRatio = 1
 ): void {
   const isPlayer = owner === 'player' || owner === 'ally';
-  const k = battleship ? 1.2 : 0.96;
+  const u = s * 1.04;
+  const bob = Math.sin(t * 2.1 + cx * 0.04) * 0.65 * s;
+  const glowColor =
+    owner === 'player'
+      ? 'rgba(56, 189, 248, 0.58)'
+      : owner === 'ally'
+      ? 'rgba(52, 211, 153, 0.58)'
+      : 'rgba(244, 63, 94, 0.62)';
+
+  ctx.save();
+  ctx.translate(cx, cy + bob);
+
+  // Subtle stealth waterline ripple
+  ctx.strokeStyle = glowColor;
+  ctx.lineWidth = 2.6 * s;
+  ctx.beginPath();
+  ctx.ellipse(0, 5.2 * u, 25.5 * u, 6.0 * u, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(224, 242, 254, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(1.0 * u, 5.4 * u, 23.8 * u, 4.0 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Long dark steel cigar pressure hull (surfaced U-Boot / Gato class)
+  const subGrad = ctx.createLinearGradient(0, -1 * u, 0, 6 * u);
+  subGrad.addColorStop(0, isPlayer ? '#475569' : '#3f3f46');
+  subGrad.addColorStop(1, '#0f172a');
+  ctx.fillStyle = subGrad;
+  ctx.strokeStyle = isPlayer ? '#7dd3fc' : '#fda4af';
+  ctx.lineWidth = Math.max(0.85, 1.05 * u);
+  ctx.beginPath();
+  ctx.moveTo(-23.5 * u, 4.8 * u);
+  ctx.quadraticCurveTo(-21 * u, 0.4 * u, -10 * u, 0.2 * u);
+  ctx.lineTo(14 * u, 0.2 * u);
+  ctx.quadraticCurveTo(23 * u, 1.0 * u, 25.2 * u, 4.8 * u);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Fore casing deck & deck gun
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(-15 * u, 0.2 * u, 28 * u, 1.4 * u);
+  if (highDetail) {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.1 * u;
+    ctx.beginPath();
+    ctx.moveTo(8.5 * u, -0.2 * u);
+    ctx.lineTo(14.5 * u, -1.8 * u);
+    ctx.stroke();
+  }
+
+  // Prominent Conning Tower / Sail + Periscopes + Schnorchel
+  ctx.fillStyle = isPlayer ? '#334155' : '#27272a';
+  ctx.strokeStyle = '#020617';
+  ctx.lineWidth = 0.9 * u;
+  ctx.beginPath();
+  ctx.moveTo(-5.5 * u, 0.3 * u);
+  ctx.lineTo(-4.0 * u, -8.5 * u);
+  ctx.lineTo(5.2 * u, -8.5 * u);
+  ctx.lineTo(6.4 * u, 0.3 * u);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Twin telescoping periscopes + radar mast
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = Math.max(1.0, 1.3 * u);
+  ctx.beginPath();
+  ctx.moveTo(-0.8 * u, -8.5 * u);
+  ctx.lineTo(-0.8 * u, -15.5 * u);
+  ctx.lineTo(2.4 * u, -15.5 * u);
+  ctx.moveTo(2.2 * u, -8.5 * u);
+  ctx.lineTo(2.2 * u, -13.2 * u);
+  ctx.stroke();
+
+  ctx.restore();
+  if (highDetail && hpRatio < 0.5) {
+    drawSmokeWisp(ctx, cx, cy + bob - 8 * s, s, t, cx * 0.12, true);
+  }
+  drawWavingFlag(ctx, cx - 3 * u, cy + bob - 8.5 * u, owner, s * 0.78, t, true, countryId);
+}
+
+function drawGunboat25D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  owner: WcFaction,
+  s: number,
+  t: number,
+  countryId?: string,
+  highDetail = true,
+  hpRatio = 1
+): void {
+  const isPlayer = owner === 'player' || owner === 'ally';
+  const u = s * 0.94;
+  const bob = Math.sin(t * 3.0 + cx * 0.05) * 0.9 * s;
+  ctx.save();
+  ctx.translate(cx, cy + bob);
+
+  // Fast PT-boat frothy V-wake
+  ctx.strokeStyle = isPlayer ? 'rgba(56, 189, 248, 0.65)' : 'rgba(244, 63, 94, 0.62)';
+  ctx.lineWidth = 2.4 * s;
+  ctx.beginPath();
+  ctx.ellipse(0, 4.8 * u, 21 * u, 6.2 * u, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Planing fast wooden/steel hull
+  ctx.fillStyle = isPlayer ? '#4b6584' : '#5e434d';
+  ctx.strokeStyle = isPlayer ? '#93c5fd' : '#fda4af';
+  ctx.lineWidth = 1.0 * u;
+  ctx.beginPath();
+  ctx.moveTo(-18 * u, 1.5 * u);
+  ctx.lineTo(21 * u, -1.8 * u);
+  ctx.lineTo(15.5 * u, 5.5 * u);
+  ctx.lineTo(-15.5 * u, 5.5 * u);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Compact wheelhouse cabin + twin deck torpedo tubes + 40mm bow gun
+  ctx.fillStyle = '#cbd5e1';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 0.85 * u;
+  ctx.fillRect(-5.5 * u, -6.5 * u, 9.5 * u, 7.2 * u);
+  ctx.strokeRect(-5.5 * u, -6.5 * u, 9.5 * u, 7.2 * u);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(-2 * u, -5.2 * u, 5.2 * u, 1.5 * u);
+
+  if (highDetail) {
+    // Torpedo tubes angled at stern
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2.2 * u;
+    ctx.beginPath();
+    ctx.moveTo(-14 * u, -0.5 * u);
+    ctx.lineTo(-7 * u, -2.5 * u);
+    ctx.stroke();
+  }
+
+  // Bow Bofors autocannon
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 1.5 * u;
+  ctx.beginPath();
+  ctx.moveTo(9 * u, 0);
+  ctx.lineTo(17.5 * u, -4.5 * u);
+  ctx.stroke();
+
+  ctx.restore();
+  if (highDetail && hpRatio < 0.5) {
+    drawSmokeWisp(ctx, cx - 2 * u, cy + bob - 6 * u, s, t, cx * 0.14, true);
+  }
+  drawWavingFlag(ctx, cx - 2 * u, cy + bob - 6.5 * u, owner, s * 0.8, t, true, countryId);
+}
+
+function drawNavalWarship(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  owner: WcFaction,
+  shipClass: 'destroyer' | 'cruiser' | 'battleship',
+  s: number,
+  t: number,
+  countryId?: string,
+  highDetail = true,
+  hpRatio = 1
+): void {
+  const battleship = shipClass === 'battleship';
+  const cruiser = shipClass === 'cruiser';
+  const isPlayer = owner === 'player' || owner === 'ally';
+  const k = battleship ? 1.2 : cruiser ? 1.08 : 0.96;
   const u = s * k;
   const glowColor =
     owner === 'player'
@@ -3252,8 +4382,8 @@ function drawNavalWarship(
   ctx.fill();
   ctx.stroke();
 
-  // Angled Twin Smokestacks / Funnels (2 on Battleship, 1 on Destroyer)
-  const funnels = battleship ? [-6.5, -1.2] : [-5.0];
+  // Angled Twin Smokestacks / Funnels (2 on Battleship & Cruiser, 1 on Destroyer)
+  const funnels = battleship || cruiser ? [-6.5, -1.2] : [-5.0];
   for (const fx of funnels) {
     ctx.fillStyle = '#64748b';
     ctx.beginPath();
@@ -3290,10 +4420,14 @@ function drawNavalWarship(
     ctx.fillStyle = '#e2e8f0';
     ctx.fillRect(2.0 * u, -17.2 * u, 4.6 * u, 5.2 * u);
     ctx.strokeRect(2.0 * u, -17.2 * u, 4.6 * u, 5.2 * u);
+  } else if (cruiser) {
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(2.4 * u, -14.8 * u, 3.8 * u, 2.8 * u);
+    ctx.strokeRect(2.4 * u, -14.8 * u, 3.8 * u, 2.8 * u);
   }
   if (highDetail) {
-    const mastBaseY = (battleship ? -17.2 : -12.2) * u;
-    const mastTopY = (battleship ? -24.5 : -19.0) * u;
+    const mastBaseY = (battleship ? -17.2 : cruiser ? -14.8 : -12.2) * u;
+    const mastTopY = (battleship ? -24.5 : cruiser ? -21.5 : -19.0) * u;
     ctx.strokeStyle = '#e2e8f0';
     ctx.lineWidth = Math.max(0.85, 1.05 * u);
     ctx.beginPath();
@@ -3352,8 +4486,12 @@ function drawNavalWarship(
     // Superfiring B-Turret & Aft X-Turret on Battleships
     drawNavalTurret(9.6 * u, -4.4 * u, 1, true);
     drawNavalTurret(-14.6 * u, -1.2 * u, -1, true);
+  } else if (cruiser) {
+    // Cruiser superfiring B-Turret + Aft twin turret
+    drawNavalTurret(9.6 * u, -3.8 * u, 1, false);
+    drawNavalTurret(-14.2 * u, -1.2 * u, -1, false);
   } else {
-    // Aft destroyer turret + midships torpedo tubes
+    // Aft destroyer turret
     drawNavalTurret(-13.5 * u, -1.0 * u, -1, false);
   }
 
@@ -3363,7 +4501,7 @@ function drawNavalWarship(
   if (highDetail) {
     drawSmokeWisp(
       ctx,
-      cx - (battleship ? 5.8 : 4.6) * u,
+      cx - (battleship || cruiser ? 5.8 : 4.6) * u,
       cy + bob - 13 * u,
       s * (hpRatio < 0.5 ? 1.15 : 0.7),
       t,
@@ -3563,7 +4701,7 @@ function drawCommandoSquad(
   countryId?: string,
   highDetail = true
 ): void {
-  drawInfantrySquad(ctx, cx, cy, owner, s * 1.06, t, countryId, highDetail);
+  drawInfantrySquad(ctx, cx, cy, owner, s * 1.06, t, countryId, highDetail, 'assault_infantry');
   // Elite crimson/gold tactical beret & shoulder flash on squad leader
   ctx.save();
   ctx.translate(cx, cy);
@@ -3774,16 +4912,103 @@ const UNIT_SPRITE_OY = 44;
 const UNIT_SPRITE_DPR = 2;
 const unitSpriteCache = new Map<string, HTMLCanvasElement>();
 
+function renderUnitModelToCanvas(
+  ctx: CanvasRenderingContext2D,
+  unit: WcUnit,
+  cx: number,
+  cy: number,
+  s: number,
+  t: number,
+  isEmbarked: boolean,
+  highDetail: boolean,
+  hpRatio: number
+): void {
+  const def = WC_UNITS[unit.type];
+  const lvlScale = 0.88 + def.level * 0.032;
+
+  if (isEmbarked) {
+    drawTroopTransport(ctx, cx, cy, unit.owner, s, t, unit.countryId, highDetail);
+  } else if (
+    unit.type === 'militia' ||
+    unit.type === 'infantry' ||
+    unit.type === 'assault_infantry'
+  ) {
+    drawInfantrySquad(ctx, cx, cy, unit.owner, s * lvlScale, t, unit.countryId, highDetail, unit.type);
+  } else if (unit.type === 'mech_infantry') {
+    drawMechanizedInfantry(ctx, cx, cy, unit.owner, s * lvlScale, t, unit.countryId, highDetail, hpRatio);
+  } else if (unit.type === 'commando') {
+    drawCommandoSquad(ctx, cx, cy, unit.owner, s * lvlScale, t, unit.countryId, highDetail);
+  } else if (unit.type === 'armored_car') {
+    drawArmoredCar(ctx, cx, cy, unit.owner, s * 0.96, t, unit.countryId, highDetail, hpRatio);
+  } else if (
+    unit.type === 'light_tank' ||
+    unit.type === 'tank' ||
+    unit.type === 'tank_destroyer' ||
+    unit.type === 'heavy_tank'
+  ) {
+    drawArmoredTank(
+      ctx,
+      cx,
+      cy,
+      unit.owner,
+      unit.type,
+      s * (0.8 + def.level * 0.045),
+      t,
+      unit.countryId,
+      highDetail,
+      hpRatio
+    );
+  } else if (unit.type === 'mortar_team') {
+    drawMortarTeam(ctx, cx, cy, unit.owner, s * 0.95, t, unit.countryId, highDetail);
+  } else if (unit.type === 'artillery' || unit.type === 'howitzer_155') {
+    drawFieldArtillery(
+      ctx,
+      cx,
+      cy,
+      unit.owner,
+      s * lvlScale,
+      t,
+      unit.countryId,
+      highDetail,
+      hpRatio,
+      unit.type === 'howitzer_155'
+    );
+  } else if (unit.type === 'mobile_artillery') {
+    drawMobileArtillery(ctx, cx, cy, unit.owner, s * lvlScale, t, unit.countryId, highDetail, hpRatio);
+  } else if (unit.type === 'rocket_artillery') {
+    drawRocketArtillery(ctx, cx, cy, unit.owner, s * lvlScale, t, unit.countryId, highDetail, hpRatio);
+  } else if (unit.type === 'gunboat') {
+    drawGunboat25D(ctx, cx, cy, unit.owner, s * 0.96, t, unit.countryId, highDetail, hpRatio);
+  } else if (unit.type === 'submarine') {
+    drawSubmarine25D(ctx, cx, cy, unit.owner, s * 1.0, t, unit.countryId, highDetail, hpRatio);
+  } else {
+    const shipClass: 'destroyer' | 'cruiser' | 'battleship' =
+      unit.type === 'battleship' ? 'battleship' : unit.type === 'cruiser' ? 'cruiser' : 'destroyer';
+    drawNavalWarship(
+      ctx,
+      cx,
+      cy,
+      unit.owner,
+      shipClass,
+      s * (0.85 + def.level * 0.042),
+      t,
+      unit.countryId,
+      highDetail,
+      hpRatio
+    );
+  }
+}
+
 function getCachedUnitSprite(
   unit: WcUnit,
   isEmbarked: boolean
 ): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
-  const key = `hd2|${unit.type}|${unit.owner}|${unit.countryId ?? ''}|${isEmbarked ? 1 : 0}`;
+  const key = `hd3|${unit.type}|${unit.owner}|${unit.countryId ?? ''}|${isEmbarked ? 1 : 0}`;
   const hit = unitSpriteCache.get(key);
   if (hit) return hit;
 
-  if (unitSpriteCache.size >= 220) {
+  if (unitSpriteCache.size >= 260) {
     unitSpriteCache.clear();
   }
 
@@ -3794,57 +5019,7 @@ function getCachedUnitSprite(
   if (!sctx) return null;
   sctx.scale(UNIT_SPRITE_DPR, UNIT_SPRITE_DPR);
 
-  const def = WC_UNITS[unit.type];
-  const lvlScale = 0.88 + def.level * 0.032;
-  if (isEmbarked) {
-    drawTroopTransport(sctx, UNIT_SPRITE_OX, UNIT_SPRITE_OY, unit.owner, 1, 0, unit.countryId, true);
-  } else if (
-    unit.type === 'militia' ||
-    unit.type === 'infantry' ||
-    unit.type === 'assault_infantry'
-  ) {
-    drawInfantrySquad(sctx, UNIT_SPRITE_OX, UNIT_SPRITE_OY, unit.owner, lvlScale, 0, unit.countryId, true);
-  } else if (unit.type === 'mech_infantry') {
-    drawMechanizedInfantry(sctx, UNIT_SPRITE_OX, UNIT_SPRITE_OY, unit.owner, lvlScale, 0, unit.countryId, true, 1);
-  } else if (unit.type === 'commando') {
-    drawCommandoSquad(sctx, UNIT_SPRITE_OX, UNIT_SPRITE_OY, unit.owner, lvlScale, 0, unit.countryId, true);
-  } else if (isArmorUnit(unit.type)) {
-    drawArmoredTank(
-      sctx,
-      UNIT_SPRITE_OX,
-      UNIT_SPRITE_OY,
-      unit.owner,
-      def.level >= 5,
-      0.8 + def.level * 0.045,
-      0,
-      unit.countryId,
-      true,
-      1
-    );
-  } else if (
-    unit.type === 'mortar_team' ||
-    unit.type === 'artillery' ||
-    unit.type === 'howitzer_155'
-  ) {
-    drawFieldArtillery(sctx, UNIT_SPRITE_OX, UNIT_SPRITE_OY, unit.owner, lvlScale, 0, unit.countryId, true, 1);
-  } else if (unit.type === 'mobile_artillery') {
-    drawMobileArtillery(sctx, UNIT_SPRITE_OX, UNIT_SPRITE_OY, unit.owner, lvlScale, 0, unit.countryId, true, 1);
-  } else if (unit.type === 'rocket_artillery') {
-    drawRocketArtillery(sctx, UNIT_SPRITE_OX, UNIT_SPRITE_OY, unit.owner, lvlScale, 0, unit.countryId, true, 1);
-  } else {
-    drawNavalWarship(
-      sctx,
-      UNIT_SPRITE_OX,
-      UNIT_SPRITE_OY,
-      unit.owner,
-      def.level >= 5,
-      0.85 + def.level * 0.042,
-      0,
-      unit.countryId,
-      true,
-      1
-    );
-  }
+  renderUnitModelToCanvas(sctx, unit, UNIT_SPRITE_OX, UNIT_SPRITE_OY, 1, 0, isEmbarked, true, 1);
 
   unitSpriteCache.set(key, sp);
   return sp;
@@ -3956,56 +5131,7 @@ function drawUnit25D(
       drawSmokeWisp(ctx, drawCx, modelY - 10 * s, s, t, drawCx * 0.21, true);
     }
   } else {
-    const lvlScale = 0.88 + def.level * 0.032;
-    if (isEmbarked) {
-      drawTroopTransport(ctx, drawCx, modelY, unit.owner, s, t, unit.countryId, highDetail);
-    } else if (
-      unit.type === 'militia' ||
-      unit.type === 'infantry' ||
-      unit.type === 'assault_infantry'
-    ) {
-      drawInfantrySquad(ctx, drawCx, modelY, unit.owner, s * lvlScale, t, unit.countryId, highDetail);
-    } else if (unit.type === 'mech_infantry') {
-      drawMechanizedInfantry(ctx, drawCx, modelY, unit.owner, s * lvlScale, t, unit.countryId, highDetail, hpRatio);
-    } else if (unit.type === 'commando') {
-      drawCommandoSquad(ctx, drawCx, modelY, unit.owner, s * lvlScale, t, unit.countryId, highDetail);
-    } else if (isArmorUnit(unit.type)) {
-      drawArmoredTank(
-        ctx,
-        drawCx,
-        modelY,
-        unit.owner,
-        def.level >= 5,
-        s * (0.8 + def.level * 0.045),
-        t,
-        unit.countryId,
-        highDetail,
-        hpRatio
-      );
-    } else if (
-      unit.type === 'mortar_team' ||
-      unit.type === 'artillery' ||
-      unit.type === 'howitzer_155'
-    ) {
-      drawFieldArtillery(ctx, drawCx, modelY, unit.owner, s * lvlScale, t, unit.countryId, highDetail, hpRatio);
-    } else if (unit.type === 'mobile_artillery') {
-      drawMobileArtillery(ctx, drawCx, modelY, unit.owner, s * lvlScale, t, unit.countryId, highDetail, hpRatio);
-    } else if (unit.type === 'rocket_artillery') {
-      drawRocketArtillery(ctx, drawCx, modelY, unit.owner, s * lvlScale, t, unit.countryId, highDetail, hpRatio);
-    } else {
-      drawNavalWarship(
-        ctx,
-        drawCx,
-        modelY,
-        unit.owner,
-        def.level >= 5,
-        s * (0.85 + def.level * 0.042),
-        t,
-        unit.countryId,
-        highDetail,
-        hpRatio
-      );
-    }
+    renderUnitModelToCanvas(ctx, unit, drawCx, modelY, s, t, isEmbarked, highDetail, hpRatio);
   }
 
   // Crisp directional muzzle flash burst on unit firing!

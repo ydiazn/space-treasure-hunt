@@ -6,6 +6,8 @@ import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
 import { SpriteFactory } from '../graphics/SpriteFactory';
+import { multiplayerClient } from '../../services/multiplayerClient';
+import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
 
 interface TrafficCar {
   x: number;
@@ -110,6 +112,25 @@ export class RoadFighterScene extends Phaser.Scene {
   private upKey!: Phaser.Input.Keyboard.Key;
   private spaceKey!: Phaser.Input.Keyboard.Key;
 
+  private isOnlineMatch = false;
+  private mpRng: (() => number) | null = null;
+  private runStartMs = 0;
+  private mpPosAccum = 0;
+  private mpTelAccum = 0;
+  private mpRelayUnsub?: () => void;
+  private remoteCars = new Map<
+    string,
+    {
+      name: string;
+      colorHex: string;
+      x: number;
+      targetX: number;
+      totalDist: number;
+      targetDist: number;
+      labelObj?: Phaser.GameObjects.Text;
+    }
+  >();
+
   constructor() {
     super({ key: 'RoadFighterScene' });
   }
@@ -180,6 +201,12 @@ export class RoadFighterScene extends Phaser.Scene {
     // Particle FX
     this.particleFX = new ParticleFX(this);
 
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('road_fighter');
+    this.runStartMs = Date.now();
+    this.mpPosAccum = 0;
+    this.mpTelAccum = 0;
+    this.remoteCars.clear();
+
     // UI Layer
     this.createUI(width, height);
     this.loadSector(this.currentSector);
@@ -190,12 +217,58 @@ export class RoadFighterScene extends Phaser.Scene {
       sector: this.currentSector,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'road_fighter',
-      isFirstLevel: this.currentSector === 1,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
+    if (this.isOnlineMatch) {
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        if (relay.kind === 'rf_pos') {
+          const p = relay.payload;
+          const x = Number(p.x ?? 550);
+          const totalDist = Number(p.td ?? 0);
+          let r = this.remoteCars.get(relay.playerId);
+          if (!r) {
+            const labelObj = this.add
+              .text(-100, -100, relay.playerName.slice(0, 11), {
+                fontSize: '10px',
+                fontStyle: 'bold',
+                fontFamily: 'monospace',
+                color: relay.playerColor || '#fbbf24',
+                backgroundColor: '#020617cc',
+                padding: { x: 4, y: 2 },
+              })
+              .setOrigin(0.5)
+              .setDepth(14);
+            r = {
+              name: relay.playerName,
+              colorHex: relay.playerColor || '#fbbf24',
+              x,
+              targetX: x,
+              totalDist,
+              targetDist: totalDist,
+              labelObj,
+            };
+            this.remoteCars.set(relay.playerId, r);
+          } else {
+            r.targetX = x;
+            r.targetDist = totalDist;
+          }
+        }
+      });
+    } else {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'road_fighter',
+        isFirstLevel: this.currentSector === 1,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
+
+    this.events.once('shutdown', () => {
+      this.mpRelayUnsub?.();
+      this.mpRelayUnsub = undefined;
+      this.remoteCars.forEach((r) => r.labelObj?.destroy());
+      this.remoteCars.clear();
     });
   }
 
@@ -386,6 +459,11 @@ export class RoadFighterScene extends Phaser.Scene {
 
   private loadSector(sectorNum: number): void {
     this.currentSector = sectorNum;
+    if (this.isOnlineMatch) {
+      this.mpRng = mulberry32(deriveSubSeed(multiplayerClient.getRoomSeed(), sectorNum));
+    } else {
+      this.mpRng = null;
+    }
     this.sectorText.setText(this.sectorShortNames[sectorNum - 1].toUpperCase());
     this.bannerText.setText(this.sectorNames[sectorNum - 1]);
     this.distanceTraveled = 0;
@@ -528,6 +606,37 @@ export class RoadFighterScene extends Phaser.Scene {
     this.distanceTraveled += this.scrollSpeed * deltaSec;
     this.score += Math.floor(this.scrollSpeed * deltaSec * 0.5);
     this.scoreText.setText(`Puntaje: ${this.score}`);
+
+    if (this.isOnlineMatch) {
+      const totalGoal = this.sectorGoalDistance * this.totalSectors;
+      const localTotalDist = (this.currentSector - 1) * this.sectorGoalDistance + this.distanceTraveled;
+      const pct = Math.min(99, Math.round((localTotalDist / totalGoal) * 100));
+      this.mpPosAccum += deltaSec;
+      this.mpTelAccum += deltaSec;
+      if (this.mpPosAccum >= 0.065) {
+        this.mpPosAccum = 0;
+        multiplayerClient.sendAction('rf_pos', {
+          x: Math.round(this.playerCarX),
+          td: Math.round(localTotalDist),
+          sp: Math.round(this.scrollSpeed),
+          sc: this.currentSector,
+        });
+      }
+      if (this.mpTelAccum >= 0.35) {
+        this.mpTelAccum = 0;
+        multiplayerClient.sendTelemetry({
+          score: this.score,
+          progressPct: pct,
+          level: this.currentSector,
+          hpPct: Math.round(this.fuel),
+          statusLabel: `Sector ${this.currentSector}/${this.totalSectors} (${pct}%)`,
+        });
+      }
+      this.remoteCars.forEach((r) => {
+        r.x += (r.targetX - r.x) * Math.min(1, deltaSec * 12);
+        r.totalDist += (r.targetDist - r.totalDist) * Math.min(1, deltaSec * 12);
+      });
+    }
 
     // Sector Goal Check
     if (this.distanceTraveled >= this.sectorGoalDistance) {
@@ -733,8 +842,12 @@ export class RoadFighterScene extends Phaser.Scene {
     });
   }
 
+  private nextRand(): number {
+    return this.mpRng ? this.mpRng() : Math.random();
+  }
+
   private spawnTrafficCar(): void {
-    const laneIndex = Math.floor(Math.random() * this.laneCount);
+    const laneIndex = Math.floor(this.nextRand() * this.laneCount);
     const laneCenterX = this.roadX + laneIndex * this.laneWidth + this.laneWidth / 2;
 
     // Avoid overlapping newly spawned entities in the same lane
@@ -743,11 +856,11 @@ export class RoadFighterScene extends Phaser.Scene {
     );
     if (laneBlockedTop) return;
 
-    const typeRand = Math.random();
+    const typeRand = this.nextRand();
 
     let type: 'sedan' | 'truck' | 'fuel' | 'nitro' | 'oil' = 'sedan';
     let textureKey = 'road_car_purple';
-    let speed = 120 + Math.random() * 80;
+    let speed = 120 + this.nextRand() * 80;
 
     if (typeRand < 0.21) {
       type = 'fuel';
@@ -776,7 +889,7 @@ export class RoadFighterScene extends Phaser.Scene {
     } else {
       type = 'sedan';
       const variants = ['road_car_cyan', 'road_car_orange', 'road_car_yellow'];
-      textureKey = variants[Math.floor(Math.random() * variants.length)];
+      textureKey = variants[Math.floor(this.nextRand() * variants.length)];
       speed = 150;
     }
 
@@ -1187,6 +1300,27 @@ export class RoadFighterScene extends Phaser.Scene {
         car.glowGraphic.strokeRoundedRect(car.x - bw, car.y - bh, bw * 2, bh * 2, 12);
       }
     });
+
+    if (this.isOnlineMatch && this.remoteCars.size > 0) {
+      const localTotalDist = (this.currentSector - 1) * this.sectorGoalDistance + this.distanceTraveled;
+      this.remoteCars.forEach((r) => {
+        const sy = this.playerCarY - (r.totalDist - localTotalDist) * 0.45;
+        if (sy < -80 || sy > 700) {
+          r.labelObj?.setVisible(false);
+          return;
+        }
+        const col = Number.parseInt(r.colorHex.replace('#', ''), 16) || 0xfbbf24;
+        this.headlightGraphics.fillStyle(col, 0.35);
+        this.headlightGraphics.fillRoundedRect(r.x - 19, sy - 31, 38, 62, 10);
+        this.headlightGraphics.fillStyle(col, 0.9);
+        this.headlightGraphics.fillRoundedRect(r.x - 15, sy - 27, 30, 54, 7);
+        this.headlightGraphics.lineStyle(2, 0xffffff, 0.92);
+        this.headlightGraphics.strokeRoundedRect(r.x - 15, sy - 27, 30, 54, 7);
+        this.headlightGraphics.fillStyle(0x0f172a, 0.9);
+        this.headlightGraphics.fillRoundedRect(r.x - 10, sy - 14, 20, 14, 3);
+        r.labelObj?.setVisible(true).setPosition(r.x, sy - 39);
+      });
+    }
   }
 
   private showFloatScore(x: number, y: number, text: string, color = '#facc15'): void {
@@ -1219,6 +1353,20 @@ export class RoadFighterScene extends Phaser.Scene {
       score: this.score,
       status: 'game_over',
     });
+
+    if (this.isOnlineMatch) {
+      const totalGoal = this.sectorGoalDistance * this.totalSectors;
+      const localTotalDist = (this.currentSector - 1) * this.sectorGoalDistance + this.distanceTraveled;
+      const pct = Math.min(99, Math.round((localTotalDist / totalGoal) * 100));
+      multiplayerClient.finishRun({
+        score: this.score,
+        progressPct: pct,
+        level: this.currentSector,
+        hpPct: 0,
+        eliminated: true,
+        statusLabel: reason,
+      });
+    }
 
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85).setDepth(100);
@@ -1272,6 +1420,18 @@ export class RoadFighterScene extends Phaser.Scene {
       score: this.score,
       status: 'victory',
     });
+
+    if (this.isOnlineMatch) {
+      const finishTimeMs = Date.now() - this.runStartMs;
+      multiplayerClient.finishRun({
+        score: this.score + 1000,
+        progressPct: 100,
+        finishTimeMs,
+        level: this.totalSectors,
+        hpPct: Math.round(this.fuel),
+        statusLabel: `¡Meta! (${(finishTimeMs / 1000).toFixed(2)}s)`,
+      });
+    }
 
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85).setDepth(100);

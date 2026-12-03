@@ -4,6 +4,7 @@ import { SoundSystem } from '../systems/SoundSystem';
 import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
+import { multiplayerClient } from '../../services/multiplayerClient';
 import {
   PARKOUR_COURSES,
   PARKOUR_RECORDS,
@@ -156,12 +157,43 @@ export class ParkourScene extends Phaser.Scene {
   private victoryElements: Phaser.GameObjects.GameObject[] = [];
   private victoryShownAt = 0;
   private contrastHandler?: () => void;
+  private isOnlineMatch = false;
+  private mpPosAccum = 0;
+  private mpTelAccum = 0;
+  private mpRelayUnsub?: () => void;
+  private remoteRunners = new Map<
+    string,
+    {
+      name: string;
+      colorHex: string;
+      x: number;
+      targetX: number;
+      y: number;
+      targetY: number;
+      facing: 1 | -1;
+      crouch: boolean;
+      dash: boolean;
+      labelObj?: Phaser.GameObjects.Text;
+    }
+  >();
 
   constructor() {
     super({ key: 'ParkourScene' });
   }
 
   create(): void {
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('neon_parkour');
+    this.mpPosAccum = 0;
+    this.mpTelAccum = 0;
+    this.remoteRunners.clear();
+    if (this.isOnlineMatch) {
+      const seedCourse =
+        PARKOUR_COURSES[Math.abs(multiplayerClient.getRoomSeed()) % Math.min(3, PARKOUR_COURSES.length)];
+      if (seedCourse) {
+        PARKOUR_SESSION.courseId = seedCourse.id;
+      }
+    }
+
     this.course =
       PARKOUR_COURSES.find((c) => c.id === PARKOUR_SESSION.courseId) ?? PARKOUR_COURSES[0];
 
@@ -218,13 +250,61 @@ export class ParkourScene extends Phaser.Scene {
       course: this.course.id,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'neon_parkour',
-      isFirstLevel: this.course.index === 0,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
-    });
+    if (this.isOnlineMatch) {
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        if (relay.kind === 'np_pos') {
+          const p = relay.payload;
+          const x = Number(p.x ?? this.course.spawn.x);
+          const y = Number(p.y ?? this.course.spawn.y);
+          const facing = Number(p.f ?? 1) >= 0 ? 1 : -1;
+          const crouch = Boolean(p.c);
+          const dash = Boolean(p.da);
+          let r = this.remoteRunners.get(relay.playerId);
+          if (!r) {
+            const labelObj = this.add
+              .text(x, y - 68, relay.playerName.slice(0, 11), {
+                fontSize: '10px',
+                fontStyle: 'bold',
+                fontFamily: 'monospace',
+                color: relay.playerColor || '#38bdf8',
+                backgroundColor: '#020617cc',
+                padding: { x: 4, y: 2 },
+              })
+              .setOrigin(0.5)
+              .setDepth(5);
+            r = {
+              name: relay.playerName,
+              colorHex: relay.playerColor || '#38bdf8',
+              x,
+              targetX: x,
+              y,
+              targetY: y,
+              facing,
+              crouch,
+              dash,
+              labelObj,
+            };
+            this.remoteRunners.set(relay.playerId, r);
+          } else {
+            r.targetX = x;
+            r.targetY = y;
+            r.facing = facing;
+            r.crouch = crouch;
+            r.dash = dash;
+          }
+        }
+      });
+    } else {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'neon_parkour',
+        isFirstLevel: this.course.index === 0,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
 
     this.contrastHandler = () => {
       // Dynamic re-render occurs naturally on update
@@ -234,6 +314,10 @@ export class ParkourScene extends Phaser.Scene {
       if (this.contrastHandler) {
         window.removeEventListener('clinical-settings-changed', this.contrastHandler);
       }
+      this.mpRelayUnsub?.();
+      this.mpRelayUnsub = undefined;
+      this.remoteRunners.forEach((r) => r.labelObj?.destroy());
+      this.remoteRunners.clear();
     });
   }
 
@@ -612,6 +696,40 @@ export class ParkourScene extends Phaser.Scene {
     this.updateParticles(dt);
     this.updateCamera(dt);
     this.updateHUD();
+
+    if (this.isOnlineMatch) {
+      const pct = Math.min(
+        99,
+        Math.max(0, Math.round(((this.px - this.course.spawn.x) / (this.course.finish.x - this.course.spawn.x)) * 100))
+      );
+      this.mpPosAccum += dt;
+      this.mpTelAccum += dt;
+      if (this.mpPosAccum >= 0.055) {
+        this.mpPosAccum = 0;
+        multiplayerClient.sendAction('np_pos', {
+          x: Math.round(this.px),
+          y: Math.round(this.py),
+          f: this.facing,
+          c: this.isCrouching ? 1 : 0,
+          da: this.dashTimer > 0 ? 1 : 0,
+          p: pct,
+        });
+      }
+      if (this.mpTelAccum >= 0.35) {
+        this.mpTelAccum = 0;
+        multiplayerClient.sendTelemetry({
+          score: Math.round(pct * 15 + this.gemsCollected * 100),
+          progressPct: pct,
+          level: this.course.index + 1,
+          statusLabel: `${pct}% • ${formatParkourTime(this.elapsedMs)}`,
+        });
+      }
+      this.remoteRunners.forEach((r) => {
+        r.x += (r.targetX - r.x) * Math.min(1, dt * 14);
+        r.y += (r.targetY - r.y) * Math.min(1, dt * 14);
+      });
+    }
+
     this.renderScene();
   }
 
@@ -1121,8 +1239,18 @@ export class ParkourScene extends Phaser.Scene {
       falls: this.falls,
     });
 
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: Math.max(100, Math.round(2500 + this.gemsCollected * 150 - this.falls * 50)),
+        progressPct: 100,
+        finishTimeMs: Math.round(this.elapsedMs),
+        level: this.course.index + 1,
+        statusLabel: `Meta (${formatParkourTime(this.elapsedMs)})`,
+      });
+    }
+
     this.time.delayedCall(450, () => {
-      if (this.scene.isActive()) {
+      if (this.scene.isActive() && !this.isOnlineMatch) {
         this.showVictoryModal(isNewBest, earnedMedal);
       }
     });
@@ -1293,6 +1421,24 @@ export class ParkourScene extends Phaser.Scene {
     for (const pt of this.particles) {
       pg.fillStyle(pt.color, pt.alpha);
       pg.fillCircle(pt.x, pt.y, pt.size);
+    }
+
+    // Remote online runners
+    if (this.isOnlineMatch && this.remoteRunners.size > 0) {
+      this.remoteRunners.forEach((r) => {
+        const col = Number.parseInt(r.colorHex.replace('#', ''), 16) || 0x38bdf8;
+        const h = r.crouch ? SLIDE_H : STAND_H;
+        pg.fillStyle(col, 0.25);
+        pg.fillRoundedRect(r.x - 13, r.y - h - 2, 26, h + 4, 8);
+        pg.fillStyle(col, 0.78);
+        pg.fillRoundedRect(r.x - 9, r.y - h + 12, 18, h - 14, 6);
+        pg.fillCircle(r.x, r.y - h + 6, 7);
+        pg.lineStyle(2, 0xffffff, 0.9);
+        pg.strokeRoundedRect(r.x - 9, r.y - h + 12, 18, h - 14, 6);
+        pg.lineStyle(3, col, 0.75);
+        pg.lineBetween(r.x, r.y - h + 10, r.x - r.facing * 20, r.y - h + 15);
+        r.labelObj?.setVisible(true).setPosition(r.x, r.y - h - 14);
+      });
     }
 
     // Cyber-Ninja Runner + Glowing Scarf + Speed Streaks

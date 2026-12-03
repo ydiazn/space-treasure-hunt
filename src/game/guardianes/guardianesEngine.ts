@@ -138,9 +138,14 @@ export function getSquadSpecs(save: GuardianesSaveData): Record<'footman' | 'roy
 export function createMissionState(
   mission: MissionDef,
   heroClassId: HeroClassId,
-  save: GuardianesSaveData
+  save: GuardianesSaveData,
+  customSeed?: number
 ): MissionRuntimeState {
-  const rng = mulberry32(mission.seed * 7919 + 31);
+  const effectiveSeed =
+    typeof customSeed === 'number' && Number.isFinite(customSeed)
+      ? Math.abs(Math.round(customSeed))
+      : mission.seed;
+  const rng = mulberry32((effectiveSeed * 7919 + 31) >>> 0);
   const region = REGION_MAP[mission.regionId];
   const worldW = 2200;
   const worldH = 1400;

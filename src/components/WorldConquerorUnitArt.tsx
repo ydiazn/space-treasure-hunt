@@ -27,9 +27,10 @@ function makeCommanderSvgPortrait(opts: {
   skin: string;
   skinShadow: string;
   hair: string;
-  headgear: 'peaked' | 'beret' | 'helmet' | 'admiral' | 'fur';
-  mustache?: 'none' | 'thin' | 'full' | 'chevron';
+  headgear: 'peaked' | 'beret' | 'helmet' | 'admiral' | 'fur' | 'kepi' | 'field_cap' | 'bare';
+  mustache?: 'none' | 'thin' | 'full' | 'chevron' | 'handlebar' | 'goatee';
   glasses?: boolean;
+  pipe?: boolean;
   medalColor: string;
 }): string {
   const headgearSvg =
@@ -45,6 +46,17 @@ function makeCommanderSvgPortrait(opts: {
       ? `<path d="M18 29 C18 14 54 14 54 29 Z" fill="${opts.capColor}" stroke="#0f172a" stroke-width="1.2"/>
          <rect x="20" y="21" width="32" height="8" rx="3" fill="${opts.capBand}"/>
          <circle cx="36" cy="19" r="2.4" fill="${opts.badgeColor}"/>`
+      : opts.headgear === 'kepi'
+      ? `<path d="M21 25 L23 13 L49 13 L51 25 Z" fill="${opts.capColor}" stroke="#0f172a" stroke-width="1.1"/>
+         <rect x="21" y="22.5" width="30" height="3.5" fill="${opts.capBand}"/>
+         <path d="M21 26 Q36 30.5 51 26" stroke="#020617" stroke-width="2.8" fill="none"/>
+         <circle cx="36" cy="18.5" r="2.2" fill="${opts.badgeColor}"/>`
+      : opts.headgear === 'field_cap'
+      ? `<path d="M19 26 Q36 14 53 26 L51 29 L21 29 Z" fill="${opts.capColor}" stroke="#0f172a" stroke-width="1.1"/>
+         <path d="M22 27.5 Q36 31 50 27.5" stroke="#0f172a" stroke-width="2.2" fill="none"/>
+         <circle cx="36" cy="21.5" r="2.2" fill="${opts.badgeColor}"/>`
+      : opts.headgear === 'bare'
+      ? `<path d="M22 27 C23 17 49 17 50 27 Q43 22 36 23 Q29 22 22 27 Z" fill="${opts.hair}"/>`
       : `<path d="M15 21 Q36 7 57 21 L53 28 L19 28 Z" fill="${opts.capColor}" stroke="#0f172a" stroke-width="1.1"/>
          <rect x="20" y="23.5" width="32" height="4.5" fill="${opts.capBand}"/>
          <path d="M19 27.5 Q36 32.5 53 27.5" stroke="#020617" stroke-width="3.2" fill="none"/>
@@ -54,8 +66,13 @@ function makeCommanderSvgPortrait(opts: {
   const mustacheSvg =
     opts.mustache === 'full'
       ? `<path d="M29 44 Q36 41.5 43 44 Q36 45.8 29 44 Z" fill="${opts.hair}"/>`
+      : opts.mustache === 'handlebar'
+      ? `<path d="M27.5 44.5 Q32 41.5 36 43.2 Q40 41.5 44.5 44.5" stroke="${opts.hair}" stroke-width="2.1" fill="none" stroke-linecap="round"/>`
       : opts.mustache === 'chevron'
       ? `<path d="M30 43.5 L36 42 L42 43.5 L41 44.8 L36 43.6 L31 44.8 Z" fill="${opts.hair}"/>`
+      : opts.mustache === 'goatee'
+      ? `<path d="M29.5 43.8 Q36 42 42.5 43.8" stroke="${opts.hair}" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+         <path d="M32 47.2 Q36 51.5 40 47.2 Z" fill="${opts.hair}"/>`
       : opts.mustache === 'thin'
       ? `<path d="M30.5 43.8 Q36 42.5 41.5 43.8" stroke="${opts.hair}" stroke-width="1.6" fill="none" stroke-linecap="round"/>`
       : '';
@@ -64,6 +81,11 @@ function makeCommanderSvgPortrait(opts: {
     ? `<circle cx="30" cy="35.5" r="4.2" fill="none" stroke="#e2e8f0" stroke-width="1.1"/>
        <circle cx="42" cy="35.5" r="4.2" fill="none" stroke="#e2e8f0" stroke-width="1.1"/>
        <line x1="34.2" y1="35.5" x2="37.8" y2="35.5" stroke="#e2e8f0" stroke-width="1.1"/>`
+    : '';
+
+  const pipeSvg = opts.pipe
+    ? `<path d="M39 46 L49 51.5" stroke="#78350f" stroke-width="1.6" stroke-linecap="round"/>
+       <rect x="47.5" y="49" width="3.6" height="4.2" rx="1" fill="#451a03"/>`
     : '';
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72">
@@ -83,28 +105,20 @@ function makeCommanderSvgPortrait(opts: {
     </defs>
     <rect width="72" height="72" fill="url(#bg)"/>
     <circle cx="36" cy="32" r="30" fill="url(#glow)"/>
-    <!-- Uniform coat & shoulders -->
     <path d="M6 72 C9 55 20 50 36 50 C52 50 63 55 66 72 Z" fill="url(#uni)" stroke="#020617" stroke-width="1.2"/>
-    <!-- Shirt & tie -->
     <path d="M28 50 L36 66 L44 50 Z" fill="#e2e8f0"/>
     <path d="M34 52 L36 67 L38 52 Z" fill="#0f172a"/>
-    <!-- Lapels -->
     <path d="M24 50 L33 65 L28 50 Z" fill="${opts.lapel}"/>
     <path d="M48 50 L39 65 L44 50 Z" fill="${opts.lapel}"/>
-    <!-- Epaulets -->
     <rect x="11" y="53.5" width="11" height="4" rx="2" fill="${opts.badgeColor}" stroke="#0f172a" stroke-width="0.8"/>
     <rect x="50" y="53.5" width="11" height="4" rx="2" fill="${opts.badgeColor}" stroke="#0f172a" stroke-width="0.8"/>
-    <!-- Ribbons & Medal -->
     <rect x="43" y="59" width="10" height="3.2" rx="0.8" fill="${opts.medalColor}"/>
     <circle cx="36" cy="55" r="2.2" fill="${opts.badgeColor}"/>
-    <!-- Neck & Ears -->
     <rect x="30.5" y="44" width="11" height="9" rx="3" fill="${opts.skinShadow}"/>
     <ellipse cx="22.5" cy="36.5" rx="2.2" ry="3.8" fill="${opts.skinShadow}"/>
     <ellipse cx="49.5" cy="36.5" rx="2.2" ry="3.8" fill="${opts.skinShadow}"/>
-    <!-- Head & Jaw -->
     <ellipse cx="36" cy="36" rx="12.5" ry="14" fill="${opts.skin}"/>
     <path d="M24.5 37 C24.5 46 30 50 36 50 C42 50 47.5 46 47.5 37 C43.5 43.5 28.5 43.5 24.5 37 Z" fill="${opts.skinShadow}" opacity="0.65"/>
-    <!-- Brows, Eyes, Nose, Mouth -->
     <path d="M27 33 L33 33.8 M39 33.8 L45 33" stroke="${opts.hair}" stroke-width="1.8" stroke-linecap="round"/>
     <circle cx="30" cy="35.8" r="1.5" fill="#0f172a"/>
     <circle cx="42" cy="35.8" r="1.5" fill="#0f172a"/>
@@ -114,152 +128,182 @@ function makeCommanderSvgPortrait(opts: {
     ${mustacheSvg}
     <path d="M31.5 45.8 Q36 47 40.5 45.8" stroke="#7c2d12" stroke-width="1.4" fill="none" stroke-linecap="round"/>
     ${glassesSvg}
+    ${pipeSvg}
     ${headgearSvg}
   </svg>`;
 
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+// Helper presets by national uniform theme for quick consistent authentic portraits
+const P = {
+  usaArmy: { bgTop: '#1e3a5f', bgBottom: '#081224', uniform: '#4d5d3b', uniformDark: '#262f1c', lapel: '#fbbf24', capColor: '#4d5d3b', capBand: '#262f1c', badgeColor: '#fbbf24', skin: '#ecb994', skinShadow: '#c88f67', medalColor: '#fbbf24' },
+  usaNavy: { bgTop: '#0e4a6f', bgBottom: '#051828', uniform: '#1e3a5f', uniformDark: '#0d1b2f', lapel: '#38bdf8', capColor: '#f8fafc', capBand: '#0f172a', badgeColor: '#fbbf24', skin: '#eab896', skinShadow: '#c6906a', medalColor: '#38bdf8' },
+  gerArmy: { bgTop: '#334155', bgBottom: '#0f172a', uniform: '#525b66', uniformDark: '#292e36', lapel: '#ef4444', capColor: '#47505a', capBand: '#1e293b', badgeColor: '#e2e8f0', skin: '#ecc0a0', skinShadow: '#c69270', medalColor: '#e2e8f0' },
+  gerNavy: { bgTop: '#0c4a6e', bgBottom: '#061a29', uniform: '#172554', uniformDark: '#0b132b', lapel: '#38bdf8', capColor: '#f8fafc', capBand: '#0f172a', badgeColor: '#fbbf24', skin: '#e9bc99', skinShadow: '#c6926c', medalColor: '#38bdf8' },
+  ussrArmy: { bgTop: '#581c2c', bgBottom: '#1a0910', uniform: '#4b5320', uniformDark: '#252a10', lapel: '#ef4444', capColor: '#4b5320', capBand: '#991b1b', badgeColor: '#fbbf24', skin: '#e8b795', skinShadow: '#c28c66', medalColor: '#ef4444' },
+  ussrNavy: { bgTop: '#3b1c32', bgBottom: '#130816', uniform: '#1e293b', uniformDark: '#0f172a', lapel: '#ef4444', capColor: '#f8fafc', capBand: '#991b1b', badgeColor: '#fbbf24', skin: '#e4b491', skinShadow: '#bc8863', medalColor: '#ef4444' },
+  ukArmy: { bgTop: '#2c3e2d', bgBottom: '#0e1710', uniform: '#6b6347', uniformDark: '#383322', lapel: '#38bdf8', capColor: '#5c543a', capBand: '#7f1d1d', badgeColor: '#fbbf24', skin: '#e7b591', skinShadow: '#c48b63', medalColor: '#38bdf8' },
+  ukNavy: { bgTop: '#155e75', bgBottom: '#07222c', uniform: '#1e3a5f', uniformDark: '#0f1e33', lapel: '#22d3ee', capColor: '#f8fafc', capBand: '#0f172a', badgeColor: '#fbbf24', skin: '#e8b691', skinShadow: '#c48c64', medalColor: '#22d3ee' },
+  fraArmy: { bgTop: '#1d3b6c', bgBottom: '#09152b', uniform: '#4f5a3f', uniformDark: '#282f20', lapel: '#3b82f6', capColor: '#1e3a8a', capBand: '#dc2626', badgeColor: '#fbbf24', skin: '#eab896', skinShadow: '#c28c68', medalColor: '#3b82f6' },
+  itaArmy: { bgTop: '#14532d', bgBottom: '#071f12', uniform: '#626856', uniformDark: '#31352b', lapel: '#22c55e', capColor: '#4f5544', capBand: '#15803d', badgeColor: '#facc15', skin: '#dfad86', skinShadow: '#b47f59', medalColor: '#22c55e' },
+  jpnArmy: { bgTop: '#5b1d28', bgBottom: '#1c080e', uniform: '#685f3c', uniformDark: '#36311d', lapel: '#f43f5e', capColor: '#685f3c', capBand: '#991b1b', badgeColor: '#facc15', skin: '#e7be93', skinShadow: '#be9165', medalColor: '#f43f5e' },
+  jpnNavy: { bgTop: '#1e3a5f', bgBottom: '#0a1426', uniform: '#1e293b', uniformDark: '#0f172a', lapel: '#fb7185', capColor: '#f1f5f9', capBand: '#1e293b', badgeColor: '#fbbf24', skin: '#e5bc92', skinShadow: '#bc8f65', medalColor: '#fb7185' },
+  chnArmy: { bgTop: '#5c241b', bgBottom: '#1d0b07', uniform: '#4f5e42', uniformDark: '#262f20', lapel: '#f97316', capColor: '#4f5e42', capBand: '#991b1b', badgeColor: '#fbbf24', skin: '#e6be94', skinShadow: '#be9166', medalColor: '#ef4444' },
+  global: { bgTop: '#1f2937', bgBottom: '#090d14', uniform: '#4b5563', uniformDark: '#1f2937', lapel: '#22c55e', capColor: '#374151', capBand: '#111827', badgeColor: '#fbbf24', skin: '#dfb18c', skinShadow: '#b5845f', medalColor: '#f59e0b' },
+};
+
+const COMMANDER_FALLBACK_SVG = makeCommanderSvgPortrait({
+  ...P.global,
+  hair: '#475569',
+  headgear: 'peaked',
+  mustache: 'none',
+});
+
 export const COMMANDER_PORTRAIT_URLS: Record<WcGeneralId, string> = {
   patton: pattonWw2Img,
   zhukov: zhukovWw2Img,
   nimitz: nimitzWw2Img,
+  manstein: '/generals/manstein.jpg',
+  yamamoto: '/generals/yamamoto.jpg',
+  marshall: '/generals/marshall.jpg',
   rommel: rommelWw2Img,
   macarthur: macarthurWw2Img,
   konev: konevWw2Img,
-  eisenhower: makeCommanderSvgPortrait({
-    bgTop: '#422006',
-    bgBottom: '#170b02',
-    uniform: '#4d5d3b',
-    uniformDark: '#262f1c',
-    lapel: '#fbbf24',
-    capColor: '#4d5d3b',
-    capBand: '#262f1c',
-    badgeColor: '#fbbf24',
-    skin: '#ecb994',
-    skinShadow: '#c88f67',
-    hair: '#94a3b8',
-    headgear: 'peaked',
-    mustache: 'none',
-    medalColor: '#fbbf24',
-  }),
+  eisenhower: '/generals/eisenhower.jpg',
+  bradley: '/generals/bradley.jpg',
+  de_gaulle: '/generals/de_gaulle.jpg',
+  vasilevsky: '/generals/vasilevsky.jpg',
+  yamashita: '/generals/yamashita.jpg',
+  model: '/generals/model.jpg',
+  rundstedt: '/generals/rundstedt.jpg',
+  halsey: '/generals/halsey.jpg',
+  spruance: '/generals/spruance.jpg',
+  alexander: '/generals/alexander.jpg',
+  vatutin: '/generals/vatutin.jpg',
+  peng_dehuai: '/generals/peng_dehuai.jpg',
   montgomery: montgomeryWw2Img,
   guderian: guderianWw2Img,
-  chuikov: makeCommanderSvgPortrait({
-    bgTop: '#581c2c',
-    bgBottom: '#1f0910',
-    uniform: '#525242',
-    uniformDark: '#2a2a20',
-    lapel: '#f43f5e',
-    capColor: '#475569',
-    capBand: '#7f1d1d',
-    badgeColor: '#ef4444',
-    skin: '#dfb08c',
-    skinShadow: '#b8825c',
-    hair: '#334155',
-    headgear: 'fur',
-    mustache: 'none',
-    medalColor: '#fb7185',
-  }),
-  rokossovsky: makeCommanderSvgPortrait({
-    bgTop: '#4c1d24',
-    bgBottom: '#1a0b12',
-    uniform: '#4b5320',
-    uniformDark: '#262b10',
-    lapel: '#ef4444',
-    capColor: '#4b5320',
-    capBand: '#991b1b',
-    badgeColor: '#fbbf24',
-    skin: '#eab896',
-    skinShadow: '#c78d68',
-    hair: '#9ca3af',
-    headgear: 'peaked',
-    mustache: 'none',
-    medalColor: '#ef4444',
-  }),
-  brooke: makeCommanderSvgPortrait({
-    bgTop: '#3b1d5e',
-    bgBottom: '#150926',
-    uniform: '#57533f',
-    uniformDark: '#2d2b1f',
-    lapel: '#c084fc',
-    capColor: '#4a4635',
-    capBand: '#7f1d1d',
-    badgeColor: '#fbbf24',
-    skin: '#e7b591',
-    skinShadow: '#c48b63',
-    hair: '#374151',
-    headgear: 'peaked',
-    mustache: 'thin',
-    glasses: true,
-    medalColor: '#c084fc',
-  }),
-  cunningham: makeCommanderSvgPortrait({
-    bgTop: '#155e75',
-    bgBottom: '#07222c',
-    uniform: '#1e3a5f',
-    uniformDark: '#0f1e33',
-    lapel: '#22d3ee',
-    capColor: '#f8fafc',
-    capBand: '#0f172a',
-    badgeColor: '#fbbf24',
-    skin: '#e8b691',
-    skinShadow: '#c48c64',
-    hair: '#64748b',
-    headgear: 'admiral',
-    mustache: 'none',
-    medalColor: '#22d3ee',
-  }),
-  slim: makeCommanderSvgPortrait({
-    bgTop: '#134e4a',
-    bgBottom: '#061c1b',
-    uniform: '#6b6347',
-    uniformDark: '#383322',
-    lapel: '#2dd4bf',
-    capColor: '#5c543a',
-    capBand: '#29251a',
-    badgeColor: '#fbbf24',
-    skin: '#e5b28c',
-    skinShadow: '#c1875f',
-    hair: '#475569',
-    headgear: 'beret',
-    mustache: 'none',
-    medalColor: '#2dd4bf',
-  }),
-  donitz: makeCommanderSvgPortrait({
-    bgTop: '#0c4a6e',
-    bgBottom: '#061a29',
-    uniform: '#172554',
-    uniformDark: '#0b132b',
-    lapel: '#38bdf8',
-    capColor: '#f8fafc',
-    capBand: '#0f172a',
-    badgeColor: '#fbbf24',
-    skin: '#e9bc99',
-    skinShadow: '#c6926c',
-    hair: '#64748b',
-    headgear: 'admiral',
-    mustache: 'none',
-    medalColor: '#38bdf8',
-  }),
+  chuikov: '/generals/chuikov.jpg',
+  leclerc: '/generals/leclerc.jpg',
+  mannerheim: '/generals/mannerheim.jpg',
+  govorov: '/generals/govorov.jpg',
+  kesselring: '/generals/kesselring.jpg',
+  voronov: '/generals/voronov.jpg',
+  kuznetsov: '/generals/kuznetsov.jpg',
+  clark: '/generals/clark.jpg',
+  ridgway: '/generals/ridgway.jpg',
+  king: '/generals/king.jpg',
+  auckinleck: '/generals/auckinleck.jpg',
+  mountbatten: '/generals/mountbatten.jpg',
+  juin: '/generals/juin.jpg',
+  de_lattre: '/generals/de_lattre.jpg',
+  kuribayashi: '/generals/kuribayashi.jpg',
+  nagumo: '/generals/nagumo.jpg',
+  lin_biao: '/generals/lin_biao.jpg',
+  rokossovsky: '/generals/rokossovsky.jpg',
+  brooke: '/generals/brooke.jpg',
+  cunningham: '/generals/cunningham.jpg',
+  badoglio: '/generals/badoglio.jpg',
+  messe: '/generals/messe.jpg',
+  raeder: '/generals/raeder.jpg',
+  paulus: '/generals/paulus.jpg',
+  student: '/generals/student.jpg',
+  timoshenko: '/generals/timoshenko.jpg',
+  chernyakhovsky: '/generals/chernyakhovsky.jpg',
+  stilwell: '/generals/stilwell.jpg',
+  wainwright: '/generals/wainwright.jpg',
+  wavell: '/generals/wavell.jpg',
+  koenig: '/generals/koenig.jpg',
+  tito: '/generals/tito.jpg',
+  anders: '/generals/anders.jpg',
+  giap: '/generals/giap.jpg',
+  sun_liren: '/generals/sun_liren.jpg',
+  slim: '/generals/slim.jpg',
+  donitz: '/generals/donitz.jpg',
+  graziani: '/generals/graziani.jpg',
+  imamura: '/generals/imamura.jpg',
+  koga: '/generals/koga.jpg',
+  xue_yue: '/generals/xue_yue.jpg',
+  crerar: '/generals/crerar.jpg',
+  blamey: '/generals/blamey.jpg',
+  mascarenhas: '/generals/mascarenhas.jpg',
+  antonescu: '/generals/antonescu.jpg',
+  cariappa: '/generals/cariappa.jpg',
+  nasser: '/generals/nasser.jpg',
 };
 
 export const COMMANDER_ERA_YEARS: Record<WcGeneralId, string> = {
   patton: '1944',
   zhukov: '1945',
   nimitz: '1944',
+  manstein: '1943',
+  yamamoto: '1942',
+  marshall: '1945',
   rommel: '1942',
   macarthur: '1944',
   konev: '1944',
   eisenhower: '1944',
+  bradley: '1944',
+  de_gaulle: '1944',
+  vasilevsky: '1945',
+  yamashita: '1942',
+  model: '1944',
+  rundstedt: '1944',
+  halsey: '1944',
+  spruance: '1942',
+  alexander: '1944',
+  vatutin: '1943',
+  peng_dehuai: '1950',
   montgomery: '1943',
   guderian: '1941',
   chuikov: '1943',
+  leclerc: '1944',
+  mannerheim: '1941',
+  govorov: '1944',
+  kesselring: '1944',
+  voronov: '1943',
+  kuznetsov: '1942',
+  clark: '1944',
+  ridgway: '1951',
+  king: '1943',
+  auckinleck: '1942',
+  mountbatten: '1944',
+  juin: '1944',
+  de_lattre: '1945',
+  kuribayashi: '1945',
+  nagumo: '1942',
+  lin_biao: '1948',
   rokossovsky: '1944',
   brooke: '1943',
   cunningham: '1941',
+  badoglio: '1940',
+  messe: '1943',
+  raeder: '1941',
+  paulus: '1942',
+  student: '1941',
+  timoshenko: '1941',
+  chernyakhovsky: '1944',
+  stilwell: '1943',
+  wainwright: '1942',
+  wavell: '1941',
+  koenig: '1942',
+  tito: '1944',
+  anders: '1944',
+  giap: '1954',
+  sun_liren: '1944',
   slim: '1944',
   donitz: '1943',
+  graziani: '1940',
+  imamura: '1942',
+  koga: '1943',
+  xue_yue: '1941',
+  crerar: '1944',
+  blamey: '1942',
+  mascarenhas: '1945',
+  antonescu: '1941',
+  cariappa: '1945',
+  nasser: '1956',
 };
 
 export type WcCatalogGroupId =
@@ -531,6 +575,9 @@ export const UnitShowcaseSvg: React.FC<{ type: WcUnitType; className?: string }>
               stroke="#0f172a"
               strokeWidth="1.1"
             />
+            {type === 'assault_infantry' && (
+              <rect x="-4" y="4.2" width="8" height="2" rx="0.7" fill="#38bdf8" stroke="#0f172a" strokeWidth="0.6" />
+            )}
             {/* Weapon (Rifle or SMG with drum mag) */}
             <line x1="-2" y1="20" x2="13.5" y2="7" stroke="#1e293b" strokeWidth="3.2" strokeLinecap="round" />
             <line x1="-1" y1="19.2" x2="12.5" y2="7.8" stroke="#cbd5e1" strokeWidth="1.4" strokeLinecap="round" />
@@ -810,8 +857,29 @@ export const UnitShowcaseSvg: React.FC<{ type: WcUnitType; className?: string }>
       </g>
     )}
 
-    {/* ===== ARTILLERÍA NV.1: MORTERO / NV.2: ART. LIGERA / NV.3: OBÚS 155MM ===== */}
-    {(type === 'mortar_team' || type === 'artillery' || type === 'howitzer_155') && (
+    {/* ===== ARTILLERÍA NV.1: MORTERO PESADO DE TRINCHERA ===== */}
+    {type === 'mortar_team' && (
+      <g>
+        {/* Sandbag emplacement */}
+        <ellipse cx="76" cy="48" rx="14" ry="6" fill="#b69f74" stroke="#3f3422" strokeWidth="1.3" />
+        <ellipse cx="90" cy="44" rx="11" ry="5.5" fill="#c7b289" stroke="#3f3422" strokeWidth="1.3" />
+        <ellipse cx="62" cy="51" rx="12" ry="5" fill="#a89066" stroke="#3f3422" strokeWidth="1.3" />
+        {/* Steel baseplate & bipod */}
+        <ellipse cx="44" cy="49" rx="13" ry="5" fill="#334155" stroke="#0f172a" strokeWidth="1.4" />
+        <line x1="62" y1="27" x2="54" y2="50" stroke="#475569" strokeWidth="3.5" strokeLinecap="round" />
+        <line x1="62" y1="27" x2="72" y2="48" stroke="#64748b" strokeWidth="3.5" strokeLinecap="round" />
+        {/* Heavy 120mm mortar tube */}
+        <line x1="44" y1="48" x2="74" y2="11" stroke="#0f172a" strokeWidth="9.5" strokeLinecap="round" />
+        <line x1="44" y1="48" x2="74" y2="11" stroke="#cbd5e1" strokeWidth="5.2" strokeLinecap="round" />
+        {/* Wooden mortar ammo crate */}
+        <rect x="18" y="39" width="16" height="11" rx="1.5" fill="#78350f" stroke="#0f172a" strokeWidth="1.2" />
+        <circle cx="23" cy="38" r="2.2" fill="#facc15" />
+        <circle cx="29" cy="38" r="2.2" fill="#facc15" />
+      </g>
+    )}
+
+    {/* ===== ARTILLERÍA NV.2: ART. LIGERA / NV.3: OBÚS 155MM ===== */}
+    {(type === 'artillery' || type === 'howitzer_155') && (
       <g>
         <line x1="58" y1="41" x2="16" y2="52" stroke="#3f5a38" strokeWidth="5.2" strokeLinecap="round" />
         <line x1="58" y1="41" x2="24" y2="55" stroke="#5b7a4f" strokeWidth="3.6" strokeLinecap="round" />
@@ -819,8 +887,8 @@ export const UnitShowcaseSvg: React.FC<{ type: WcUnitType; className?: string }>
         <line
           x1="42"
           y1="36"
-          x2={type === 'mortar_team' ? '88' : type === 'howitzer_155' ? '109' : '103'}
-          y2={type === 'mortar_team' ? '7' : '10'}
+          x2={type === 'howitzer_155' ? '109' : '103'}
+          y2="10"
           stroke="#0f172a"
           strokeWidth={type === 'howitzer_155' ? '9' : '7.6'}
           strokeLinecap="round"
@@ -828,8 +896,8 @@ export const UnitShowcaseSvg: React.FC<{ type: WcUnitType; className?: string }>
         <line
           x1="42"
           y1="36"
-          x2={type === 'mortar_team' ? '88' : type === 'howitzer_155' ? '109' : '103'}
-          y2={type === 'mortar_team' ? '7' : '10'}
+          x2={type === 'howitzer_155' ? '109' : '103'}
+          y2="10"
           stroke={type === 'howitzer_155' ? '#a3e635' : '#7aa058'}
           strokeWidth={type === 'howitzer_155' ? '5' : '4.4'}
           strokeLinecap="round"
@@ -953,11 +1021,29 @@ export const UnitShowcaseSvg: React.FC<{ type: WcUnitType; className?: string }>
       </g>
     )}
 
-    {/* ===== NAVAL NV.1 CAÑONERA / NV.2 DESTRUCTOR / NV.4 CRUCERO / NV.5 ACORAZADO ===== */}
-    {(type === 'gunboat' ||
-      type === 'destroyer' ||
-      type === 'cruiser' ||
-      type === 'battleship') && (
+    {/* ===== NAVAL NV.1: CAÑONERA / TORPEDERA PT ===== */}
+    {type === 'gunboat' && (
+      <g>
+        <ellipse cx="58" cy="51" rx="44" ry="5" fill="rgba(56, 189, 248, 0.28)" />
+        <polygon
+          points="14,43 104,35 90,49 20,49"
+          fill="#47607e"
+          stroke="#93c5fd"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+        {/* Wheelhouse cabin + windows */}
+        <rect x="44" y="25" width="24" height="14" rx="2" fill="#cbd5e1" stroke="#0f172a" strokeWidth="1.3" />
+        <rect x="52" y="27.5" width="12" height="3.2" fill="#0f172a" />
+        {/* Deck torpedo tube */}
+        <line x1="20" y1="39" x2="39" y2="34" stroke="#334155" strokeWidth="4.5" strokeLinecap="round" />
+        {/* Rapid 40mm bow autocannon */}
+        <line x1="76" y1="36" x2="98" y2="27" stroke="#f8fafc" strokeWidth="2.8" strokeLinecap="round" />
+      </g>
+    )}
+
+    {/* ===== NAVAL NV.2 DESTRUCTOR / NV.4 CRUCERO / NV.5 ACORAZADO ===== */}
+    {(type === 'destroyer' || type === 'cruiser' || type === 'battleship') && (
       <g>
         <ellipse cx="58" cy="51.5" rx="46" ry="5.5" fill="rgba(56, 189, 248, 0.25)" />
         <polygon
@@ -971,7 +1057,7 @@ export const UnitShowcaseSvg: React.FC<{ type: WcUnitType; className?: string }>
         <rect x="30" y="29" width="44" height="11" rx="1.5" fill="#64748b" stroke="#0f172a" strokeWidth="1.3" />
         <rect x="36" y="18" width="7" height="12" rx="1" fill="#475569" stroke="#0f172a" strokeWidth="1.2" />
         <rect x="36" y="17" width="7" height="3" fill="#0f172a" />
-        {type !== 'gunboat' && type !== 'destroyer' && (
+        {type !== 'destroyer' && (
           <>
             <rect x="46" y="19" width="6.5" height="11" rx="1" fill="#475569" stroke="#0f172a" strokeWidth="1.2" />
             <rect x="46" y="18" width="6.5" height="2.8" fill="#0f172a" />
@@ -995,7 +1081,7 @@ export const UnitShowcaseSvg: React.FC<{ type: WcUnitType; className?: string }>
         {type === 'battleship' && (
           <line x1="86" y1="36.5" x2="103" y2="32.5" stroke="#fde047" strokeWidth="2.2" strokeLinecap="round" />
         )}
-        {type !== 'gunboat' && type !== 'destroyer' && (
+        {type !== 'destroyer' && (
           <>
             <rect x="20" y="33" width="10" height="6" rx="1.5" fill="#475569" stroke="#0f172a" strokeWidth="1.2" />
             <line x1="21" y1="35.5" x2="8" y2="31.5" stroke="#f8fafc" strokeWidth="2.2" strokeLinecap="round" />
@@ -1230,6 +1316,30 @@ export const AirOpShowcaseSvg: React.FC<{ type: WcAirOpType; className?: string 
 );
 
 /** Authentic WW2-prime framed portrait photograph for each of the 8 commanders */
+export const WcCurrencyMedalIcon: React.FC<{ className?: string }> = ({
+  className = 'w-4 h-4',
+}) => (
+  <svg viewBox="0 0 24 24" className={`${className} shrink-0`} aria-hidden="true">
+    <path d="M7 2 H17 L15 9 H9 Z" fill="#dc2626" stroke="#7f1d1d" strokeWidth="1" />
+    <path d="M10.5 2 H13.5 V9 H10.5 Z" fill="#fef08a" opacity="0.85" />
+    <circle cx="12" cy="15" r="7" fill="url(#wcMedalGrad)" stroke="#92400e" strokeWidth="1.2" />
+    <defs>
+      <linearGradient id="wcMedalGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#fde047" />
+        <stop offset="55%" stopColor="#f59e0b" />
+        <stop offset="100%" stopColor="#b45309" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M12 10.6 L13.3 13.4 L16.3 13.8 L14.1 15.9 L14.6 18.9 L12 17.5 L9.4 18.9 L9.9 15.9 L7.7 13.8 L10.7 13.4 Z"
+      fill="#fef9c3"
+      stroke="#92400e"
+      strokeWidth="0.6"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 export const CommanderPortraitSvg: React.FC<{
   generalId: WcGeneralId;
   className?: string;
@@ -1243,9 +1353,14 @@ export const CommanderPortraitSvg: React.FC<{
   showYear = false,
   roundedFull = false,
 }) => {
-  const src = COMMANDER_PORTRAIT_URLS[generalId];
+  const [failed, setFailed] = React.useState(false);
+  const src = failed ? COMMANDER_FALLBACK_SVG : COMMANDER_PORTRAIT_URLS[generalId];
   const year = COMMANDER_ERA_YEARS[generalId];
   const radiusClass = roundedFull ? 'rounded-full' : 'rounded-lg';
+
+  React.useEffect(() => {
+    setFailed(false);
+  }, [generalId]);
 
   return (
     <div
@@ -1260,6 +1375,7 @@ export const CommanderPortraitSvg: React.FC<{
         alt={generalId}
         loading="lazy"
         draggable={false}
+        onError={() => setFailed(true)}
         className="w-full h-full object-cover object-top select-none brightness-[0.98] contrast-[1.06] saturate-[0.92]"
       />
       {/* Subtle vintage 1940s vignette */}

@@ -4,6 +4,7 @@ import { SoundSystem } from '../systems/SoundSystem';
 import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
+import { multiplayerClient, type MpRoomMode } from '../../services/multiplayerClient';
 import {
   ARENA_CX,
   ARENA_CY,
@@ -118,6 +119,13 @@ export class CoreDefenseScene extends Phaser.Scene {
   private simSpeed: 1 | 2 = 1;
   private worldTime = 0;
 
+  // Online Multiplayer State
+  private isOnlineMatch = false;
+  private mpMode: MpRoomMode = 'coop';
+  private mpRelayUnsub?: () => void;
+  private mpTelAccum = 0;
+  private tookDamageThisWave = false;
+
   // Core Resources & Wave State
   private coreHp = 100;
   private maxCoreHp = 100;
@@ -199,6 +207,8 @@ export class CoreDefenseScene extends Phaser.Scene {
   }
 
   create(): void {
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('core_defense');
+    this.mpMode = multiplayerClient.getSnapshot().room?.mode ?? 'coop';
     this.resetMatchState();
     this.createGraphicsLayers();
     this.createTopHud();
@@ -215,34 +225,50 @@ export class CoreDefenseScene extends Phaser.Scene {
       clinicalConfig: GameConfig.clinical,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'core_defense',
-      isFirstLevel: this.level.index === 1,
-      onPauseChange: (paused) => {
-        this.tutorialPaused = paused;
-      },
-    });
+    if (this.isOnlineMatch) {
+      this.setupOnlineRelay();
+    } else {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'core_defense',
+        isFirstLevel: this.level.index === 1,
+        onPauseChange: (paused) => {
+          this.tutorialPaused = paused;
+        },
+      });
+    }
 
     this.events.once('shutdown', () => {
       if (this.keyListener) {
         window.removeEventListener('keydown', this.keyListener);
+      }
+      if (this.mpRelayUnsub) {
+        this.mpRelayUnsub();
+        this.mpRelayUnsub = undefined;
       }
       this.destroyModal();
     });
   }
 
   private resetMatchState(): void {
-    this.level =
-      CORE_LEVELS.find((l) => l.id === CORE_DEFENSE_SESSION.levelId) ??
-      CORE_LEVELS[0];
-    this.difficulty =
-      CORE_DIFFICULTIES.find((d) => d.id === CORE_DEFENSE_SESSION.difficultyId) ??
-      CORE_DIFFICULTIES[1];
+    if (this.isOnlineMatch) {
+      const idx = Math.abs(multiplayerClient.getRoomSeed()) % Math.min(3, CORE_LEVELS.length);
+      this.level = CORE_LEVELS[idx] ?? CORE_LEVELS[0];
+      this.difficulty = CORE_DIFFICULTIES[1];
+    } else {
+      this.level =
+        CORE_LEVELS.find((l) => l.id === CORE_DEFENSE_SESSION.levelId) ??
+        CORE_LEVELS[0];
+      this.difficulty =
+        CORE_DIFFICULTIES.find((d) => d.id === CORE_DEFENSE_SESSION.difficultyId) ??
+        CORE_DIFFICULTIES[1];
+    }
 
     this.state = 'PLAYING';
     this.tutorialPaused = false;
     this.simSpeed = 1;
     this.worldTime = 0;
+    this.mpTelAccum = 0;
+    this.tookDamageThisWave = false;
 
     this.coreHp = this.difficulty.startingCoreHp;
     this.maxCoreHp = this.difficulty.startingCoreHp;
@@ -747,30 +773,35 @@ export class CoreDefenseScene extends Phaser.Scene {
     this.refreshAllUi();
   }
 
-  private buildTurretOnPad(padId: number): void {
+  private buildTurretOnPad(padId: number, fromRemote = false, overrideType?: TurretTypeId): void {
     const pad = this.level.pads.find((p) => p.id === padId);
     if (!pad || this.turrets.has(padId)) return;
 
-    const def = TURRET_DEFS[this.selectedTurretType];
-    if (this.energy < def.cost) {
-      SoundSystem.getInstance().playIncorrectClick();
-      this.spawnNotice(pad.x, pad.y - 24, `Necesitas ⚡${def.cost}`, '#fb7185');
-      return;
+    const tType = overrideType ?? this.selectedTurretType;
+    const def = TURRET_DEFS[tType];
+    if (!fromRemote) {
+      if (this.energy < def.cost) {
+        SoundSystem.getInstance().playIncorrectClick();
+        this.spawnNotice(pad.x, pad.y - 24, `Necesitas ⚡${def.cost}`, '#fb7185');
+        return;
+      }
+      this.energy -= def.cost;
+      this.selectedPadId = padId;
     }
 
-    this.energy -= def.cost;
     this.turrets.set(padId, {
       pad,
-      type: this.selectedTurretType,
+      type: tType,
       level: 1,
       totalSpent: def.cost,
       aimAngle: -Math.PI / 2,
       cooldownMs: 120,
       recoil: 0,
     });
-    this.selectedPadId = padId;
-    AchievementManager.recordStat('core_defense', 'cd_turrets', 1);
-    SoundSystem.getInstance().playCoreBuild(false);
+    if (!fromRemote) {
+      AchievementManager.recordStat('core_defense', 'cd_turrets', 1);
+      SoundSystem.getInstance().playCoreBuild(false);
+    }
     this.bursts.push({
       x: pad.x,
       y: pad.y,
@@ -782,6 +813,14 @@ export class CoreDefenseScene extends Phaser.Scene {
     });
     this.spawnNotice(pad.x, pad.y - 26, `+${def.name}`, def.colorHex);
     this.refreshAllUi();
+
+    if (!fromRemote && this.isOnlineMatch && this.mpMode === 'coop') {
+      multiplayerClient.sendAction(
+        'cd_turret',
+        { action: 'build', padId, type: tType },
+        `Instaló torreta ${def.name}`
+      );
+    }
   }
 
   private getUpgradeCost(turret: PlacedTurret): number {
@@ -791,20 +830,26 @@ export class CoreDefenseScene extends Phaser.Scene {
 
   private upgradeSelectedTurret(): void {
     if (this.selectedPadId === null) return;
-    const turret = this.turrets.get(this.selectedPadId);
+    this.upgradeTurretByPadId(this.selectedPadId, false);
+  }
+
+  private upgradeTurretByPadId(padId: number, fromRemote = false): void {
+    const turret = this.turrets.get(padId);
     if (!turret || turret.level >= 3) return;
 
     const cost = this.getUpgradeCost(turret);
-    if (this.energy < cost) {
-      SoundSystem.getInstance().playIncorrectClick();
-      this.spawnNotice(turret.pad.x, turret.pad.y - 24, `Falta ⚡${cost}`, '#fb7185');
-      return;
+    if (!fromRemote) {
+      if (this.energy < cost) {
+        SoundSystem.getInstance().playIncorrectClick();
+        this.spawnNotice(turret.pad.x, turret.pad.y - 24, `Falta ⚡${cost}`, '#fb7185');
+        return;
+      }
+      this.energy -= cost;
+      SoundSystem.getInstance().playCoreBuild(true);
     }
 
-    this.energy -= cost;
     turret.level += 1;
     turret.totalSpent += cost;
-    SoundSystem.getInstance().playCoreBuild(true);
     this.bursts.push({
       x: turret.pad.x,
       y: turret.pad.y,
@@ -816,33 +861,54 @@ export class CoreDefenseScene extends Phaser.Scene {
     });
     this.spawnNotice(turret.pad.x, turret.pad.y - 28, `NV.${turret.level}!`, '#fde047');
     this.refreshAllUi();
+
+    if (!fromRemote && this.isOnlineMatch && this.mpMode === 'coop') {
+      multiplayerClient.sendAction(
+        'cd_turret',
+        { action: 'upgrade', padId },
+        `Mejoró torreta a Nv.${turret.level}`
+      );
+    }
   }
 
   private sellSelectedTurret(): void {
     if (this.selectedPadId === null) return;
-    const turret = this.turrets.get(this.selectedPadId);
+    this.sellTurretByPadId(this.selectedPadId, false);
+  }
+
+  private sellTurretByPadId(padId: number, fromRemote = false): void {
+    const turret = this.turrets.get(padId);
     if (!turret) return;
 
     const refund = Math.round(turret.totalSpent * 0.7);
-    this.energy += refund;
-    this.turrets.delete(this.selectedPadId);
-    SoundSystem.getInstance().playStickCoin();
-    this.spawnNotice(turret.pad.x, turret.pad.y - 24, `+${refund}⚡`, '#fde047');
-    this.selectedPadId = null;
+    if (!fromRemote) {
+      this.energy += refund;
+      SoundSystem.getInstance().playStickCoin();
+      this.spawnNotice(turret.pad.x, turret.pad.y - 24, `+${refund}⚡`, '#fde047');
+      this.selectedPadId = null;
+    } else {
+      if (this.selectedPadId === padId) this.selectedPadId = null;
+      this.spawnNotice(turret.pad.x, turret.pad.y - 24, 'DESMANTELADA', '#94a3b8');
+    }
+    this.turrets.delete(padId);
     this.refreshAllUi();
+
+    if (!fromRemote && this.isOnlineMatch && this.mpMode === 'coop') {
+      multiplayerClient.sendAction('cd_turret', { action: 'sell', padId }, 'Desmanteló torreta');
+    }
   }
 
-  private activateBomb(): void {
-    if (this.bombCharges <= 0 || this.bombCooldownMs > 0) {
+  private activateBomb(fromRemote = false, remoteTx?: number, remoteTy?: number): void {
+    if (!fromRemote && (this.bombCharges <= 0 || this.bombCooldownMs > 0)) {
       SoundSystem.getInstance().playIncorrectClick();
       return;
     }
 
     // Target densest enemy cluster, or pointer position if hovering inside arena
-    let tx = ARENA_CX + 180;
-    let ty = ARENA_CY;
+    let tx = typeof remoteTx === 'number' ? remoteTx : ARENA_CX + 180;
+    let ty = typeof remoteTy === 'number' ? remoteTy : ARENA_CY;
     const active = this.enemies.filter((e) => !e.dead);
-    if (active.length > 0) {
+    if (typeof remoteTx !== 'number' && active.length > 0) {
       let bestScore = -1;
       for (const cand of active) {
         let cluster = 0;
@@ -859,9 +925,11 @@ export class CoreDefenseScene extends Phaser.Scene {
       }
     }
 
-    this.bombCharges -= 1;
-    this.bombCooldownMs = 4500;
-    AchievementManager.recordStat('core_defense', 'cd_skills', 1);
+    if (!fromRemote) {
+      this.bombCharges -= 1;
+      this.bombCooldownMs = 4500;
+      AchievementManager.recordStat('core_defense', 'cd_skills', 1);
+    }
     SoundSystem.getInstance().playGalagaExplosion(true);
 
     this.bursts.push({
@@ -891,17 +959,27 @@ export class CoreDefenseScene extends Phaser.Scene {
 
     this.spawnNotice(tx, ty - 30, '☄️ BOMBA ORBITAL!', '#fb923c');
     this.refreshAllUi();
+
+    if (!fromRemote && this.isOnlineMatch && this.mpMode === 'coop') {
+      multiplayerClient.sendAction(
+        'cd_skill',
+        { skill: 'bomb', tx: Math.round(tx), ty: Math.round(ty) },
+        'Lanzó Bomba Orbital ☄️'
+      );
+    }
   }
 
-  private activateEmp(): void {
-    if (this.empCharges <= 0 || this.empCooldownMs > 0) {
+  private activateEmp(fromRemote = false): void {
+    if (!fromRemote && (this.empCharges <= 0 || this.empCooldownMs > 0)) {
       SoundSystem.getInstance().playIncorrectClick();
       return;
     }
 
-    this.empCharges -= 1;
-    this.empCooldownMs = 6000;
-    AchievementManager.recordStat('core_defense', 'cd_skills', 1);
+    if (!fromRemote) {
+      this.empCharges -= 1;
+      this.empCooldownMs = 6000;
+      AchievementManager.recordStat('core_defense', 'cd_skills', 1);
+    }
     SoundSystem.getInstance().playCoreEmp();
 
     this.bursts.push({
@@ -922,19 +1000,25 @@ export class CoreDefenseScene extends Phaser.Scene {
 
     this.spawnNotice(ARENA_CX, ARENA_CY - 82, '⚡ PULSO EMP TOTAL!', '#c4b5fd');
     this.refreshAllUi();
+
+    if (!fromRemote && this.isOnlineMatch && this.mpMode === 'coop') {
+      multiplayerClient.sendAction('cd_skill', { skill: 'emp' }, 'Activó Pulso EMP ⚡');
+    }
   }
 
-  private activateShield(): void {
-    if (this.shieldCharges <= 0 || this.shieldCooldownMs > 0) {
+  private activateShield(fromRemote = false): void {
+    if (!fromRemote && (this.shieldCharges <= 0 || this.shieldCooldownMs > 0)) {
       SoundSystem.getInstance().playIncorrectClick();
       return;
     }
 
-    this.shieldCharges -= 1;
-    this.shieldCooldownMs = 9000;
+    if (!fromRemote) {
+      this.shieldCharges -= 1;
+      this.shieldCooldownMs = 9000;
+      AchievementManager.recordStat('core_defense', 'cd_skills', 1);
+    }
     this.coreShieldTimerMs = 8000;
     this.coreHp = Math.min(this.maxCoreHp, this.coreHp + 10);
-    AchievementManager.recordStat('core_defense', 'cd_skills', 1);
     SoundSystem.getInstance().playCoreShield();
 
     this.bursts.push({
@@ -948,20 +1032,28 @@ export class CoreDefenseScene extends Phaser.Scene {
     });
     this.spawnNotice(ARENA_CX, ARENA_CY - 68, '🛡️ ESCUDO ACTIVO (+10❤️)', '#67e8f9');
     this.refreshAllUi();
+
+    if (!fromRemote && this.isOnlineMatch && this.mpMode === 'coop') {
+      multiplayerClient.sendAction('cd_skill', { skill: 'shield' }, 'Activó Escudo del Núcleo 🛡️');
+    }
   }
 
-  private callNextWaveEarly(): void {
+  private callNextWaveEarly(fromRemote = false): void {
     if (this.waveActive || this.waveIndex >= this.level.waves.length) return;
     this.energy += 25;
     this.waveCountdownMs = 0;
     this.spawnNotice(ARENA_CX, 128, '+25⚡ OLEADA ADELANTADA', '#67e8f9');
     this.startNextWave();
+    if (!fromRemote && this.isOnlineMatch && this.mpMode === 'coop') {
+      multiplayerClient.sendAction('cd_next_wave', { wave: this.waveIndex }, 'Adelantó siguiente oleada ▶');
+    }
   }
 
   private startNextWave(): void {
     if (this.waveIndex >= this.level.waves.length) return;
     const waveDef = this.level.waves[this.waveIndex];
     this.waveActive = true;
+    this.tookDamageThisWave = false;
     this.spawnQueue = [];
     this.spawnIntervals = [];
     waveDef.groups.forEach((grp) => {
@@ -1190,6 +1282,22 @@ export class CoreDefenseScene extends Phaser.Scene {
       this.worldTime += simMs * 0.001;
       this.updateSimulation(simMs);
       this.refreshAllUi();
+
+      if (this.isOnlineMatch) {
+        this.mpTelAccum += dtMs;
+        if (this.mpTelAccum >= 320) {
+          this.mpTelAccum = 0;
+          const displayWave = Math.min(this.level.waves.length, this.waveIndex + 1);
+          multiplayerClient.sendTelemetry({
+            score: this.score,
+            kills: this.killsTotal,
+            level: displayWave,
+            hpPct: Math.round((this.coreHp / Math.max(1, this.maxCoreHp)) * 100),
+            progressPct: Math.round((this.waveIndex / Math.max(1, this.level.waves.length)) * 100),
+            statusLabel: `Oleada ${displayWave}/${this.level.waves.length}`,
+          });
+        }
+      }
     } else {
       // Gentle idle core animation even while paused/tutorial open
       this.worldTime += dtMs * 0.0004;
@@ -1269,6 +1377,7 @@ export class CoreDefenseScene extends Phaser.Scene {
           });
           this.spawnNotice(ARENA_CX, ARENA_CY - 48, '🛡️ BLOQUEADO!', '#67e8f9');
         } else {
+          this.tookDamageThisWave = true;
           this.coreHp = Math.max(0, this.coreHp - enemy.coreDamage);
           AchievementManager.resetErrorFreeStreak('core_defense');
           SoundSystem.getInstance().playRoadCrash();
@@ -1437,6 +1546,13 @@ export class CoreDefenseScene extends Phaser.Scene {
       });
 
       this.waveIndex += 1;
+      if (this.isOnlineMatch && this.mpMode === 'versus' && !this.tookDamageThisWave) {
+        multiplayerClient.sendAction(
+          'cd_surge',
+          { count: 2, wave: completedWave.waveNumber },
+          'Oleada limpia: ¡envió +2 drones de presión!'
+        );
+      }
       if (this.waveIndex >= this.level.waves.length) {
         this.triggerEndState(true);
       } else {
@@ -1783,12 +1899,27 @@ export class CoreDefenseScene extends Phaser.Scene {
       kills: this.killsTotal,
     });
 
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.score,
+        kills: this.killsTotal,
+        level: reachedWave,
+        hpPct: victory ? Math.round((this.coreHp / Math.max(1, this.maxCoreHp)) * 100) : 0,
+        progressPct: victory
+          ? 100
+          : Math.round((reachedWave / Math.max(1, this.level.waves.length)) * 100),
+        eliminated: !victory,
+        coopSuccess: this.mpMode === 'coop' ? victory : undefined,
+        statusLabel: victory ? 'Bastión salvado' : 'Núcleo destruido',
+      });
+    }
+
     if (victory) {
       AchievementManager.recordStat('core_defense', 'cd_wins', 1);
       SoundSystem.getInstance().playDashWin();
 
       const nextLevel = CORE_LEVELS.find((l) => l.index === this.level.index + 1);
-      if (!nextLevel) {
+      if (!nextLevel && !this.isOnlineMatch) {
         CORE_DEFENSE_SESSION.carryScore = this.score;
         const alertBanner = this.add
           .text(
@@ -1963,6 +2094,57 @@ export class CoreDefenseScene extends Phaser.Scene {
       });
 
       this.modalObjects.push(btnBg, btnTxt);
+    });
+  }
+
+  private setupOnlineRelay(): void {
+    if (this.mpRelayUnsub) {
+      this.mpRelayUnsub();
+    }
+    this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+      if (this.state !== 'PLAYING') return;
+      if (relay.kind === 'cd_turret' && this.mpMode === 'coop') {
+        const action = String(relay.payload?.action ?? '');
+        const padId = Number(relay.payload?.padId);
+        if (!Number.isFinite(padId)) return;
+        if (action === 'build') {
+          const tType = relay.payload?.type as TurretTypeId;
+          if (tType && TURRET_DEFS[tType]) {
+            this.buildTurretOnPad(padId, true, tType);
+          }
+        } else if (action === 'upgrade') {
+          this.upgradeTurretByPadId(padId, true);
+        } else if (action === 'sell') {
+          this.sellTurretByPadId(padId, true);
+        }
+      } else if (relay.kind === 'cd_skill' && this.mpMode === 'coop') {
+        const skill = String(relay.payload?.skill ?? '');
+        if (skill === 'bomb') {
+          this.activateBomb(
+            true,
+            typeof relay.payload?.tx === 'number' ? relay.payload.tx : undefined,
+            typeof relay.payload?.ty === 'number' ? relay.payload.ty : undefined
+          );
+        } else if (skill === 'emp') {
+          this.activateEmp(true);
+        } else if (skill === 'shield') {
+          this.activateShield(true);
+        }
+      } else if (relay.kind === 'cd_next_wave' && this.mpMode === 'coop') {
+        this.callNextWaveEarly(true);
+      } else if (relay.kind === 'cd_surge' && this.mpMode === 'versus') {
+        const count = Math.min(3, Math.max(1, Number(relay.payload?.count) || 2));
+        for (let i = 0; i < count; i += 1) {
+          this.spawnEnemy('interceptor');
+        }
+        this.totalWaveEnemies += count;
+        this.spawnNotice(
+          ARENA_CX,
+          158,
+          `⚠️ ¡${relay.playerName} envió +${count} drones de sobrecarga!`,
+          '#fb7185'
+        );
+      }
     });
   }
 }

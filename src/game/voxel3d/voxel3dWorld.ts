@@ -148,8 +148,11 @@ export class VoxelWorld3D {
   private readonly tempTint = new THREE.Color();
   private dirtyCache = true;
 
-  constructor(private readonly biome: VoxelBiomeConfig) {
-    this.seed = Math.floor(Math.random() * 900000) + 10000;
+  constructor(private readonly biome: VoxelBiomeConfig, customSeed?: number) {
+    this.seed =
+      typeof customSeed === 'number' && Number.isFinite(customSeed)
+        ? Math.abs(Math.round(customSeed)) || 10001
+        : Math.floor(Math.random() * 900000) + 10000;
     this.buildStarterMineshaftOverrides();
   }
 

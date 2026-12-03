@@ -5,6 +5,8 @@ import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
+import { multiplayerClient, type MpRoomMode } from '../../services/multiplayerClient';
+import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
 
 type Direction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'NONE';
 
@@ -140,6 +142,31 @@ export class CyberPacScene extends Phaser.Scene {
   private bannerText!: Phaser.GameObjects.Text;
   private contrastIndicatorText!: Phaser.GameObjects.Text;
 
+  // Online Multiplayer State
+  private isOnlineMatch = false;
+  private mpMode: MpRoomMode = 'versus';
+  private mpPrng?: () => number;
+  private mpPosAccum = 0;
+  private mpTelAccum = 0;
+  private mpRelayUnsub?: () => void;
+  private ghostsEaten = 0;
+  private remotePacsGraphics?: Phaser.GameObjects.Graphics;
+  private remotePacs = new Map<
+    string,
+    {
+      name: string;
+      colorHex: string;
+      x: number;
+      targetX: number;
+      y: number;
+      targetY: number;
+      dir: Direction;
+      mouth: number;
+      stage: number;
+      labelObj?: Phaser.GameObjects.Text;
+    }
+  >();
+
   constructor() {
     super({ key: 'CyberPacScene' });
   }
@@ -179,11 +206,117 @@ export class CyberPacScene extends Phaser.Scene {
     this.dotsGraphics = this.add.graphics();
     this.pacGraphics = this.add.graphics();
 
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('cyber_pac');
+    this.mpMode = multiplayerClient.getSnapshot().room?.mode ?? 'versus';
+    this.mpPosAccum = 0;
+    this.mpTelAccum = 0;
+    this.ghostsEaten = 0;
+    this.remotePacs.clear();
+    if (this.isOnlineMatch) {
+      this.remotePacsGraphics = this.add.graphics().setDepth(18);
+    }
+
     // Init Maze & Ghosts
     this.loadStage(this.currentStage);
 
     // Pointer Swipe / Tap input support
     this.setupPointerControls();
+
+    if (this.isOnlineMatch) {
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        const p = relay.payload;
+
+        if (relay.kind === 'pac_pos') {
+          const rx = Number(p.x ?? this.pacPixelX);
+          const ry = Number(p.y ?? this.pacPixelY);
+          const dir = (typeof p.dir === 'string' ? p.dir : 'NONE') as Direction;
+          const mouth = Number(p.fr ?? 25);
+          const stage = Number(p.stage ?? 1);
+          let rp = this.remotePacs.get(relay.playerId);
+          if (!rp) {
+            const labelObj = this.add
+              .text(rx, ry - 18, relay.playerName.slice(0, 10), {
+                fontSize: '9px',
+                fontStyle: 'bold',
+                fontFamily: 'monospace',
+                color: relay.playerColor || '#38bdf8',
+                backgroundColor: '#020617cc',
+                padding: { x: 3, y: 1 },
+              })
+              .setOrigin(0.5)
+              .setDepth(19);
+            rp = {
+              name: relay.playerName,
+              colorHex: relay.playerColor || '#38bdf8',
+              x: rx,
+              targetX: rx,
+              y: ry,
+              targetY: ry,
+              dir,
+              mouth,
+              stage,
+              labelObj,
+            };
+            this.remotePacs.set(relay.playerId, rp);
+          } else {
+            rp.targetX = rx;
+            rp.targetY = ry;
+            rp.dir = dir;
+            rp.mouth = mouth;
+            rp.stage = stage;
+          }
+        } else if (relay.kind === 'pac_pellet' && this.mpMode === 'versus') {
+          const stage = Number(p.stage ?? 1);
+          const tx = Number(p.tx ?? -1);
+          const ty = Number(p.ty ?? -1);
+          const isPower = Boolean(p.isPower);
+          if (
+            stage === this.currentStage &&
+            tx >= 0 &&
+            tx < this.gridCols &&
+            ty >= 0 &&
+            ty < this.gridRows
+          ) {
+            const cur = this.currentGrid[ty]?.[tx];
+            if (cur === 0 || cur === 2) {
+              this.currentGrid[ty][tx] = 3;
+              this.dotsRemaining = Math.max(0, this.dotsRemaining - 1);
+              this.dotsLeftText.setText(`${this.dotsRemaining} / ${this.totalDots}`);
+              this.renderDots();
+              if (isPower) {
+                this.frightenedTimer = this.frightenedDuration;
+                this.ghostMultiplier = 1;
+                this.ghosts.forEach((g) => {
+                  if (g.state === 'active') g.state = 'frightened';
+                });
+              }
+              this.checkStageProgress();
+            }
+          }
+        } else if (relay.kind === 'pac_stage' && this.mpMode === 'versus') {
+          const nextStage = Number(p.stage ?? 1);
+          if (nextStage > this.currentStage && nextStage <= this.totalStages && !this.isGameOver && !this.isVictory) {
+            this.currentStage = nextStage;
+            this.loadStage(this.currentStage);
+          }
+        }
+      });
+    }
+
+    this.events.once('shutdown', () => {
+      if (this.mpRelayUnsub) {
+        this.mpRelayUnsub();
+        this.mpRelayUnsub = undefined;
+      }
+      this.remotePacs.forEach((rp) => rp.labelObj?.destroy());
+      this.remotePacs.clear();
+      if (this.remotePacsGraphics) {
+        this.remotePacsGraphics.destroy();
+        this.remotePacsGraphics = undefined;
+      }
+    });
 
     this.telemetry.logEvent('PLANET_STARTED', {
       game: 'CyberPac90s',
@@ -191,13 +324,15 @@ export class CyberPacScene extends Phaser.Scene {
       stage: this.currentStage,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'cyber_pac',
-      isFirstLevel: this.currentStage === 1,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
-    });
+    if (!this.isOnlineMatch) {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'cyber_pac',
+        isFirstLevel: this.currentStage === 1,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
   }
 
   // Dichoptic channel helpers
@@ -426,6 +561,10 @@ export class CyberPacScene extends Phaser.Scene {
   }
 
   private loadStage(stageNum: number): void {
+    this.mpPrng = this.isOnlineMatch
+      ? mulberry32(deriveSubSeed(multiplayerClient.getRoomSeed(), stageNum))
+      : undefined;
+
     this.stageText.setText(`${stageNum} / ${this.totalStages}`);
     this.showBanner(this.stageNames[stageNum - 1]);
 
@@ -442,6 +581,26 @@ export class CyberPacScene extends Phaser.Scene {
       }
     }
     this.dotsRemaining = this.totalDots;
+
+    if (this.isOnlineMatch && this.mpMode === 'versus') {
+      const eatenKeys = multiplayerClient.getSnapshot().room?.sharedState?.pelletsEaten ?? [];
+      const prefix = `${stageNum}_`;
+      for (const k of eatenKeys) {
+        if (!k.startsWith(prefix)) continue;
+        const parts = k.split('_');
+        const tx = Number(parts[1]);
+        const ty = Number(parts[2]);
+        if (
+          Number.isInteger(tx) &&
+          Number.isInteger(ty) &&
+          (this.currentGrid[ty]?.[tx] === 0 || this.currentGrid[ty]?.[tx] === 2)
+        ) {
+          this.currentGrid[ty][tx] = 3;
+          this.dotsRemaining = Math.max(0, this.dotsRemaining - 1);
+        }
+      }
+    }
+
     this.dotsLeftText.setText(`${this.dotsRemaining} / ${this.totalDots}`);
 
     // Pac-Hero start position
@@ -662,6 +821,77 @@ export class CyberPacScene extends Phaser.Scene {
 
     // Check Collisions & Wins
     this.checkCollisions();
+
+    if (this.isOnlineMatch) {
+      this.updateMultiplayerMaze(delta, deltaSec);
+    }
+  }
+
+  private updateMultiplayerMaze(deltaMs: number, deltaSec: number): void {
+    this.mpPosAccum += deltaMs;
+    if (this.mpPosAccum >= 66) {
+      this.mpPosAccum = 0;
+      multiplayerClient.sendAction('pac_pos', {
+        x: Math.round(this.pacPixelX),
+        y: Math.round(this.pacPixelY),
+        dir: this.pacCurrentDir,
+        fr: Math.round(this.pacMouthAngle),
+        stage: this.currentStage,
+      });
+    }
+
+    this.mpTelAccum += deltaMs;
+    if (this.mpTelAccum >= 380) {
+      this.mpTelAccum = 0;
+      const stagePct =
+        ((this.currentStage - 1) / this.totalStages) * 100 +
+        ((this.totalDots - this.dotsRemaining) / Math.max(1, this.totalDots)) * (100 / this.totalStages);
+      multiplayerClient.sendTelemetry({
+        score: this.score,
+        kills: this.ghostsEaten,
+        level: this.currentStage,
+        hpPct: Math.round((Math.max(0, this.lives) / 3) * 100),
+        progressPct: Math.min(99.9, Math.round(stagePct * 10) / 10),
+        statusLabel: `Sector ${this.currentStage}/${this.totalStages} · ${this.score} pts`,
+      });
+    }
+
+    if (!this.remotePacsGraphics) return;
+    const g = this.remotePacsGraphics;
+    g.clear();
+
+    this.remotePacs.forEach((rp) => {
+      rp.x = Phaser.Math.Linear(rp.x, rp.targetX, Math.min(1, deltaSec * 15));
+      rp.y = Phaser.Math.Linear(rp.y, rp.targetY, Math.min(1, deltaSec * 15));
+
+      if (rp.stage !== this.currentStage) {
+        rp.labelObj?.setVisible(false);
+        return;
+      }
+
+      rp.labelObj?.setVisible(true);
+      rp.labelObj?.setPosition(rp.x, rp.y - 18);
+
+      const col = Phaser.Display.Color.HexStringToColor(rp.colorHex || '#38bdf8').color;
+      let baseAngle = 0;
+      if (rp.dir === 'DOWN') baseAngle = 90;
+      else if (rp.dir === 'LEFT') baseAngle = 180;
+      else if (rp.dir === 'UP') baseAngle = 270;
+
+      const mouth = Phaser.Math.Clamp(rp.mouth, 4, 44);
+      g.fillStyle(col, 0.25);
+      g.fillCircle(rp.x, rp.y, 12);
+      g.fillStyle(col, 0.88);
+      g.slice(
+        rp.x,
+        rp.y,
+        9.5,
+        Phaser.Math.DegToRad(baseAngle + mouth),
+        Phaser.Math.DegToRad(baseAngle + 360 - mouth),
+        false
+      );
+      g.fillPath();
+    });
   }
 
   private handleInput(): void {
@@ -817,6 +1047,16 @@ export class CyberPacScene extends Phaser.Scene {
       this.renderDots();
       this.soundSystem.playPacDot();
 
+      if (this.isOnlineMatch && this.mpMode === 'versus') {
+        multiplayerClient.sendAction('pac_pellet', {
+          stage: this.currentStage,
+          tx: tileX,
+          ty: tileY,
+          key: `${this.currentStage}_${tileX}_${tileY}`,
+          isPower: false,
+        });
+      }
+
       // Spawn Bonus Fruit if 40 dots eaten
       if (this.dotsRemaining === Math.floor(this.totalDots * 0.6) && !this.fruitActive) {
         this.spawnFruit();
@@ -831,6 +1071,20 @@ export class CyberPacScene extends Phaser.Scene {
       this.scoreText.setText(this.score.toString().padStart(5, '0'));
       this.dotsLeftText.setText(`${this.dotsRemaining} / ${this.totalDots}`);
       this.renderDots();
+
+      if (this.isOnlineMatch && this.mpMode === 'versus') {
+        multiplayerClient.sendAction(
+          'pac_pellet',
+          {
+            stage: this.currentStage,
+            tx: tileX,
+            ty: tileY,
+            key: `${this.currentStage}_${tileX}_${tileY}`,
+            isPower: true,
+          },
+          'activó un Super-Energizador'
+        );
+      }
 
       const cx = this.arenaX + tileX * this.tileSize + this.tileSize / 2;
       const cy = this.arenaY + tileY * this.tileSize + this.tileSize / 2;
@@ -1030,8 +1284,9 @@ export class CyberPacScene extends Phaser.Scene {
     let targetY = this.pacTileY;
 
     if (ghost.state === 'frightened') {
-      // Random direction when frightened
-      return possibleDirs[Phaser.Math.Between(0, possibleDirs.length - 1)];
+      // Deterministic scatter direction when frightened in online mode
+      const r = this.mpPrng ? this.mpPrng() : Math.random();
+      return possibleDirs[Math.floor(r * possibleDirs.length)];
     }
 
     if (ghost.id === 'blinky') {
@@ -1201,6 +1456,7 @@ export class CyberPacScene extends Phaser.Scene {
         if (ghost.state === 'frightened') {
           // Eat ghost!
           ghost.state = 'eaten';
+          this.ghostsEaten += 1;
           const pointsAwarded = 200 * this.ghostMultiplier;
           this.score += pointsAwarded;
           this.ghostMultiplier *= 2;
@@ -1287,6 +1543,13 @@ export class CyberPacScene extends Phaser.Scene {
       if (this.currentStage < this.totalStages) {
         this.soundSystem.playPacIntro();
         this.currentStage++;
+        if (this.isOnlineMatch && this.mpMode === 'versus') {
+          multiplayerClient.sendAction(
+            'pac_stage',
+            { stage: this.currentStage },
+            `desbloqueó el Sector ${this.currentStage}`
+          );
+        }
         this.loadStage(this.currentStage);
       } else if (!this.isVictory) {
         this.handleGameVictory();
@@ -1297,6 +1560,17 @@ export class CyberPacScene extends Phaser.Scene {
   private handleGameOver(): void {
     this.isGameOver = true;
     this.soundSystem.playArkanoidGameOver();
+
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.score,
+        kills: this.ghostsEaten,
+        level: this.currentStage,
+        hpPct: 0,
+        eliminated: true,
+        statusLabel: 'Atrapado por fantasmas',
+      });
+    }
 
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85);
@@ -1349,6 +1623,17 @@ export class CyberPacScene extends Phaser.Scene {
       score: this.score,
       stagesCompleted: this.totalStages,
     });
+
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.score,
+        kills: this.ghostsEaten,
+        level: this.totalStages,
+        hpPct: Math.round((Math.max(0, this.lives) / 3) * 100),
+        progressPct: 100,
+        statusLabel: 'Laberinto completado',
+      });
+    }
 
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85);

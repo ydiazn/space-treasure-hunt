@@ -3565,29 +3565,77 @@ export function getWorldDiplomacySummary(
 const COUNTRY_GENERALS: Partial<Record<string, WcGeneralId>> = {
   usa: 'patton',
   uk: 'montgomery',
-  france: 'eisenhower',
-  algeria: 'rokossovsky',
-  germany: 'rommel',
+  france: 'de_gaulle',
+  algeria: 'juin',
+  germany: 'manstein',
+  austria: 'model',
   russia: 'zhukov',
-  china: 'konev',
-  japan: 'donitz',
+  china: 'xue_yue',
+  taiwan: 'sun_liren',
+  japan: 'yamashita',
   spain: 'guderian',
-  italy: 'brooke',
-  brazil: 'macarthur',
-  india: 'slim',
-  australia: 'nimitz',
-  finland: 'guderian',
-  poland: 'rokossovsky',
-  ukraine: 'chuikov',
-  belarus: 'konev',
-  canada: 'brooke',
-  egypt: 'cunningham',
+  portugal: 'alexander',
+  italy: 'messe',
+  brazil: 'mascarenhas',
+  india: 'cariappa',
+  australia: 'blamey',
+  new_zealand: 'blamey',
+  finland: 'mannerheim',
+  poland: 'anders',
+  ukraine: 'vatutin',
+  belarus: 'rokossovsky',
+  canada: 'crerar',
+  egypt: 'nasser',
   libya: 'rommel',
+  tunisia: 'kesselring',
+  morocco: 'de_lattre',
   philippines: 'macarthur',
   malaysia: 'slim',
-  indonesia: 'cunningham',
-  norway: 'donitz',
-  south_korea: 'eisenhower',
+  myanmar: 'stilwell',
+  vietnam: 'giap',
+  indonesia: 'imamura',
+  norway: 'student',
+  sweden: 'mannerheim',
+  denmark: 'donitz',
+  netherlands: 'bradley',
+  belgium: 'eisenhower',
+  czechia: 'konev',
+  hungary: 'paulus',
+  romania: 'antonescu',
+  bulgaria: 'voronov',
+  serbia: 'tito',
+  greece: 'alexander',
+  turkey: 'wavell',
+  iran: 'auckinleck',
+  iraq: 'auckinleck',
+  saudi_arabia: 'wavell',
+  israel: 'nasser',
+  south_africa: 'auckinleck',
+  ethiopia: 'graziani',
+  somalia: 'graziani',
+  south_korea: 'ridgway',
+  north_korea: 'peng_dehuai',
+  mongolia: 'timoshenko',
+  kazakhstan: 'govorov',
+  mexico: 'marshall',
+  argentina: 'clark',
+  chile: 'brooke',
+  colombia: 'clark',
+  peru: 'mascarenhas',
+};
+
+const COUNTRY_NAVAL_GENERALS: Partial<Record<string, WcGeneralId>> = {
+  usa: 'nimitz',
+  uk: 'cunningham',
+  japan: 'yamamoto',
+  germany: 'donitz',
+  russia: 'kuznetsov',
+  france: 'mountbatten',
+  italy: 'raeder',
+  australia: 'koga',
+  china: 'spruance',
+  canada: 'king',
+  brazil: 'halsey',
 };
 
 /**
@@ -3740,13 +3788,19 @@ export function buildWorldConquestCampaign(
       ? 'tank'
       : 'infantry';
 
+    const assignedLandGeneral: WcGeneralId | undefined = isPlayer
+      ? COUNTRY_GENERALS[country.id] ?? 'patton'
+      : country.tier <= 2
+      ? COUNTRY_GENERALS[country.id]
+      : undefined;
+
     units.push({
       type: garrisonType,
       owner,
       countryId: country.id,
       col: country.col,
       row: country.row,
-      generalId: isPlayer ? COUNTRY_GENERALS[country.id] ?? 'patton' : undefined,
+      generalId: assignedLandGeneral,
     });
     occupiedHexes.add(hexKey(country.col, country.row));
 
@@ -3773,7 +3827,7 @@ export function buildWorldConquestCampaign(
           countryId: country.id,
           col: seaSlot1.col,
           row: seaSlot1.row,
-          generalId: 'nimitz',
+          generalId: COUNTRY_NAVAL_GENERALS[country.id] ?? 'nimitz',
         });
         occupiedHexes.add(hexKey(seaSlot1.col, seaSlot1.row));
       }
@@ -3808,6 +3862,7 @@ export function buildWorldConquestCampaign(
           countryId: country.id,
           col: seaSlot.col,
           row: seaSlot.row,
+          generalId: COUNTRY_NAVAL_GENERALS[country.id],
         });
         occupiedHexes.add(hexKey(seaSlot.col, seaSlot.row));
       }

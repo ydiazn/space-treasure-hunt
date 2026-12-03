@@ -4,6 +4,8 @@ import { SoundSystem } from '../systems/SoundSystem';
 import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
+import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
+import { multiplayerClient } from '../../services/multiplayerClient';
 import {
   BS_ARENA_LEFT,
   BS_ARENA_RIGHT,
@@ -134,6 +136,10 @@ export class BubbleShooterScene extends Phaser.Scene {
   private keyDownListener?: (e: KeyboardEvent) => void;
   private keyUpListener?: (e: KeyboardEvent) => void;
   private contrastHandler?: () => void;
+  private isOnlineMatch = false;
+  private onlineMode: string = 'versus';
+  private mpRng: (() => number) | null = null;
+  private mpRelayUnsub?: () => void;
 
   constructor() {
     super({ key: 'BubbleShooterScene' });
@@ -154,13 +160,35 @@ export class BubbleShooterScene extends Phaser.Scene {
       clinicalConfig: GameConfig.clinical,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'bubble_shooter',
-      isFirstLevel: this.level.index === 1,
-      onPauseChange: (paused) => {
-        this.tutorialPaused = paused;
-      },
-    });
+    if (!this.isOnlineMatch) {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'bubble_shooter',
+        isFirstLevel: this.level.index === 1,
+        onPauseChange: (paused) => {
+          this.tutorialPaused = paused;
+        },
+      });
+    }
+
+    if (this.isOnlineMatch) {
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        if (relay.kind === 'bs_garbage' && (this.state === 'READY' || this.state === 'FLYING')) {
+          const rows = Math.min(2, Math.max(1, Number(relay.payload.rows ?? 1)));
+          for (let i = 0; i < rows; i++) {
+            this.pushFreshEndlessWave();
+          }
+          this.cameras.main.shake(140, 0.006);
+          this.spawnNotice(550, 290, `⚠️ ¡ATAQUE DE ${relay.playerName.toUpperCase()}! (+${rows})`, '#fb7185');
+          if (this.checkDangerBreach()) {
+            this.triggerEndState(false);
+          } else {
+            this.refreshHud();
+          }
+        }
+      });
+    }
 
     this.contrastHandler = () => {
       if (this.scene.isActive() && this.contrastBadgeText) {
@@ -178,11 +206,24 @@ export class BubbleShooterScene extends Phaser.Scene {
       if (this.contrastHandler) {
         window.removeEventListener('clinical-settings-changed', this.contrastHandler);
       }
+      this.mpRelayUnsub?.();
+      this.mpRelayUnsub = undefined;
       this.destroyModal();
     });
   }
 
   private resetMatchState(): void {
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('bubble_shooter');
+    const room = multiplayerClient.getSnapshot().room;
+    this.onlineMode = room?.mode ?? 'versus';
+    this.mpRng = this.isOnlineMatch ? mulberry32(multiplayerClient.getRoomSeed()) : null;
+
+    if (this.isOnlineMatch && room) {
+      const seedIdx = (Math.abs(room.matchSeed) % 3) + 1;
+      BUBBLE_SHOOTER_SESSION.levelIndex = seedIdx;
+      BUBBLE_SHOOTER_SESSION.mode = this.onlineMode === 'versus' ? 'endless' : 'campaign';
+    }
+
     this.level =
       BUBBLE_LEVELS.find((l) => l.index === BUBBLE_SHOOTER_SESSION.levelIndex) ??
       BUBBLE_LEVELS[0];
@@ -237,9 +278,13 @@ export class BubbleShooterScene extends Phaser.Scene {
     return BUBBLE_COLOR_ORDER.slice(0, this.level.colorsCount);
   }
 
+  private nextRand(): number {
+    return this.mpRng ? this.mpRng() : Math.random();
+  }
+
   private rollRandomOrb(): LoadedOrb {
     const palette = this.getActivePaletteOnBoard();
-    const color = palette[Math.floor(Math.random() * palette.length)];
+    const color = palette[Math.floor(this.nextRand() * palette.length)];
     return { color, special: 'normal' };
   }
 
@@ -863,13 +908,30 @@ export class BubbleShooterScene extends Phaser.Scene {
       this.feverCharge = Math.min(100, this.feverCharge + totalCleared * 9);
       if (this.feverCharge >= 100) {
         this.feverCharge = 0;
-        if (Math.random() < 0.55) {
+        if (this.nextRand() < 0.55) {
           this.rainbowCharges += 1;
           this.spawnNotice(132, 395, '🌈 +1 ORBE ARCOÍRIS', '#f472b6');
         } else {
           this.bombCharges += 1;
           this.spawnNotice(132, 445, '💣 +1 ORBE BOMBA', '#fb923c');
         }
+      }
+
+      if (this.isOnlineMatch) {
+        if (this.onlineMode === 'versus' && totalCleared >= 5) {
+          const attackRows = totalCleared >= 8 ? 2 : 1;
+          multiplayerClient.sendAction(
+            'bs_garbage',
+            { rows: attackRows },
+            `💥 Combo x${totalCleared} en Prism Pop (+${attackRows} fila${attackRows > 1 ? 's' : ''} al rival)`
+          );
+        }
+        multiplayerClient.sendTelemetry({
+          score: this.score,
+          kills: this.poppedTotal,
+          level: this.level.index,
+          statusLabel: `Combo x${this.combo} • ${this.score} pts`,
+        });
       }
 
       if (this.grid.size === 0) {
@@ -1190,12 +1252,12 @@ export class BubbleShooterScene extends Phaser.Scene {
     const palette = BUBBLE_COLOR_ORDER.slice(0, this.level.colorsCount);
     const cols0 = getColsForRow(0, nextParity);
     for (let c = 0; c < cols0; c++) {
-      const color = palette[Math.floor(Math.random() * palette.length)];
+      const color = palette[Math.floor(this.nextRand() * palette.length)];
       shifted.set(this.cellKey(0, c), {
         row: 0,
         col: c,
         color,
-        special: Math.random() < 0.06 ? 'bomb' : 'normal',
+        special: this.nextRand() < 0.06 ? 'bomb' : 'normal',
         armorHp: 1,
       });
     }
@@ -1294,6 +1356,15 @@ export class BubbleShooterScene extends Phaser.Scene {
     );
     this.descentText.setColor(this.shotsUntilDrop <= 1 ? '#fb7185' : '#fde047');
     this.remainingText.setText(`BURBUJAS RESTANTES: ${this.grid.size}`);
+
+    if (this.isOnlineMatch && (this.state === 'READY' || this.state === 'FLYING')) {
+      multiplayerClient.sendTelemetry({
+        score: this.score,
+        kills: this.poppedTotal,
+        level: this.level.index,
+        statusLabel: `${this.score.toLocaleString()} pts • ${this.grid.size} burbujas`,
+      });
+    }
   }
 
   private renderFrame(): void {
@@ -1607,6 +1678,17 @@ export class BubbleShooterScene extends Phaser.Scene {
     const clearBonus = victory ? 1200 + this.level.index * 300 : 0;
     this.score += clearBonus;
     saveBubbleShooterRecord(this.score, this.level.index, victory, this.poppedTotal);
+
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.score,
+        kills: this.poppedTotal,
+        level: this.level.index,
+        eliminated: !victory,
+        coopSuccess: victory,
+        statusLabel: victory ? 'Tablero limpio' : 'Línea superada',
+      });
+    }
 
     TelemetryService.getInstance().logEvent('SESSION_COMPLETED', {
       game: 'bubble_shooter',

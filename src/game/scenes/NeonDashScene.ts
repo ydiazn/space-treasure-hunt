@@ -5,6 +5,7 @@ import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
+import { multiplayerClient } from '../../services/multiplayerClient';
 import {
   DASH_CEILING_Y,
   DASH_GROUND_Y,
@@ -123,6 +124,27 @@ export class NeonDashScene extends Phaser.Scene {
   private progressBarFill!: Phaser.GameObjects.Rectangle;
   private pauseOverlay?: Phaser.GameObjects.Container;
 
+  private isOnlineMatch = false;
+  private runStartMs = 0;
+  private mpPosAccum = 0;
+  private mpTelAccum = 0;
+  private mpRelayUnsub?: () => void;
+  private remoteRacers = new Map<
+    string,
+    {
+      name: string;
+      colorHex: string;
+      dist: number;
+      targetDist: number;
+      y: number;
+      targetY: number;
+      rot: number;
+      mode: DashGameMode;
+      pct: number;
+      labelObj?: Phaser.GameObjects.Text;
+    }
+  >();
+
   private spaceKey!: Phaser.Input.Keyboard.Key;
   private upKey!: Phaser.Input.Keyboard.Key;
   private wKey!: Phaser.Input.Keyboard.Key;
@@ -190,6 +212,15 @@ export class NeonDashScene extends Phaser.Scene {
 
     this.particleFX = new ParticleFX(this);
 
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('neon_dash');
+    this.runStartMs = Date.now();
+    this.mpPosAccum = 0;
+    this.mpTelAccum = 0;
+    this.remoteRacers.clear();
+    if (this.isOnlineMatch) {
+      this.currentLevel = (Math.abs(multiplayerClient.getRoomSeed()) % 3) + 1;
+    }
+
     this.createUI(width, height);
     this.loadLevel(this.currentLevel);
 
@@ -204,12 +235,67 @@ export class NeonDashScene extends Phaser.Scene {
       level: this.currentLevel,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'neon_dash',
-      isFirstLevel: this.currentLevel === 1,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
+    if (this.isOnlineMatch) {
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        if (relay.kind === 'nd_pos') {
+          const p = relay.payload;
+          const dist = Number(p.d ?? 0);
+          const y = Number(p.y ?? DASH_GROUND_Y - 17);
+          const rot = Number(p.r ?? 0);
+          const mode = (typeof p.m === 'string' ? p.m : 'CUBE') as DashGameMode;
+          const pct = Number(p.p ?? 0);
+          let r = this.remoteRacers.get(relay.playerId);
+          if (!r) {
+            const labelObj = this.add
+              .text(-100, -100, relay.playerName.slice(0, 11), {
+                fontSize: '10px',
+                fontStyle: 'bold',
+                fontFamily: 'monospace',
+                color: relay.playerColor || '#38bdf8',
+                backgroundColor: '#020617cc',
+                padding: { x: 4, y: 2 },
+              })
+              .setOrigin(0.5)
+              .setDepth(5);
+            r = {
+              name: relay.playerName,
+              colorHex: relay.playerColor || '#38bdf8',
+              dist,
+              targetDist: dist,
+              y,
+              targetY: y,
+              rot,
+              mode,
+              pct,
+              labelObj,
+            };
+            this.remoteRacers.set(relay.playerId, r);
+          } else {
+            r.targetDist = dist;
+            r.targetY = y;
+            r.rot = rot;
+            r.mode = mode;
+            r.pct = pct;
+          }
+        }
+      });
+    } else {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'neon_dash',
+        isFirstLevel: this.currentLevel === 1,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
+
+    this.events.once('shutdown', () => {
+      this.mpRelayUnsub?.();
+      this.mpRelayUnsub = undefined;
+      this.remoteRacers.forEach((r) => r.labelObj?.destroy());
+      this.remoteRacers.clear();
     });
   }
 
@@ -491,6 +577,34 @@ export class NeonDashScene extends Phaser.Scene {
     const progress = Math.min(100, Math.floor((this.distanceTraveled / this.levelLength) * 100));
     this.progressText.setText(`${progress}%`);
     this.progressBarFill.width = (progress / 100) * 186;
+
+    if (this.isOnlineMatch) {
+      this.mpPosAccum += deltaSec;
+      this.mpTelAccum += deltaSec;
+      if (this.mpPosAccum >= 0.065) {
+        this.mpPosAccum = 0;
+        multiplayerClient.sendAction('nd_pos', {
+          d: Math.round(this.distanceTraveled),
+          y: Math.round(this.playerY),
+          r: Math.round(this.playerRotation),
+          m: this.gameMode,
+          p: progress,
+        });
+      }
+      if (this.mpTelAccum >= 0.35) {
+        this.mpTelAccum = 0;
+        multiplayerClient.sendTelemetry({
+          score: progress * 20 + this.starsCollected * 150,
+          progressPct: progress,
+          level: this.currentLevel,
+          statusLabel: `Nv.${this.currentLevel} • ${progress}%`,
+        });
+      }
+      this.remoteRacers.forEach((r) => {
+        r.dist += (r.targetDist - r.dist) * Math.min(1, deltaSec * 12);
+        r.y += (r.targetY - r.y) * Math.min(1, deltaSec * 12);
+      });
+    }
 
     if (progress >= 50 && !this.milestone50Hit) {
       this.milestone50Hit = true;
@@ -2071,6 +2185,30 @@ export class NeonDashScene extends Phaser.Scene {
 
   private renderPlayer(): void {
     this.playerGraphics.clear();
+
+    // Render online rival racers in real time relative to our track distance
+    if (this.isOnlineMatch && this.remoteRacers.size > 0) {
+      this.remoteRacers.forEach((r) => {
+        const rx = this.playerX + (r.dist - this.distanceTraveled);
+        if (rx < -50 || rx > this.scale.width + 50) {
+          r.labelObj?.setVisible(false);
+          return;
+        }
+        const col = Number.parseInt(r.colorHex.replace('#', ''), 16) || 0x38bdf8;
+        this.playerGraphics.save();
+        this.playerGraphics.translateCanvas(rx, r.y);
+        this.playerGraphics.rotateCanvas(Phaser.Math.DegToRad(r.rot));
+        this.playerGraphics.fillStyle(col, 0.28);
+        this.playerGraphics.fillRoundedRect(-20, -20, 40, 40, 8);
+        this.playerGraphics.fillStyle(col, 0.72);
+        this.playerGraphics.fillRoundedRect(-14, -14, 28, 28, 5);
+        this.playerGraphics.lineStyle(2, 0xffffff, 0.85);
+        this.playerGraphics.strokeRoundedRect(-14, -14, 28, 28, 5);
+        this.playerGraphics.restore();
+        r.labelObj?.setVisible(true).setPosition(rx, r.y - 28);
+      });
+    }
+
     if (this.isRespawning) return;
 
     const isAmblyopicLeft = GameConfig.clinical.amblyopicEye === 'LEFT';
@@ -2368,6 +2506,17 @@ export class NeonDashScene extends Phaser.Scene {
       level: this.currentLevel,
       score: this.score,
     });
+
+    if (this.isOnlineMatch) {
+      const finishTimeMs = Date.now() - this.runStartMs;
+      multiplayerClient.finishRun({
+        score: 2000 + this.starsCollected * 250,
+        progressPct: 100,
+        finishTimeMs,
+        level: this.currentLevel,
+        statusLabel: `Meta (${(finishTimeMs / 1000).toFixed(2)}s)`,
+      });
+    }
 
     const { width, height } = this.scale;
     const dimmer = this.add.rectangle(width / 2, height / 2, width, height, 0x020617, 0.85)

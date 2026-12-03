@@ -904,6 +904,12 @@ class PlatformAchievementService {
     this.phaserGame = game;
   }
 
+  public getActiveScenes(): Phaser.Scene[] {
+    return this.phaserGame?.scene.getScenes(true) ?? [];
+  }
+
+  private sessionMpScores: Record<string, number> = {};
+
   /**
    * Increments a stat counter for a game and unlocks any matching achievements,
    * automatically displaying discreet toast notifications.
@@ -911,6 +917,20 @@ class PlatformAchievementService {
   public recordStat(gameId: AchievementGameId, statKey: string, delta: number = 1): PlatformAchievement[] {
     const nextVal = (this.stats[statKey] || 0) + delta;
     this.stats[statKey] = nextVal;
+    const scoreBoost = Math.max(10, Math.round(Math.abs(delta) * 25));
+    this.sessionMpScores[gameId] = (this.sessionMpScores[gameId] || 0) + scoreBoost;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('nv-mp-stat', {
+          detail: {
+            gameId,
+            statKey,
+            delta,
+            sessionScore: this.sessionMpScores[gameId],
+          },
+        })
+      );
+    }
     const newlyUnlocked = this.evaluateCriteria(gameId);
     this.save();
     this.enqueueToasts(newlyUnlocked);

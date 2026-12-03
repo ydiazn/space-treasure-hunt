@@ -209,8 +209,24 @@ function drawStadiumAndBoards(
   ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
   ctx.fillRect(0, roofH - 1, w, 1.5);
 
-  // 4 Floodlight Towers with bloom & catwalk LED accents
-  [0.14, 0.38, 0.62, 0.86].forEach((tx) => {
+  // Subtle distant stadium skyline towers & arena lights above roof
+  if (standsH > 46) {
+    ctx.save();
+    for (let sx = (-camParallax * 0.08) % 85; sx < w + 85; sx += 85) {
+      const th = 10 + (Math.abs(Math.floor(sx)) % 14);
+      ctx.fillStyle = state.weather === 'soleado' ? 'rgba(15, 23, 42, 0.35)' : 'rgba(2, 6, 23, 0.72)';
+      ctx.fillRect(sx, Math.max(0, roofH - th * 0.4), 16, th);
+      if (state.weather !== 'soleado') {
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.32)';
+        ctx.fillRect(sx + 4, Math.max(1, roofH - th * 0.25), 2, 2);
+        ctx.fillRect(sx + 10, Math.max(2, roofH - th * 0.15), 2, 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  // 4 Floodlight Towers with bloom, volumetric light cones & catwalk LED accents
+  [0.14, 0.38, 0.62, 0.86].forEach((tx, idx) => {
     const fx = w * tx - (state.cameraX - PITCH_W * 0.5) * 0.65;
     ctx.fillStyle = '#0f172a';
     ctx.strokeStyle = '#64748b';
@@ -220,12 +236,27 @@ function drawStadiumAndBoards(
 
     const bright = state.weather !== 'soleado';
     if (bright) {
-      const glow = ctx.createRadialGradient(fx, roofH + 3, 2, fx, roofH + 3, 46);
-      glow.addColorStop(0, 'rgba(254, 249, 195, 0.62)');
-      glow.addColorStop(0.45, 'rgba(186, 230, 253, 0.22)');
+      // Soft volumetric spotlight cone descending toward the pitch
+      const coneSpread = 78 + Math.sin(timeSec * 0.8 + idx) * 6;
+      const coneGrad = ctx.createLinearGradient(fx, roofH + 4, fx, standsH + 40);
+      coneGrad.addColorStop(0, 'rgba(254, 249, 195, 0.14)');
+      coneGrad.addColorStop(0.6, 'rgba(186, 230, 253, 0.04)');
+      coneGrad.addColorStop(1, 'rgba(186, 230, 253, 0)');
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.moveTo(fx - 18, roofH + 4);
+      ctx.lineTo(fx + 18, roofH + 4);
+      ctx.lineTo(fx + coneSpread, standsH + 42);
+      ctx.lineTo(fx - coneSpread, standsH + 42);
+      ctx.closePath();
+      ctx.fill();
+
+      const glow = ctx.createRadialGradient(fx, roofH + 3, 2, fx, roofH + 3, 48);
+      glow.addColorStop(0, 'rgba(254, 249, 195, 0.68)');
+      glow.addColorStop(0.45, 'rgba(186, 230, 253, 0.24)');
       glow.addColorStop(1, 'rgba(254, 249, 195, 0)');
       ctx.fillStyle = glow;
-      ctx.fillRect(fx - 46, 0, 92, roofH + 48);
+      ctx.fillRect(fx - 48, 0, 96, roofH + 50);
     }
 
     ctx.fillStyle = bright ? '#fef9c3' : '#e2e8f0';
@@ -280,6 +311,21 @@ function drawStadiumAndBoards(
 
     ctx.fillStyle = tierColors[r % tierColors.length];
     ctx.fillRect(0, ry, w, rowH);
+
+    // Subtle club-colored tifo mosaic blocks across middle tier
+    if (r === 2) {
+      ctx.save();
+      ctx.globalAlpha *= 0.24;
+      const tifoSpan = 160;
+      const tifoOff = (-camParallax * 0.34) % tifoSpan;
+      for (let tx = tifoOff - tifoSpan; tx < w + tifoSpan; tx += tifoSpan) {
+        ctx.fillStyle = state.homeClub.primaryColor;
+        ctx.fillRect(tx + 12, ry + 2, 48, rowH - 3);
+        ctx.fillStyle = state.homeClub.accentColor;
+        ctx.fillRect(tx + 60, ry + 2, 16, rowH - 3);
+      }
+      ctx.restore();
+    }
 
     // Concrete tier step shadow
     ctx.fillStyle = 'rgba(2, 6, 23, 0.38)';
@@ -937,9 +983,23 @@ function drawPitchGrassAndLines(
       ctx.arc(wp.sx, wp.sy - 10.3 * wp.scale - bob, 1.9 * wp.scale, 0, Math.PI * 2);
       ctx.fill();
     }
+    // Drinks cooler crate beside team dugout
+    const coolerX = x + dir * 8.4;
+    if (getPointDepth(coolerX, -3.5, view) >= 2.6) {
+      const clp = projectPoint(coolerX, -3.5, 0, view);
+      const sc = clp.scale;
+      ctx.fillStyle = club.primaryColor;
+      ctx.fillRect(clp.sx - 2.4 * sc, clp.sy - 3.6 * sc, 4.8 * sc, 3.6 * sc);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(clp.sx - 2.6 * sc, clp.sy - 4.3 * sc, 5.2 * sc, 1.1 * sc);
+      // Tiny water bottle tops
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(clp.sx - 1.6 * sc, clp.sy - 5.2 * sc, 1.1 * sc, 1.1 * sc);
+      ctx.fillRect(clp.sx + 0.5 * sc, clp.sy - 5.2 * sc, 1.1 * sc, 1.1 * sc);
+    }
   });
 
-  // Fourth Official at halfway touchline with electronic board
+  // Fourth Official at halfway touchline with glowing electronic substitution board
   if (getPointDepth(PITCH_W * 0.5, -2.8, view) >= 2.6) {
     const fop = projectPoint(PITCH_W * 0.5, -2.8, 0, view);
     ctx.fillStyle = 'rgba(0,0,0,0.25)';
@@ -954,6 +1014,24 @@ function drawPitchGrassAndLines(
     ctx.beginPath();
     ctx.arc(fop.sx, fop.sy - 10.5 * fop.scale, 1.9 * fop.scale, 0, Math.PI * 2);
     ctx.fill();
+
+    // Electronic LED substitution/added-time board
+    const showingSub =
+      state.eventCalloutTimer > 0 &&
+      (state.eventCalloutText.startsWith('CAMBIO') || state.inAddedTime);
+    if (showingSub) {
+      const bx = fop.sx + 3.2 * fop.scale;
+      const by = fop.sy - 13.5 * fop.scale;
+      ctx.fillStyle = '#020617';
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx, by, 6.2 * fop.scale, 4.2 * fop.scale);
+      ctx.strokeRect(bx, by, 6.2 * fop.scale, 4.2 * fop.scale);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillRect(bx + 1 * fop.scale, by + 1 * fop.scale, 1.8 * fop.scale, 2.2 * fop.scale);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(bx + 3.4 * fop.scale, by + 1 * fop.scale, 1.8 * fop.scale, 2.2 * fop.scale);
+    }
   }
 
   // Pitch-side Broadcast TV Cameras & Photographers behind both goal lines
@@ -986,6 +1064,23 @@ function drawPitchGrassAndLines(
     ctx.beginPath();
     ctx.arc(cp.sx, cp.sy - 10 * sc, 1.1 * sc, 0, Math.PI * 2);
     ctx.fill();
+
+    // Photographer camera flash burst behind goal on big chances & goal celebrations
+    if (
+      (state.crowdExcitement > 0.62 || state.phase === 'goal_celebration') &&
+      Math.floor(timeSec * 9 + idx * 3) % 5 === 0
+    ) {
+      const fx = cp.sx + aimSign * 4.5 * sc;
+      const fy = cp.sy - 7.5 * sc;
+      const fGrad = ctx.createRadialGradient(fx, fy, 1, fx, fy, 16 * sc);
+      fGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      fGrad.addColorStop(0.4, 'rgba(224, 242, 254, 0.45)');
+      fGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = fGrad;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 16 * sc, 0, Math.PI * 2);
+      ctx.fill();
+    }
   });
 
   // Spare match balls resting neatly along the touchline
@@ -1501,6 +1596,23 @@ function drawFootballPlayer(
 
   ctx.save();
   ctx.translate(pos.sx, pos.sy - celebHop);
+
+  // Sprint aerodynamic motion streaks behind high-speed runners
+  if (speed > 9.4 && !isSliding && !isDiving) {
+    ctx.save();
+    ctx.globalAlpha *= Math.min(0.42, (speed - 9.2) * 0.08);
+    ctx.strokeStyle = isControlled ? '#86efac' : '#e2e8f0';
+    ctx.lineWidth = Math.max(1, 1.3 * s);
+    ctx.lineCap = 'round';
+    [-16 * s, -22 * s, -27 * s].forEach((syOff, lIdx) => {
+      const len = (8 + lIdx * 3) * s;
+      ctx.beginPath();
+      ctx.moveTo(-dirSign * 6 * s, syOff);
+      ctx.lineTo(-dirSign * (6 * s + len), syOff + 1.5 * s);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
 
   // Active Controlled Luminous Emerald Floor Halo (turns amber-orange when stamina < 30%)
   if (isControlled) {
@@ -2878,11 +2990,12 @@ function drawSoccerBall(
 
   if (bSpeed > 1.8) {
     const moveAng = Math.atan2(b.vy, b.vx);
+    const hasCurve = Math.abs(b.spin) > 2.4 && bSpeed > 18;
     ctx.save();
     ctx.translate(air.sx, air.sy - r * 0.5);
     ctx.rotate(moveAng);
-    ctx.strokeStyle = 'rgba(187, 247, 208, 0.72)';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = hasCurve ? 'rgba(56, 189, 248, 0.85)' : 'rgba(187, 247, 208, 0.72)';
+    ctx.lineWidth = hasCurve ? 2.1 : 1.6;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(-r * 1.6, -r * 0.55);
@@ -3495,7 +3608,29 @@ export function renderFootballMatch(
   drawList.sort((a, b) => a.sortKey - b.sortKey);
   drawList.forEach((item) => item.draw());
 
-  // 5. Turf & celebration particles
+  // 5. Turf & celebration particles + shockwave impact ripples
+  state.impactRipples.forEach((rip) => {
+    if (cullBehindCamera && getPointDepth(rip.x, rip.y, view) < 1.3) return;
+    const rp = projectPoint(rip.x, rip.y, rip.z * 0.5, view);
+    const alpha = Math.max(0, rip.life / rip.maxLife) * 0.75;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = rip.color;
+    ctx.lineWidth = Math.max(1.2, 2.4 * rp.scale);
+    ctx.beginPath();
+    ctx.ellipse(
+      rp.sx,
+      rp.sy,
+      rip.radius * 7.5 * rp.scale,
+      rip.radius * 3.5 * rp.scale,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.stroke();
+    ctx.restore();
+  });
+
   state.particles.forEach((p) => {
     if (cullBehindCamera && getPointDepth(p.x, p.y, view) < 1.3) return;
     const pt = projectPoint(p.x, p.y, p.z, view);

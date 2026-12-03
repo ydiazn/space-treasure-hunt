@@ -46,9 +46,13 @@ import {
   ChevronLeft,
   Camera,
   Trophy,
+  Wifi,
 } from 'lucide-react';
+import { MultiplayerLobby } from './components/MultiplayerLobby';
+import { MultiplayerInGameHud } from './components/MultiplayerInGameHud';
+import { MpSnapshot, multiplayerClient } from './services/multiplayerClient';
 
-type PlatformTab = 'CATALOG' | 'GAME' | 'EYETRACK' | 'ANALYTICS' | 'CALIBRATION' | 'PROTOCOL';
+type PlatformTab = 'CATALOG' | 'GAME' | 'MULTIPLAYER' | 'EYETRACK' | 'ANALYTICS' | 'CALIBRATION' | 'PROTOCOL';
 
 export default function App() {
   const gameRef = useRef<Phaser.Game | null>(null);
@@ -65,7 +69,18 @@ export default function App() {
     height: viewportHeight,
   } = useResponsiveDevice();
 
-  const [activeTab, setActiveTab] = useState<PlatformTab>('GAME');
+  const [initialRoomCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('sala');
+    return raw ? raw.trim().toUpperCase().slice(0, 6) : null;
+  });
+  const [activeTab, setActiveTab] = useState<PlatformTab>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('sala')
+      ? 'MULTIPLAYER'
+      : 'GAME'
+  );
+  const [mpSnap, setMpSnap] = useState<MpSnapshot>(() => multiplayerClient.getSnapshot());
+  const [mpPreselectedScene, setMpPreselectedScene] = useState<string>('FutbolProScene');
   const [currentActiveGameScene, setCurrentActiveGameScene] = useState<string>('FutbolProScene');
   const [muted, setMuted] = useState(false);
   const [isMusicPlaying, setIsMusicPlaying] = useState(false);
@@ -88,6 +103,7 @@ export default function App() {
   const [worldConquerorActive, setWorldConquerorActive] = useState(false);
   const [guardianesActive, setGuardianesActive] = useState(false);
   const [futbolProActive, setFutbolProActive] = useState(true);
+  const launchGameRef = useRef<(sceneKey: string) => void>(() => {});
 
   useEffect(() => {
     if (containerRef.current && !gameRef.current) {
@@ -146,6 +162,14 @@ export default function App() {
       setUnlockedAchievementsCount(AchievementManager.getUnlockedCount());
     });
 
+    const unsubMp = multiplayerClient.subscribe(setMpSnap);
+    const unsubMpStart = multiplayerClient.onMatchStart((room) => {
+      launchGameRef.current(room.playSceneKey || room.sceneKey);
+    });
+    if (initialRoomCode) {
+      multiplayerClient.connect();
+    }
+
     return () => {
       document.removeEventListener('fullscreenchange', onFSChange);
       window.removeEventListener('open-clinical-settings', handleOpenSettings);
@@ -153,12 +177,14 @@ export default function App() {
       unsubscribeTelemetry();
       unsubscribeClinical();
       unsubscribeAchievements();
+      unsubMp();
+      unsubMpStart();
       if (gameRef.current) {
         gameRef.current.destroy(true);
         gameRef.current = null;
       }
     };
-  }, []);
+  }, [initialRoomCode]);
 
   useEffect(() => {
     if (activeTab === 'GAME' && gameRef.current) {
@@ -219,6 +245,18 @@ export default function App() {
       return;
     }
 
+    if (sceneKey === 'VoxelCraftScene') {
+      setFutbolProActive(false);
+      setGuardianesActive(false);
+      setWorldConquerorActive(false);
+      setVoxel3DSession({ biomeId: 'emerald_mine', mode: 'survival' });
+      if (gameRef.current) {
+        const activeScenes = gameRef.current.scene.getScenes(true);
+        activeScenes.forEach((s) => s.scene.stop());
+      }
+      return;
+    }
+
     setFutbolProActive(false);
     setGuardianesActive(false);
     setWorldConquerorActive(false);
@@ -233,6 +271,7 @@ export default function App() {
       }
     }, 60);
   };
+  launchGameRef.current = handleLaunchGame;
 
   const effectiveFullscreen = isFullscreen || cssFullscreen;
 
@@ -491,6 +530,30 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => {
+              setMpPreselectedScene(currentActiveGameScene);
+              setActiveTab('MULTIPLAYER');
+            }}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+              isPhone ? 'min-h-[38px]' : ''
+            } ${
+              activeTab === 'MULTIPLAYER'
+                ? 'bg-cyan-600 text-white shadow-md shadow-cyan-950'
+                : mpSnap.room
+                ? 'bg-cyan-950/60 text-cyan-200 border border-cyan-400/40 hover:bg-cyan-900/50'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <Wifi className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Multijugador' : 'Multijugador WiFi / Móvil'}</span>
+            {mpSnap.room && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/70 text-cyan-300 font-mono text-[10px]">
+                {mpSnap.room.code}
+              </span>
+            )}
+          </button>
+
+          <button
             onClick={() => setActiveTab('EYETRACK')}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               isPhone ? 'min-h-[38px]' : ''
@@ -553,8 +616,20 @@ export default function App() {
         {activeTab === 'CATALOG' && (
           <GamesCatalog
             onSelectGame={handleLaunchGame}
+            onOpenMultiplayer={(sceneKey) => {
+              setMpPreselectedScene(sceneKey);
+              setActiveTab('MULTIPLAYER');
+            }}
             activeSceneKey={currentActiveGameScene}
             deviceType={deviceType}
+          />
+        )}
+
+        {activeTab === 'MULTIPLAYER' && (
+          <MultiplayerLobby
+            initialSceneKey={mpPreselectedScene}
+            initialRoomCode={initialRoomCode}
+            onEnterActiveGame={handleLaunchGame}
           />
         )}
 
@@ -862,6 +937,12 @@ export default function App() {
                 </div>
               )}
               {isFullscreen && activeTab === 'GAME' && <AchievementToastOverlay />}
+              {activeTab === 'GAME' && (
+                <MultiplayerInGameHud
+                  activeSceneKey={currentActiveGameScene}
+                  onOpenMultiplayerLobby={() => setActiveTab('MULTIPLAYER')}
+                />
+              )}
               <div
                 id="phaser-game-container"
                 ref={containerRef}

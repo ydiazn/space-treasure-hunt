@@ -8,6 +8,7 @@ import {
   AllyUnit,
   EnemyCamp,
   EnemyEntity,
+  HeroClassId,
   HeroEntity,
   LootDrop,
   MissionRuntimeState,
@@ -836,11 +837,25 @@ function ensureBakedTerrain(state: MissionRuntimeState): HTMLCanvasElement {
 // MAIN WORLD RENDERER
 // =========================================================================
 
+export interface RemoteGuardianHero {
+  id: string;
+  name: string;
+  color: string;
+  classId: HeroClassId;
+  x: number;
+  y: number;
+  facingX: number;
+  hp: number;
+  maxHp: number;
+  level: number;
+}
+
 export function renderGuardianesWorld(
   ctx: CanvasRenderingContext2D,
   state: MissionRuntimeState,
   viewW: number,
-  viewH: number
+  viewH: number,
+  remoteHeroes?: RemoteGuardianHero[]
 ): void {
   const terrain = ensureBakedTerrain(state);
   const pal = state.region.palette;
@@ -1006,6 +1021,18 @@ export function renderGuardianesWorld(
     });
   }
 
+  // Remote Online Multiplayer Heroes
+  if (remoteHeroes && remoteHeroes.length > 0) {
+    for (const rh of remoteHeroes) {
+      if (rh.x > camL && rh.x < camR && rh.y > camT && rh.y < camB) {
+        drawList.push({
+          y: rh.y,
+          draw: () => drawRemoteHeroSprite(ctx, rh, state.timeSec),
+        });
+      }
+    }
+  }
+
   // Enemies (non-flying sorted normally; flying elevated slightly)
   for (const enemy of state.enemies) {
     if (enemy.hp <= 0) continue;
@@ -1081,6 +1108,97 @@ export function renderGuardianesWorld(
 
   // Animated Ambient Drifting Motes (leaves / snow / embers / fireflies)
   drawAmbientWeather(ctx, state, viewW, viewH);
+}
+
+function drawRemoteHeroSprite(
+  ctx: CanvasRenderingContext2D,
+  rh: RemoteGuardianHero,
+  time: number
+): void {
+  const bob = Math.abs(Math.sin(time * 5.2)) * 2.2;
+  const dir = rh.facingX >= 0 ? 1 : -1;
+  ctx.save();
+  ctx.translate(rh.x, rh.y);
+
+  // Colored online player ring
+  ctx.strokeStyle = rh.color || '#38bdf8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.ellipse(0, 14, 24, 10, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.beginPath();
+  ctx.ellipse(0, 14, 15, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.scale(dir, 1);
+  ctx.translate(0, -bob);
+  ctx.strokeStyle = '#140c06';
+  ctx.lineWidth = 2;
+
+  // Flowing cloak in player color
+  ctx.fillStyle = rh.color || '#38bdf8';
+  ctx.beginPath();
+  ctx.moveTo(-6, -22);
+  ctx.quadraticCurveTo(-20, -8, -17, 7);
+  ctx.lineTo(-4, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Armored torso
+  ctx.fillStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.roundRect(-8, -23, 16, 20, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  // Allegiance chest trim
+  ctx.fillStyle = rh.color || '#38bdf8';
+  ctx.fillRect(-5, -18, 10, 5);
+
+  // Helm & visor
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.arc(0, -29, 7.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#140c06';
+  ctx.fillRect(2, -31, 4, 2.5);
+
+  // Weapon silhouette
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(8, -12);
+  ctx.lineTo(22, -26);
+  ctx.lineTo(19, -10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // HP Bar & Player Nameplate above remote hero
+  const hpPct = Math.max(0, Math.min(1, rh.hp / Math.max(1, rh.maxHp)));
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.beginPath();
+  ctx.roundRect(-22, -49, 44, 6, 3);
+  ctx.fill();
+  ctx.fillStyle = rh.color || '#38bdf8';
+  ctx.fillRect(-20.5, -47.5, 41 * hpPct, 3);
+
+  ctx.font = '800 11px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#090d16';
+  const label = `${rh.name} · Nv.${rh.level}`;
+  ctx.strokeText(label, 0, -52);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(label, 0, -52);
+  ctx.restore();
 }
 
 // =========================================================================

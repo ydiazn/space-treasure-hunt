@@ -30,6 +30,26 @@ export type HairStyleType =
 export type BeardStyleType = 'none' | 'stubble' | 'beard' | 'goatee';
 export type BodyBuildType = 'lean' | 'athletic' | 'muscular' | 'broad';
 
+export interface PlayerSeasonStats {
+  matchesPlayed: number;
+  minutesPlayed: number;
+  goals: number;
+  assists: number;
+  shots: number;
+  shotsOnTarget: number;
+  passesAttempted: number;
+  passesCompleted: number;
+  tackles: number;
+  interceptions: number;
+  saves: number;
+  cleanSheets: number;
+  yellowCards: number;
+  redCards: number;
+  mvpCount: number;
+  ratingSum: number;
+  ratingCount: number;
+}
+
 export interface FootballPlayer {
   id: string;
   name: string;
@@ -55,6 +75,79 @@ export interface FootballPlayer {
   wristTape?: boolean;
   trait?: string;
   isCustomCareer?: boolean;
+  seasonStats?: PlayerSeasonStats;
+}
+
+export function createEmptyPlayerSeasonStats(): PlayerSeasonStats {
+  return {
+    matchesPlayed: 0,
+    minutesPlayed: 0,
+    goals: 0,
+    assists: 0,
+    shots: 0,
+    shotsOnTarget: 0,
+    passesAttempted: 0,
+    passesCompleted: 0,
+    tackles: 0,
+    interceptions: 0,
+    saves: 0,
+    cleanSheets: 0,
+    yellowCards: 0,
+    redCards: 0,
+    mvpCount: 0,
+    ratingSum: 0,
+    ratingCount: 0,
+  };
+}
+
+export function ensurePlayerSeasonStats(player: FootballPlayer): FootballPlayer {
+  if (player.seasonStats) {
+    return {
+      ...player,
+      seasonStats: {
+        ...createEmptyPlayerSeasonStats(),
+        ...player.seasonStats,
+        goals: Math.max(player.goals ?? 0, player.seasonStats.goals ?? 0),
+        assists: Math.max(player.assists ?? 0, player.seasonStats.assists ?? 0),
+      },
+    };
+  }
+  return {
+    ...player,
+    seasonStats: {
+      ...createEmptyPlayerSeasonStats(),
+      goals: player.goals ?? 0,
+      assists: player.assists ?? 0,
+    },
+  };
+}
+
+export function getPlayerSeasonStats(player: FootballPlayer): PlayerSeasonStats {
+  if (player.seasonStats) {
+    return {
+      ...createEmptyPlayerSeasonStats(),
+      ...player.seasonStats,
+      goals: Math.max(player.goals ?? 0, player.seasonStats.goals ?? 0),
+      assists: Math.max(player.assists ?? 0, player.seasonStats.assists ?? 0),
+    };
+  }
+  return {
+    ...createEmptyPlayerSeasonStats(),
+    goals: player.goals ?? 0,
+    assists: player.assists ?? 0,
+  };
+}
+
+export function getPlayerAvgRating(player: FootballPlayer): number {
+  const s = getPlayerSeasonStats(player);
+  if (s.ratingCount <= 0) return 0;
+  return Number((s.ratingSum / s.ratingCount).toFixed(1));
+}
+
+export function getPlayerPassAccuracy(player: FootballPlayer): number {
+  const s = getPlayerSeasonStats(player);
+  if (s.passesAttempted <= 0) return 0;
+  return Math.round((s.passesCompleted / s.passesAttempted) * 100);
 }
 
 export interface Club {
@@ -346,24 +439,27 @@ function makePlayer(
       ? 'Velocista'
       : 'Regate Eléctrico';
 
-  return applyRealPhysicalProfile({
-    id,
-    name,
-    pos,
-    number,
-    ovr,
-    stats,
-    age,
-    valueM,
-    stamina: 100,
-    goals: 0,
-    assists: 0,
-    hairColor: HAIR_TONES[seed % HAIR_TONES.length],
-    skinColor: SKIN_TONES[(seed + 2) % SKIN_TONES.length],
-    preferredFoot,
-    heightCm,
-    trait,
-  });
+  return ensurePlayerSeasonStats(
+    applyRealPhysicalProfile({
+      id,
+      name,
+      pos,
+      number,
+      ovr,
+      stats,
+      age,
+      valueM,
+      stamina: 100,
+      goals: 0,
+      assists: 0,
+      hairColor: HAIR_TONES[seed % HAIR_TONES.length],
+      skinColor: SKIN_TONES[(seed + 2) % SKIN_TONES.length],
+      preferredFoot,
+      heightCm,
+      trait,
+      seasonStats: createEmptyPlayerSeasonStats(),
+    })
+  );
 }
 
 const BASE_CLUBS: Club[] = [
@@ -1000,14 +1096,65 @@ export function simulateAiMatchResult(
   const awayGoals = samplePoisson(lambdaAway);
   const scorers: Array<{ clubId: string; playerName: string; minute: number }> = [];
 
+  const matchRatings = new Map<string, number>();
+  const ensureClubStats = (club: Club, goalsFor: number, goalsAgainst: number) => {
+    club.roster.slice(0, 11).forEach((p, idx) => {
+      const s = p.seasonStats ? { ...p.seasonStats } : createEmptyPlayerSeasonStats();
+      s.matchesPlayed += 1;
+      s.minutesPlayed += idx === 0 ? 90 : 72 + Math.floor(Math.random() * 19);
+      if (p.pos === 'POR') {
+        s.saves += Math.max(0, Math.round(goalsAgainst * 1.4 + Math.random() * 4));
+        if (goalsAgainst === 0) s.cleanSheets += 1;
+        s.passesAttempted += 14 + Math.floor(Math.random() * 12);
+        s.passesCompleted += 10 + Math.floor(Math.random() * 10);
+      } else {
+        const passBase = p.pos === 'MED' ? 38 : p.pos === 'DEF' ? 30 : 20;
+        const att = passBase + Math.floor(Math.random() * 18);
+        const compPct = 0.72 + (p.stats.pas - 65) * 0.005;
+        s.passesAttempted += att;
+        s.passesCompleted += Math.min(att, Math.round(att * Math.min(0.95, Math.max(0.65, compPct))));
+        if (p.pos === 'DEL' || p.pos === 'MED') {
+          const sh = (p.pos === 'DEL' ? 2 : 1) + Math.floor(Math.random() * 3);
+          s.shots += sh;
+          s.shotsOnTarget += Math.min(sh, Math.floor(sh * (0.4 + Math.random() * 0.3)));
+        }
+        if (p.pos === 'DEF' || p.pos === 'MED') {
+          s.tackles += (p.pos === 'DEF' ? 2 : 1) + Math.floor(Math.random() * 3);
+          s.interceptions += Math.floor(Math.random() * 3);
+        }
+        if (Math.random() < (p.pos === 'DEF' ? 0.16 : 0.09)) {
+          s.yellowCards += 1;
+        }
+      }
+      const baseRat =
+        6.4 +
+        (goalsFor > goalsAgainst ? 0.45 : goalsFor === goalsAgainst ? 0.1 : -0.2) +
+        (p.pos === 'POR' && goalsAgainst === 0 ? 0.6 : 0) +
+        Math.random() * 0.9;
+      matchRatings.set(p.id, baseRat);
+      p.seasonStats = s;
+    });
+  };
+
+  ensureClubStats(homeClub, homeGoals, awayGoals);
+  ensureClubStats(awayClub, awayGoals, homeGoals);
+
   const pickScorer = (club: Club) => {
     const attackers = club.roster.slice(0, 11).filter((p) => p.pos === 'DEL' || p.pos === 'MED');
     const pool = attackers.length > 0 ? attackers : club.roster.slice(1, 11);
     const chosen = pool[Math.floor(Math.random() * pool.length)] ?? club.roster[0];
     chosen.goals += 1;
+    if (chosen.seasonStats) {
+      chosen.seasonStats.goals += 1;
+      chosen.seasonStats.shots += 1;
+      chosen.seasonStats.shotsOnTarget += 1;
+    }
+    matchRatings.set(chosen.id, (matchRatings.get(chosen.id) ?? 6.8) + 1.05);
     if (Math.random() < 0.72 && pool.length > 1) {
       const assister = pool.find((p) => p.id !== chosen.id) ?? pool[0];
       assister.assists += 1;
+      if (assister.seasonStats) assister.seasonStats.assists += 1;
+      matchRatings.set(assister.id, (matchRatings.get(assister.id) ?? 6.8) + 0.55);
     }
     return chosen.name;
   };
@@ -1027,6 +1174,23 @@ export function simulateAiMatchResult(
     });
   }
   scorers.sort((a, b) => a.minute - b.minute);
+
+  let topMvp: FootballPlayer | null = null;
+  let topScore = -1;
+  [...homeClub.roster.slice(0, 11), ...awayClub.roster.slice(0, 11)].forEach((p) => {
+    const finalRat = Math.min(9.9, Math.max(5.5, Number((matchRatings.get(p.id) ?? 6.5).toFixed(1))));
+    if (p.seasonStats) {
+      p.seasonStats.ratingSum = Number((p.seasonStats.ratingSum + finalRat).toFixed(2));
+      p.seasonStats.ratingCount += 1;
+    }
+    if (finalRat > topScore) {
+      topScore = finalRat;
+      topMvp = p;
+    }
+  });
+  if (topMvp && (topMvp as FootballPlayer).seasonStats) {
+    (topMvp as FootballPlayer).seasonStats!.mvpCount += 1;
+  }
 
   return { homeGoals, awayGoals, scorers };
 }
@@ -1093,7 +1257,7 @@ export function createNewCareerSave(params: {
       ? { pac: 74, sho: 71, pas: 79, dri: 78, def: 62, phy: 70 }
       : { pac: 75, sho: 58, pas: 72, dri: 68, def: 78, phy: 77 };
 
-  const customPlayer: FootballPlayer = {
+  const customPlayer: FootballPlayer = ensurePlayerSeasonStats({
     id: 'career-star',
     name: params.name.trim() || 'Mateo Silva',
     pos: params.pos,
@@ -1108,7 +1272,8 @@ export function createNewCareerSave(params: {
     hairColor: params.hairColor,
     skinColor: params.skinColor,
     isCustomCareer: true,
-  };
+    seasonStats: createEmptyPlayerSeasonStats(),
+  });
 
   // Put custom star into starting lineup (replace weakest player of same position)
   const club = clubs[params.clubId];
@@ -1159,13 +1324,15 @@ export function sanitizeManagerSave(mgr: ManagerSaveState): ManagerSaveState {
   const baseMap = getInitialClubsMap();
   const sanitizedClubs: Record<string, Club> = {};
   for (const [cid, club] of Object.entries(mgr.clubs ?? {})) {
-    const cleanRoster = dedupePlayersById(club.roster ?? []).map(applyRealPhysicalProfile);
+    const cleanRoster = dedupePlayersById(club.roster ?? []).map((p) =>
+      ensurePlayerSeasonStats(applyRealPhysicalProfile(p))
+    );
     const baseClub = baseMap[cid];
     if (baseClub) {
       const existingIds = new Set(cleanRoster.map((p) => p.id));
       for (const bp of baseClub.roster) {
         if (!existingIds.has(bp.id) && cleanRoster.length < 18) {
-          cleanRoster.push({ ...bp, stats: { ...bp.stats } });
+          cleanRoster.push(ensurePlayerSeasonStats({ ...bp, stats: { ...bp.stats } }));
           existingIds.add(bp.id);
         }
       }
@@ -1175,7 +1342,7 @@ export function sanitizeManagerSave(mgr: ManagerSaveState): ManagerSaveState {
   }
   const existingMarket = dedupePlayersById(mgr.transferMarket ?? [])
     .filter((p) => !ownedIds.has(p.id))
-    .map(applyRealPhysicalProfile);
+    .map((p) => ensurePlayerSeasonStats(applyRealPhysicalProfile(p)));
   const existingMarketIds = new Set(existingMarket.map((p) => p.id));
   const extraPool = createTransferMarketPool().filter(
     (p) => !ownedIds.has(p.id) && !existingMarketIds.has(p.id)
@@ -1200,10 +1367,16 @@ export function loadFutbolSave(): FutbolSaveRoot {
           for (const [cid, club] of Object.entries(career.clubs)) {
             cleanClubs[cid] = {
               ...club,
-              roster: dedupePlayersById(club.roster ?? []).map(applyRealPhysicalProfile),
+              roster: dedupePlayersById(club.roster ?? []).map((p) =>
+                ensurePlayerSeasonStats(applyRealPhysicalProfile(p))
+              ),
             };
           }
-          career = { ...career, clubs: cleanClubs };
+          career = {
+            ...career,
+            player: ensurePlayerSeasonStats(applyRealPhysicalProfile(career.player)),
+            clubs: cleanClubs,
+          };
         }
         return {
           manager,

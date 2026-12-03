@@ -173,6 +173,41 @@ export interface MatchStats {
   awayInjuries: number;
 }
 
+export interface PlayerLiveMatchStats {
+  playerId: string;
+  name: string;
+  number: number;
+  pos: string;
+  team: TeamSide;
+  started: boolean;
+  minutesPlayed: number;
+  goals: number;
+  assists: number;
+  shots: number;
+  shotsOnTarget: number;
+  passesAttempted: number;
+  passesCompleted: number;
+  tackles: number;
+  interceptions: number;
+  saves: number;
+  goalsConceded: number;
+  foulsCommitted: number;
+  yellowCards: number;
+  redCards: number;
+  rating: number;
+}
+
+export interface ImpactRipple {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
 export interface MedicalAttentionAlert {
   id: string;
   playerId: string;
@@ -343,6 +378,10 @@ export interface MatchRuntimeState {
   commentaryLog: CommentaryItem[];
   goals: GoalEvent[];
   stats: MatchStats;
+  playerStats: Record<string, PlayerLiveMatchStats>;
+  mvpPlayerId: string | null;
+  impactRipples: ImpactRipple[];
+  lastShotSpeedKmh: number;
   setPiece: SetPieceMeta | null;
   advantageState: AdvantageState | null;
   offsideFlash: { x: number; timer: number } | null;
@@ -376,6 +415,10 @@ export interface MatchRuntimeState {
   pendingForcedSub: PendingForcedSub | null;
   injuryCooldown: number;
   collisionCheckTimer: number;
+  isOnlineMatch?: boolean;
+  awayControlledId?: string | null;
+  remoteAwayInput?: MatchInput | null;
+  awayShootCharge?: number;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -484,6 +527,82 @@ function addStoppageTime(state: MatchRuntimeState, mins: number): void {
   state.addedTimeMin = clamp(Math.round((state.addedTimeMin + mins) * 10) / 10, 1, cap);
 }
 
+function ensureLivePlayerStat(
+  state: MatchRuntimeState,
+  player: FootballPlayer,
+  team: TeamSide,
+  started: boolean
+): PlayerLiveMatchStats {
+  const existing = state.playerStats[player.id];
+  if (existing) return existing;
+  const created: PlayerLiveMatchStats = {
+    playerId: player.id,
+    name: player.name,
+    number: player.number,
+    pos: player.pos,
+    team,
+    started,
+    minutesPlayed: 0,
+    goals: 0,
+    assists: 0,
+    shots: 0,
+    shotsOnTarget: 0,
+    passesAttempted: 0,
+    passesCompleted: 0,
+    tackles: 0,
+    interceptions: 0,
+    saves: 0,
+    goalsConceded: 0,
+    foulsCommitted: 0,
+    yellowCards: 0,
+    redCards: 0,
+    rating: 6.4,
+  };
+  state.playerStats[player.id] = created;
+  return created;
+}
+
+export function refreshLivePlayerRatings(state: MatchRuntimeState): void {
+  let bestId: string | null = null;
+  let bestRating = -1;
+  for (const s of Object.values(state.playerStats)) {
+    const teamGoals = s.team === 'home' ? state.homeScore : state.awayScore;
+    const oppGoals = s.team === 'home' ? state.awayScore : state.homeScore;
+    const resultDelta = teamGoals > oppGoals ? 0.45 : teamGoals === oppGoals ? 0.1 : -0.2;
+    const passPct =
+      s.passesAttempted >= 3 ? s.passesCompleted / s.passesAttempted : 0.72;
+    const passDelta = (passPct - 0.7) * 0.65 + Math.min(0.45, s.passesCompleted * 0.025);
+    let score = 6.35 + resultDelta + passDelta;
+
+    score += s.goals * 1.15;
+    score += s.assists * 0.75;
+    score += Math.min(0.6, s.shotsOnTarget * 0.22);
+    score += Math.min(0.75, s.tackles * 0.22 + s.interceptions * 0.18);
+
+    if (s.pos === 'POR') {
+      score += Math.min(1.4, s.saves * 0.36);
+      if (oppGoals === 0 && s.minutesPlayed >= 20) score += 0.55;
+      score -= s.goalsConceded * 0.32;
+    } else if (s.pos === 'DEF') {
+      if (oppGoals === 0 && s.minutesPlayed >= 20) score += 0.35;
+      score -= Math.min(0.45, oppGoals * 0.14);
+    }
+
+    score -= s.foulsCommitted * 0.12;
+    score -= s.yellowCards * 0.35;
+    score -= s.redCards * 1.4;
+
+    s.rating = Number(clamp(score, 4.8, 10.0).toFixed(1));
+    if (s.minutesPlayed > 0.5 || s.started) {
+      if (s.rating > bestRating) {
+        bestRating = s.rating;
+        bestId = s.playerId;
+      }
+    }
+  }
+  state.mvpPlayerId = bestId;
+}
+
 export function createMatchState(params: {
   homeClub: Club;
   awayClub: Club;
@@ -494,8 +613,19 @@ export function createMatchState(params: {
   coachAutoMode?: boolean;
   knockoutTiebreaker?: boolean;
 }): MatchRuntimeState {
-  const homeActors = buildTeamActors(params.homeClub, 'home');
-  const awayActors = buildTeamActors(params.awayClub, 'away');
+  const cloneClub = (club: Club): Club => ({
+    ...club,
+    roster: club.roster.map((p) => ({
+      ...p,
+      stats: { ...p.stats },
+      seasonStats: p.seasonStats ? { ...p.seasonStats } : undefined,
+    })),
+  });
+  const homeClub = cloneClub(params.homeClub);
+  const awayClub = cloneClub(params.awayClub);
+
+  const homeActors = buildTeamActors(homeClub, 'home');
+  const awayActors = buildTeamActors(awayClub, 'away');
   const actors = [...homeActors, ...awayActors];
 
   let controlled = homeActors[9] ?? homeActors[homeActors.length - 1];
@@ -508,8 +638,8 @@ export function createMatchState(params: {
   controlled.y = PITCH_H * 0.5;
 
   const state: MatchRuntimeState = {
-    homeClub: params.homeClub,
-    awayClub: params.awayClub,
+    homeClub,
+    awayClub,
     difficulty: params.difficulty,
     durationRealSec: params.durationRealSec,
     elapsedRealSec: 0,
@@ -630,6 +760,10 @@ export function createMatchState(params: {
       homeInjuries: 0,
       awayInjuries: 0,
     },
+    playerStats: {},
+    mvpPlayerId: null,
+    impactRipples: [],
+    lastShotSpeedKmh: 0,
     setPiece: null,
     advantageState: null,
     offsideFlash: null,
@@ -663,8 +797,14 @@ export function createMatchState(params: {
     pendingForcedSub: null,
     injuryCooldown: 42.0,
     collisionCheckTimer: 0,
+    isOnlineMatch: false,
+    awayControlledId: awayActors[9]?.id ?? awayActors[awayActors.length - 1]?.id ?? null,
+    remoteAwayInput: null,
+    awayShootCharge: 0,
   };
 
+  actors.forEach((a) => ensureLivePlayerStat(state, a.player, a.team, true));
+  refreshLivePlayerRatings(state);
   resetPositionsForKickoff(state, 'home');
   return state;
 }
@@ -762,6 +902,7 @@ export function substituteHomePlayer(
   if (wasControlled) {
     state.controlledId = newId;
   }
+  ensureLivePlayerStat(state, inPlayer, 'home', false);
 
   state.subsUsed += 1;
   addStoppageTime(state, 0.5);
@@ -837,6 +978,7 @@ function tryAiSubstitution(state: MatchRuntimeState): void {
       injured: false,
       injuryDownTimer: 0,
     };
+    ensureLivePlayerStat(state, inPlayer, 'away', false);
   }
 
   state.aiSubsUsed += 1;
@@ -997,6 +1139,7 @@ function triggerPlayerInjury(
       if (getActiveActors(state, 'away').length < 7) {
         state.forfeitedBy = 'away';
         state.homeScore = Math.max(state.homeScore, state.awayScore + 3);
+        refreshLivePlayerRatings(state);
         state.phase = 'fulltime';
         futbolAudio.playWhistle('fulltime');
       }
@@ -1096,6 +1239,7 @@ function triggerPlayerInjury(
     if (getActiveActors(state, 'home').length < 7) {
       state.forfeitedBy = 'home';
       state.awayScore = Math.max(state.awayScore, state.homeScore + 3);
+      refreshLivePlayerRatings(state);
       state.phase = 'fulltime';
       futbolAudio.playWhistle('fulltime');
     }
@@ -1509,6 +1653,26 @@ function spawnParticles(
       size: 2 + Math.random() * 2.5,
     });
   }
+}
+
+function spawnImpactRipple(
+  state: MatchRuntimeState,
+  x: number,
+  y: number,
+  z: number,
+  maxRadius: number,
+  color: string
+): void {
+  state.impactRipples.push({
+    x,
+    y,
+    z,
+    radius: 0.25,
+    maxRadius,
+    life: 0.34,
+    maxLife: 0.34,
+    color,
+  });
 }
 
 function computeFreeKickOnsideLineX(
@@ -1988,6 +2152,9 @@ function executePass(
   passer.hasBall = false;
   passer.kickTimer = 0.26;
 
+  const pStat = ensureLivePlayerStat(state, passer.player, passer.team, true);
+  pStat.passesAttempted += 1;
+
   if (passer.team === 'home') {
     state.stats.homePasses += 1;
     if (passer.player.isCustomCareer) state.careerPlayerPasses += 1;
@@ -2074,21 +2241,145 @@ function executeShot(
     state.cameraShake = Math.max(state.cameraShake, 0.28);
   }
 
+  const sStat = ensureLivePlayerStat(state, shooter.player, shooter.team, true);
+  sStat.shots += 1;
+  const shotOnTarget = targetY >= GOAL_Y_MIN && targetY <= GOAL_Y_MAX;
+  if (shotOnTarget) sStat.shotsOnTarget += 1;
+
+  const speedKmh = Math.round(shotSpeed * 2.55);
+  state.lastShotSpeedKmh = speedKmh;
+  if (clampedPower > 0.72) {
+    spawnImpactRipple(state, b.x, b.y, b.z, 2.2, shooter.team === 'home' ? '#4ade80' : '#f87171');
+  }
+  if (speedKmh >= 104 && origin !== 'penalty' && state.eventCalloutTimer <= 0.2) {
+    state.eventCalloutText = `¡CAÑONAZO ${speedKmh} KM/H!`;
+    state.eventCalloutTimer = 1.15;
+  }
+
   if (shooter.team === 'home') {
     state.stats.homeShots += 1;
-    if (targetY >= GOAL_Y_MIN && targetY <= GOAL_Y_MAX) {
+    if (shotOnTarget) {
       state.stats.homeShotsOnTarget += 1;
     }
     if (shooter.player.isCustomCareer) state.careerPlayerShots += 1;
   } else {
     state.stats.awayShots += 1;
-    if (targetY >= GOAL_Y_MIN && targetY <= GOAL_Y_MAX) {
+    if (shotOnTarget) {
       state.stats.awayShotsOnTarget += 1;
     }
   }
 
-  spawnParticles(state, b.x, b.y, 6, state.weather === 'lluvia' ? '#bae6fd' : '#e2e8f0', 3.5);
+  spawnParticles(state, b.x, b.y, 7, state.weather === 'lluvia' ? '#bae6fd' : '#e2e8f0', 3.8);
   futbolAudio.playKick(0.85);
+}
+
+function evaluateTackleFoulSeverity(
+  state: MatchRuntimeState,
+  offender: PitchActor,
+  victim: PitchActor,
+  ballDist: number,
+  bodyDist: number,
+  slideImpact: number,
+  inBox: boolean
+): {
+  cardType: 'none' | 'yellow' | 'red';
+  calloutLabel: string;
+  commentaryDetail: string;
+} {
+  const isVictimAttackingHome = victim.team === 'home';
+  const inOppHalfZone = isVictimAttackingHome ? victim.x > PITCH_W - 40 : victim.x < 40;
+  const coveringDefenders = getActiveActors(state, offender.team).filter(
+    (a) =>
+      !a.isGk &&
+      a.id !== offender.id &&
+      (isVictimAttackingHome ? a.x > victim.x + 0.5 : a.x < victim.x - 0.5)
+  ).length;
+  const isDogso = inOppHalfZone && coveringDefenders === 0;
+
+  const dirX = Math.cos(victim.facing);
+  const dirY = Math.sin(victim.facing);
+  const relX = offender.x - victim.x;
+  const relY = offender.y - victim.y;
+  const normDist = Math.max(0.01, Math.hypot(relX, relY));
+  const approachCos = (relX / normDist) * dirX + (relY / normDist) * dirY;
+  const isFromBehind = approachCos < -0.25;
+  const nowhereNearBall = bodyDist + 0.12 < ballDist;
+
+  const offStat = ensureLivePlayerStat(state, offender.player, offender.team, true);
+  const priorFouls = offStat.foulsCommitted;
+
+  // 1. FIFA Law 12: DOGSO outside penalty area = Direct Red
+  if (isDogso && !inBox) {
+    return {
+      cardType: 'red',
+      calloutLabel: `¡ROJA DIRECTA! ${offender.player.name.split(' ')[0].toUpperCase()}`,
+      commentaryDetail: `¡TARJETA ROJA DIRECTA para ${offender.player.name} por cortar una ocasión manifiesta de gol!`,
+    };
+  }
+
+  // 2. Serious Foul Play: Violent high-speed lunge from behind nowhere near the ball = Direct Red
+  const isBrutalRed =
+    (slideImpact > 16.0 && isFromBehind && nowhereNearBall) ||
+    (slideImpact > 17.6 && nowhereNearBall && !inBox);
+  if (isBrutalRed) {
+    return {
+      cardType: 'red',
+      calloutLabel: `¡ROJA DIRECTA! ${offender.player.name.split(' ')[0].toUpperCase()}`,
+      commentaryDetail: `¡TARJETA ROJA DIRECTA para ${offender.player.name} por entrada muy grave${isFromBehind ? ' por detrás' : ''}!`,
+    };
+  }
+
+  // 3. FIFA Double Jeopardy: DOGSO inside box while attempting ball = Yellow + Penalty
+  if (isDogso && inBox) {
+    return {
+      cardType: 'yellow',
+      calloutLabel: `AMARILLA: ${offender.player.name.split(' ')[0].toUpperCase()}`,
+      commentaryDetail: `Tarjeta amarilla para ${offender.player.name} por ocasión manifiesta dentro del área.`,
+    };
+  }
+
+  // 4. Compute severity score (0 - 100) to distinguish minor fouls (no card) vs reckless/tactical fouls (yellow)
+  let severity = clamp((slideImpact - 7.5) * 4.5, 0, 38);
+  if (isFromBehind) severity += 24;
+  else if (approachCos < 0.15) severity += 10;
+
+  if (nowhereNearBall) severity += 22;
+  else if (bodyDist < ballDist) severity += 10;
+
+  const isPromisingAttack = inOppHalfZone && coveringDefenders <= 1;
+  if (isPromisingAttack) severity += 20;
+
+  if (state.weather === 'lluvia' && slideImpact > 12.5) severity += 6;
+  if (priorFouls >= 2) severity += 32;
+  else if (priorFouls === 1) severity += 16;
+
+  severity -= (offender.player.stats.def - 70) * 0.28;
+  severity += (Math.random() - 0.5) * 14;
+
+  if (severity >= 52) {
+    let reason = 'por entrada temeraria';
+    if (priorFouls >= 2) reason = 'por reiteración de faltas';
+    else if (isPromisingAttack) reason = 'por cortar un ataque prometedor';
+    else if (isFromBehind) reason = 'por entrada por detrás';
+    else if (nowhereNearBall) reason = 'por llegar muy tarde al balón';
+
+    return {
+      cardType: 'yellow',
+      calloutLabel: `AMARILLA: ${offender.player.name.split(' ')[0].toUpperCase()}`,
+      commentaryDetail: `Tarjeta amarilla para ${offender.player.name} ${reason}.`,
+    };
+  }
+
+  const lightReason =
+    ballDist < 1.05
+      ? `Falta leve de ${offender.player.name} al llegar un instante tarde; el árbitro advierte sin tarjeta.`
+      : `Falta de ${offender.player.name} sin gravedad suficiente para amonestación.`;
+
+  return {
+    cardType: 'none',
+    calloutLabel: 'FALTA • TIRO LIBRE',
+    commentaryDetail: lightReason,
+  };
 }
 
 function issueFoulAndCard(
@@ -2097,10 +2388,14 @@ function issueFoulAndCard(
   spotX: number,
   spotY: number,
   cardType: 'none' | 'yellow' | 'red',
-  reasonLabel?: string
+  reasonLabel?: string,
+  commentaryDetail?: string
 ): void {
   const victimTeam: TeamSide = offender.team === 'home' ? 'away' : 'home';
   const inPenaltyBox = isInsidePenaltyBox(spotX, spotY, offender.team);
+
+  const offStat = ensureLivePlayerStat(state, offender.player, offender.team, true);
+  offStat.foulsCommitted += 1;
 
   if (offender.team === 'home') {
     state.stats.homeFouls += 1;
@@ -2117,6 +2412,7 @@ function issueFoulAndCard(
 
   if (cardType === 'yellow') {
     offender.yellowCards += 1;
+    offStat.yellowCards += 1;
     if (offender.team === 'home') state.stats.homeYellowCards += 1;
     else state.stats.awayYellowCards += 1;
 
@@ -2124,6 +2420,7 @@ function issueFoulAndCard(
       isSecondYellow = true;
       offender.redCard = true;
       offender.sentOff = true;
+      offStat.redCards += 1;
       if (offender.team === 'home') state.stats.homeRedCards += 1;
       else state.stats.awayRedCards += 1;
       state.referee.cardColor = 'double_yellow';
@@ -2140,11 +2437,16 @@ function issueFoulAndCard(
       state.referee.cardTimer = 2.1;
       finalCardText = `AMARILLA: ${offender.player.name.split(' ')[0].toUpperCase()}`;
       futbolAudio.playCrowdReaction('boo');
-      pushCommentary(state, `Tarjeta amarilla para ${offender.player.name}.`, 'card');
+      pushCommentary(
+        state,
+        commentaryDetail ?? `Tarjeta amarilla para ${offender.player.name}.`,
+        'card'
+      );
     }
   } else if (cardType === 'red') {
     offender.redCard = true;
     offender.sentOff = true;
+    offStat.redCards += 1;
     if (offender.team === 'home') state.stats.homeRedCards += 1;
     else state.stats.awayRedCards += 1;
     state.referee.cardColor = 'red';
@@ -2153,13 +2455,13 @@ function issueFoulAndCard(
     futbolAudio.playCrowdReaction('boo');
     pushCommentary(
       state,
-      `¡TARJETA ROJA DIRECTA para ${offender.player.name} por ocasión manifiesta de gol!`,
+      commentaryDetail ?? `¡TARJETA ROJA DIRECTA para ${offender.player.name}!`,
       'card'
     );
   } else {
     pushCommentary(
       state,
-      reasonLabel ?? `Falta cometida por ${offender.player.name}.`,
+      commentaryDetail ?? reasonLabel ?? `Falta cometida por ${offender.player.name} (sin tarjeta).`,
       'info'
     );
   }
@@ -2178,6 +2480,7 @@ function issueFoulAndCard(
     } else {
       state.homeScore = Math.max(state.homeScore, state.awayScore + 3);
     }
+    refreshLivePlayerRatings(state);
     state.phase = 'fulltime';
     state.eventCalloutText = 'PARTIDO SUSPENDIDO (<7 JUGADORES)';
     state.eventCalloutTimer = 3.0;
@@ -2761,6 +3064,7 @@ function advanceShootoutTurn(state: MatchRuntimeState): void {
   }
 
   if (so.winner) {
+    refreshLivePlayerRatings(state);
     state.phase = 'fulltime';
     const winClub = so.winner === 'home' ? state.homeClub : state.awayClub;
     state.eventCalloutText = `¡CAMPEÓN EN PENALTIS: ${winClub.shortName}!`;
@@ -3059,6 +3363,13 @@ export function stepMatchSimulation(
     return p.life > 0;
   });
 
+  state.impactRipples = state.impactRipples.filter((r) => {
+    r.life -= dt;
+    const progress = 1 - Math.max(0, r.life / r.maxLife);
+    r.radius = 0.25 + (r.maxRadius - 0.25) * progress;
+    return r.life > 0;
+  });
+
   if (
     state.phase === 'fulltime' ||
     state.phase === 'halftime' ||
@@ -3265,6 +3576,13 @@ export function stepMatchSimulation(
     state.period === 1 ? 0 : state.period === 2 ? 45 : state.period === 3 ? 90 : 105;
   const targetRegulationMin = baseMin + periodGameMins;
 
+  // Accumulate live minutes played for active players on the pitch
+  const minDelta = dt * (periodGameMins / Math.max(1, periodRealDur));
+  for (const act of getActiveActors(state)) {
+    const ps = ensureLivePlayerStat(state, act.player, act.team, true);
+    ps.minutesPlayed += minDelta;
+  }
+
   const rawPeriodMins = (state.periodElapsedSec / periodRealDur) * periodGameMins;
   if (rawPeriodMins < periodGameMins) {
     state.inAddedTime = false;
@@ -3281,6 +3599,7 @@ export function stepMatchSimulation(
 
   if (state.periodElapsedSec >= periodEndRealDur) {
     if (state.period === 1) {
+      refreshLivePlayerRatings(state);
       state.halftimeTriggered = true;
       state.phase = 'halftime';
       state.matchMinute = 45;
@@ -3298,6 +3617,7 @@ export function stepMatchSimulation(
 
     if (state.period === 2) {
       if (state.knockoutTiebreaker && state.homeScore === state.awayScore) {
+        refreshLivePlayerRatings(state);
         state.phase = 'extratime_break';
         state.matchMinute = 90;
         state.matchSecond = 0;
@@ -3311,6 +3631,7 @@ export function stepMatchSimulation(
         );
         return;
       }
+      refreshLivePlayerRatings(state);
       state.matchMinute = 90;
       state.matchSecond = 0;
       state.phase = 'fulltime';
@@ -3344,6 +3665,7 @@ export function stepMatchSimulation(
         initPenaltyShootout(state);
         return;
       }
+      refreshLivePlayerRatings(state);
       state.matchMinute = 120;
       state.matchSecond = 0;
       state.phase = 'fulltime';
@@ -3396,6 +3718,9 @@ export function stepMatchSimulation(
         const offender = state.actors.find((a) => a.id === adv.offenderId);
         if (offender && !offender.sentOff) {
           offender.yellowCards += 1;
+          const offStat = ensureLivePlayerStat(state, offender.player, offender.team, true);
+          offStat.yellowCards += 1;
+          offStat.foulsCommitted += 1;
           if (offender.team === 'home') state.stats.homeYellowCards += 1;
           else state.stats.awayYellowCards += 1;
           state.eventCalloutText = `AMARILLA TRAS VENTAJA: ${offender.player.name.split(' ')[0].toUpperCase()}`;
@@ -3456,10 +3781,23 @@ export function stepMatchSimulation(
     return bestId;
   };
 
+  const activeAway = getActiveActors(state, 'away');
+  const awayControlled = state.remoteAwayInput
+    ? activeAway.find((a) => a.id === state.awayControlledId) ??
+      activeAway.find((a) => !a.isGk) ??
+      activeAway[0] ??
+      null
+    : null;
+  if (state.remoteAwayInput && awayControlled) {
+    state.awayControlledId = awayControlled.id;
+  }
+
   const homeChaserId = state.coachAutoMode
     ? findClosestChaser('home')
     : findClosestChaser('home', homeControlled.id);
-  const awayChaserId = findClosestChaser('away');
+  const awayChaserId = awayControlled
+    ? findClosestChaser('away', awayControlled.id)
+    : findClosestChaser('away');
 
   if (!state.coachAutoMode && b.ownerId === homeControlled.id) {
     const target = findBestPassTarget(state, homeControlled, input.moveX, input.moveY);
@@ -3468,7 +3806,7 @@ export function stepMatchSimulation(
     state.passTargetId = null;
   }
 
-  // Human-controlled player
+  // Human-controlled home player
   if (!state.coachAutoMode && !homeControlled.sentOff) {
     if (homeControlled.stunTimer > 0) {
       homeControlled.stunTimer -= dt;
@@ -3586,6 +3924,121 @@ export function stepMatchSimulation(
     }
   }
 
+  // Online Remote Guest-controlled away player
+  if (state.remoteAwayInput && awayControlled && !awayControlled.sentOff) {
+    const aIn = state.remoteAwayInput;
+    if (awayControlled.kickTimer > 0) awayControlled.kickTimer -= dt;
+    if (awayControlled.slideCooldown > 0) awayControlled.slideCooldown -= dt;
+
+    if (awayControlled.stunTimer > 0) {
+      awayControlled.stunTimer -= dt;
+      awayControlled.vx *= 0.85;
+      awayControlled.vy *= 0.85;
+    } else if (awayControlled.slideTimer > 0) {
+      awayControlled.slideTimer -= dt;
+      awayControlled.x = clamp(awayControlled.x + awayControlled.vx * dt, 1, PITCH_W - 1);
+      awayControlled.y = clamp(awayControlled.y + awayControlled.vy * dt, 1, PITCH_H - 1);
+      awayControlled.vx *= 0.94;
+      awayControlled.vy *= 0.94;
+    } else {
+      const mag = Math.hypot(aIn.moveX, aIn.moveY);
+      const isSprinting = aIn.sprint && awayControlled.stamina > 6 && mag > 0.1;
+      const fatigueScale = 0.8 + 0.2 * (awayControlled.stamina / 100);
+      const pacFactor = (7.4 + (awayControlled.player.stats.pac / 100) * 3.4) * fatigueScale;
+      const spd = pacFactor * (isSprinting ? 1.32 : 1.0);
+      const rainScale = state.weather === 'lluvia' ? 0.86 : 1.0;
+
+      if (isSprinting) {
+        awayControlled.stamina = Math.max(
+          0,
+          awayControlled.stamina - dt * (state.weather === 'lluvia' ? 18 : 15.5)
+        );
+      } else {
+        awayControlled.stamina = Math.min(100, awayControlled.stamina + dt * 9.5);
+      }
+
+      if (mag > 0.08) {
+        const nx = aIn.moveX / Math.max(1, mag);
+        const ny = aIn.moveY / Math.max(1, mag);
+        const accelBlend = Math.min(
+          1,
+          dt * (9.2 + (awayControlled.player.stats.dri / 100) * 4.0) * rainScale
+        );
+        awayControlled.vx += (nx * spd - awayControlled.vx) * accelBlend;
+        awayControlled.vy += (ny * spd - awayControlled.vy) * accelBlend;
+        awayControlled.x = clamp(awayControlled.x + awayControlled.vx * dt, 1, PITCH_W - 1);
+        awayControlled.y = clamp(awayControlled.y + awayControlled.vy * dt, 1, PITCH_H - 1);
+        const curSpd = Math.hypot(awayControlled.vx, awayControlled.vy);
+        if (curSpd > 0.4) {
+          awayControlled.facing = Math.atan2(awayControlled.vy, awayControlled.vx);
+        }
+        awayControlled.animPhase += dt * curSpd * 1.45;
+      } else {
+        const decel = Math.pow(state.weather === 'lluvia' ? 0.87 : 0.8, dt * 60);
+        awayControlled.vx *= decel;
+        awayControlled.vy *= decel;
+        if (Math.hypot(awayControlled.vx, awayControlled.vy) < 0.25) {
+          awayControlled.vx = 0;
+          awayControlled.vy = 0;
+        }
+      }
+
+      const awayHasBall = b.ownerId === awayControlled.id;
+
+      if (aIn.passPressed) {
+        if (awayHasBall) {
+          const target = findBestPassTarget(state, awayControlled, aIn.moveX, aIn.moveY);
+          executePass(state, awayControlled, target, aIn.moveX, aIn.moveY, aIn.sprint);
+        } else {
+          const candidate = activeAway
+            .filter((a) => !a.isGk && a.id !== awayControlled.id)
+            .sort((a, c) => dist(a.x, a.y, b.x, b.y) - dist(c.x, c.y, b.x, b.y))[0];
+          if (candidate) {
+            state.awayControlledId = candidate.id;
+          }
+        }
+      }
+
+      const prevCharge = state.awayShootCharge ?? 0;
+      if (awayHasBall && aIn.shootHeld) {
+        state.awayShootCharge = Math.min(1, prevCharge + dt * 1.85);
+      }
+      if (awayHasBall && aIn.shootReleased) {
+        const pwr = Math.max(0.42, state.awayShootCharge ?? 0.65);
+        executeShot(state, awayControlled, pwr, aIn.moveY, aIn.sprint);
+        state.awayShootCharge = 0;
+      } else if (!awayHasBall && aIn.shootReleased) {
+        state.awayShootCharge = 0;
+      }
+
+      if (aIn.tacklePressed && awayControlled.slideCooldown <= 0) {
+        if (awayHasBall) {
+          awayControlled.slideCooldown = 0.85;
+          const ang = awayControlled.facing;
+          awayControlled.x = clamp(awayControlled.x + Math.cos(ang) * 2.2, 1.5, PITCH_W - 1.5);
+          awayControlled.y = clamp(awayControlled.y + Math.sin(ang) * 2.2, 1.5, PITCH_H - 1.5);
+          spawnParticles(state, awayControlled.x, awayControlled.y, 5, '#38bdf8', 3);
+        } else {
+          awayControlled.slideTimer = 0.36;
+          awayControlled.slideCooldown = 1.1;
+          const ang =
+            dist(awayControlled.x, awayControlled.y, b.x, b.y) < 10
+              ? Math.atan2(b.y - awayControlled.y, b.x - awayControlled.x)
+              : awayControlled.facing;
+          awayControlled.vx = Math.cos(ang) * 15.5;
+          awayControlled.vy = Math.sin(ang) * 15.5;
+          awayControlled.facing = ang;
+          futbolAudio.playTackle();
+        }
+      }
+    }
+
+    aIn.passPressed = false;
+    aIn.shootReleased = false;
+    aIn.tacklePressed = false;
+    aIn.diveInput = null;
+  }
+
   // Update AI actors
   for (const actor of state.actors) {
     if (actor.sentOff) continue;
@@ -3593,6 +4046,7 @@ export function stepMatchSimulation(
     if (actor.slideCooldown > 0) actor.slideCooldown -= dt;
 
     if (!state.coachAutoMode && actor.id === homeControlled.id) continue;
+    if (awayControlled && actor.id === awayControlled.id) continue;
 
     if (actor.stunTimer > 0) {
       actor.stunTimer -= dt;
@@ -3693,6 +4147,36 @@ export function stepMatchSimulation(
               }
             }
           }
+
+          // Standing heavy push / body-charge foul on the ball carrier (typically no card unless reckless)
+          if (!anySliding && (b.ownerId === ha.id || b.ownerId === aa.id) && relV > 12.6) {
+            const carrier = b.ownerId === ha.id ? ha : aa;
+            const challenger = carrier.id === ha.id ? aa : ha;
+            const cDistBall = dist(challenger.x, challenger.y, b.x, b.y);
+            if (!challenger.isGk && cDistBall > d + 0.08 && Math.random() < 0.22) {
+              const sev = evaluateTackleFoulSeverity(
+                state,
+                challenger,
+                carrier,
+                cDistBall,
+                d,
+                relV * 0.78,
+                isInsidePenaltyBox(carrier.x, carrier.y, challenger.team)
+              );
+              issueFoulAndCard(
+                state,
+                challenger,
+                clamp(carrier.x, 4, PITCH_W - 4),
+                clamp(carrier.y, 4, PITCH_H - 4),
+                sev.cardType,
+                sev.cardType === 'none' ? 'FALTA POR EMPUJÓN' : sev.calloutLabel,
+                sev.cardType === 'none'
+                  ? `Falta leve de ${challenger.player.name} por carga ilegal sin tarjeta.`
+                  : sev.commentaryDetail
+              );
+              return;
+            }
+          }
         }
       }
       if (collisionTriggered) break;
@@ -3726,6 +4210,14 @@ export function stepMatchSimulation(
     const owner = state.actors.find((a) => a.id === b.ownerId && !a.sentOff);
     if (owner && owner.team === 'home' && !owner.isGk && owner.id !== state.controlledId) {
       state.controlledId = owner.id;
+    } else if (
+      state.remoteAwayInput &&
+      owner &&
+      owner.team === 'away' &&
+      !owner.isGk &&
+      owner.id !== state.awayControlledId
+    ) {
+      state.awayControlledId = owner.id;
     }
   }
 
@@ -3757,19 +4249,18 @@ export function stepMatchSimulation(
             opp.slideTimer = 0;
             opp.stunTimer = 0.85;
 
-            const isHomeAttacking = owner.team === 'home';
-            const inOppHalfZone = isHomeAttacking ? owner.x > PITCH_W - 40 : owner.x < 40;
-            const coveringDefenders = getActiveActors(state, opp.team).filter(
-              (a) =>
-                !a.isGk &&
-                a.id !== opp.id &&
-                (isHomeAttacking ? a.x > owner.x + 0.5 : a.x < owner.x - 0.5)
-            ).length;
             const inBox = isInsidePenaltyBox(owner.x, owner.y, opp.team);
-            const isDogso = inOppHalfZone && coveringDefenders === 0;
-            // FIFA Double Jeopardy rule: DOGSO inside box when attempting ball = Yellow + Penalty; outside box = Straight Red
-            const cardType: 'yellow' | 'red' =
-              isDogso && !inBox ? 'red' : 'yellow';
+            const slideImpact = Math.hypot(opp.vx - owner.vx, opp.vy - owner.vy);
+            const severity = evaluateTackleFoulSeverity(
+              state,
+              opp,
+              owner,
+              d,
+              bodyDist,
+              slideImpact,
+              inBox
+            );
+            const cardType = severity.cardType;
 
             // Law 12 Advantage if outside box, not straight red, and attacking team keeps momentum
             if (!inBox && cardType !== 'red' && !state.advantageState && Math.random() < 0.3) {
@@ -3792,11 +4283,12 @@ export function stepMatchSimulation(
               opp,
               clamp(owner.x, 4, PITCH_W - 4),
               clamp(owner.y, 4, PITCH_H - 4),
-              cardType
+              cardType,
+              severity.calloutLabel,
+              severity.commentaryDetail
             );
 
             // Check rare strong slide tackle collision for injury
-            const slideImpact = Math.hypot(opp.vx - owner.vx, opp.vy - owner.vy);
             const fatigueFactor = owner.stamina < 50 ? 0.02 : 0;
             const injProb = clamp(
               0.025 + Math.max(0, slideImpact - 13.5) * 0.008 + fatigueFactor,
@@ -3827,6 +4319,8 @@ export function stepMatchSimulation(
             b.touchedSinceRestart = true;
             b.offsideSuspectIds = [];
             b.gkHoldTimer = 0;
+            const tStat = ensureLivePlayerStat(state, opp.player, opp.team, true);
+            tStat.tackles += 1;
             if (opp.team === 'home') {
               state.stats.homeTackles += 1;
               if (opp.player.isCustomCareer) state.careerPlayerTackles += 1;
@@ -4011,18 +4505,33 @@ export function stepMatchSimulation(
             break;
           }
 
-          // Completed home pass
+          // Completed pass (both teams)
           if (
-            actor.team === 'home' &&
-            b.lastTouchTeam === 'home' &&
+            b.lastTouchTeam === actor.team &&
+            b.lastTouchPlayerId &&
             b.lastTouchPlayerId !== actor.player.id
           ) {
-            state.stats.homePassesCompleted += 1;
+            const passerStat = state.playerStats[b.lastTouchPlayerId];
+            if (passerStat) passerStat.passesCompleted += 1;
+            if (actor.team === 'home') {
+              state.stats.homePassesCompleted += 1;
+            }
+          } else if (
+            !actor.isGk &&
+            b.lastTouchTeam &&
+            b.lastTouchTeam !== actor.team &&
+            bSpeed > 8
+          ) {
+            const intStat = ensureLivePlayerStat(state, actor.player, actor.team, true);
+            intStat.interceptions += 1;
           }
 
           // GK save / parry rebound realism
           if (actor.isGk && bSpeed > 17 && b.lastTouchTeam !== actor.team) {
             state.crowdExcitement = Math.min(1, state.crowdExcitement + 0.35);
+            const gkStat = ensureLivePlayerStat(state, actor.player, actor.team, true);
+            gkStat.saves += 1;
+            spawnImpactRipple(state, b.x, b.y, b.z, 2.7, '#fef08a');
             if (actor.team === 'home') state.stats.homeSaves += 1;
             else state.stats.awaySaves += 1;
             futbolAudio.playSave();
@@ -4118,6 +4627,7 @@ export function stepMatchSimulation(
         'info'
       );
       spawnParticles(state, b.x, b.y, 8, '#f8fafc', 4.4);
+      spawnImpactRipple(state, b.x, b.y, b.z, 3.2, '#f8fafc');
     } else if (inGoalMouthY && b.z <= GOAL_HEIGHT && (b.x < -0.25 || b.x > PITCH_W + 0.25)) {
       const scoringTeam: TeamSide = b.x > PITCH_W + 0.25 ? 'home' : 'away';
 
@@ -4162,17 +4672,30 @@ export function stepMatchSimulation(
         scoringClub.roster[9] ??
         scoringClub.roster[0];
       scorerObj.goals += 1;
+      const scorerLiveStat = ensureLivePlayerStat(state, scorerObj, scoringTeam, true);
+      scorerLiveStat.goals += 1;
       if (scorerObj.isCustomCareer) state.careerPlayerGoals += 1;
+
+      const concedingTeam: TeamSide = scoringTeam === 'home' ? 'away' : 'home';
+      const concedingGk = getActiveActors(state, concedingTeam).find((a) => a.isGk);
+      if (concedingGk) {
+        const cGkStat = ensureLivePlayerStat(state, concedingGk.player, concedingTeam, true);
+        cGkStat.goalsConceded += 1;
+      }
 
       let assisterName: string | undefined;
       if (b.assisterPlayerId && b.assisterPlayerId !== scorerObj.id) {
         const assisterObj = scoringClub.roster.find((p) => p.id === b.assisterPlayerId);
         if (assisterObj) {
           assisterObj.assists += 1;
+          const assisterLiveStat = ensureLivePlayerStat(state, assisterObj, scoringTeam, true);
+          assisterLiveStat.assists += 1;
           assisterName = assisterObj.name;
           if (assisterObj.isCustomCareer) state.careerPlayerAssists += 1;
         }
       }
+
+      refreshLivePlayerRatings(state);
 
       state.goals.push({
         team: scoringTeam,
@@ -4196,7 +4719,11 @@ export function stepMatchSimulation(
         `¡GOOOL de ${scoringClub.shortName}! Marca ${scorerObj.name}${assisterName ? ` a pase de ${assisterName}` : ''}.`,
         'goal'
       );
-      spawnParticles(state, clamp(b.x, 0.5, PITCH_W - 0.5), b.y, 20, '#facc15', 6);
+      const gxSpot = clamp(b.x, 0.5, PITCH_W - 0.5);
+      spawnParticles(state, gxSpot, b.y, 18, '#facc15', 6.2);
+      spawnParticles(state, gxSpot, b.y, 14, scoringClub.primaryColor, 5.6);
+      spawnParticles(state, gxSpot, b.y, 10, scoringClub.secondaryColor, 5.2);
+      spawnImpactRipple(state, gxSpot, b.y, 0.4, 4.5, '#facc15');
       futbolAudio.playWhistle('kickoff');
       futbolAudio.playGoalCheer();
       return;

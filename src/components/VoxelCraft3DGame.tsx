@@ -29,6 +29,7 @@ import { GameConfig } from '../game/config/GameConfig';
 import { SoundSystem } from '../game/systems/SoundSystem';
 import { TelemetryService } from '../game/telemetry/TelemetryService';
 import { AchievementManager } from '../game/systems/AchievementManager';
+import { MpActionRelay, multiplayerClient } from '../services/multiplayerClient';
 import {
   TOOL_STATS,
   VOXEL_BLOCKS,
@@ -186,6 +187,15 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
   const [pauseOpen, setPauseOpen] = useState(false);
   const [gameOver, setGameOver] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubStart = multiplayerClient.onMatchStart((room) => {
+      if (room.gameId === 'voxel_craft') {
+        setWorldSeed((s) => s + 1);
+      }
+    });
+    return () => unsubStart();
+  }, []);
 
   const [hud, setHud] = useState<HudSnapshot>(() => {
     const inv = {} as Record<VoxelBlockId, number>;
@@ -366,7 +376,10 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
     const initialClinical = getClinicalMetrics();
     let materialSet = createVoxelMaterialSet(renderer, initialClinical.fellowOpacity);
     const charTextures = createCharacterPixelTextures();
-    const world = new VoxelWorld3D(biome);
+    const onlineRoomSeed = multiplayerClient.isInActiveMatch('voxel_craft')
+      ? multiplayerClient.getRoomSeed()
+      : undefined;
+    const world = new VoxelWorld3D(biome, onlineRoomSeed);
     scene.add(world.worldGroup);
     world.updateStreaming(world.spawnPos.x, world.spawnPos.z, materialSet, castShadows, 25);
 
@@ -386,6 +399,93 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
     minerRig.root.position.copy(world.spawnPos);
     scene.add(minerRig.root);
     camera.add(minerRig.firstPersonArm);
+
+    // 6-MP. Remote Multiplayer 3D Miners + Shared Block Deltas
+    const remoteMiners = new Map<
+      string,
+      {
+        rig: Miner3DRig;
+        targetX: number;
+        targetY: number;
+        targetZ: number;
+        targetYaw: number;
+        walkPhase: number;
+        lastSeen: number;
+      }
+    >();
+
+    const initialMpRoom = multiplayerClient.getSnapshot().room;
+    if (initialMpRoom && initialMpRoom.voxelDeltas.length > 0) {
+      for (const delta of initialMpRoom.voxelDeltas) {
+        if (delta.y > 0 && delta.y < V3D_WORLD_HEIGHT) {
+          world.setBlockAndRebuild(
+            delta.x,
+            delta.y,
+            delta.z,
+            delta.blockId as VoxelBlockId,
+            materialSet,
+            castShadows
+          );
+        }
+      }
+    }
+
+    const unsubMpVoxel = multiplayerClient.onActionRelay((relay: MpActionRelay) => {
+      if (disposed) return;
+      if (relay.kind === 'voxel_block') {
+        const bx = Number(relay.payload.x);
+        const by = Number(relay.payload.y);
+        const bz = Number(relay.payload.z);
+        const blockId = String(relay.payload.blockId || 'air') as VoxelBlockId;
+        if (
+          Number.isFinite(bx) &&
+          Number.isFinite(by) &&
+          Number.isFinite(bz) &&
+          by > 0 &&
+          by < V3D_WORLD_HEIGHT &&
+          VOXEL_BLOCKS[blockId]
+        ) {
+          world.setBlockAndRebuild(bx, by, bz, blockId, materialSet, castShadows);
+        }
+      } else if (relay.kind === 'voxel_pos') {
+        const px = Number(relay.payload.x);
+        const py = Number(relay.payload.y);
+        const pz = Number(relay.payload.z);
+        const yaw = Number(relay.payload.yaw || 0);
+        if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
+
+        let entry = remoteMiners.get(relay.playerId);
+        if (!entry) {
+          const parsedColor = parseInt(relay.playerColor.replace('#', ''), 16);
+          const rig = createMiner3DModel(
+            Number.isFinite(parsedColor) ? parsedColor : 0x38bdf8,
+            'diamond',
+            castShadows,
+            charTextures
+          );
+          rig.headlampLight.intensity = 0;
+          rig.root.position.set(px, py, pz);
+          scene.add(rig.root);
+          entry = {
+            rig,
+            targetX: px,
+            targetY: py,
+            targetZ: pz,
+            targetYaw: yaw,
+            walkPhase: 0,
+            lastSeen: performance.now(),
+          };
+          remoteMiners.set(relay.playerId, entry);
+          showToast(`🌐 ${relay.playerName} entró al mundo 3D`);
+        } else {
+          entry.targetX = px;
+          entry.targetY = py;
+          entry.targetZ = pz;
+          entry.targetYaw = yaw;
+          entry.lastSeen = performance.now();
+        }
+      }
+    });
 
     // 6a. Orbiting Minecraft Square Sun, Square Moon & Pixel Stars
     const sunGeo = new THREE.BoxGeometry(11, 11, 1.5);
@@ -644,6 +744,12 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
         posZ: Math.floor(state.pz),
         inventory: { ...inv },
       });
+      multiplayerClient.sendTelemetry({
+        score: state.score,
+        level: state.pickaxeLevel,
+        hpPct: mode === 'creative' ? 100 : Math.round((state.hp / Math.max(1, state.maxHp)) * 100),
+        statusLabel: `${biome.name.split(' ')[0]} · ${state.blocksMined} bloq.`,
+      });
     };
 
     const persistProgress = () => {
@@ -710,6 +816,7 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
     const completeBlockBreak = (x: number, y: number, z: number, blockId: VoxelBlockId) => {
       const def = VOXEL_BLOCKS[blockId];
       world.setBlockAndRebuild(x, y, z, 'air', materialSet, castShadows);
+      multiplayerClient.sendAction('voxel_block', { x, y, z, blockId: 'air' });
 
       spawnDebris(x + 0.5, y + 0.5, z + 0.5, def.secondaryColor || def.primaryColor, 9);
       if (def.isRareOre) {
@@ -772,6 +879,7 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
       }
 
       world.setBlockAndRebuild(tx, ty, tz, blockId, materialSet, castShadows);
+      multiplayerClient.sendAction('voxel_block', { x: tx, y: ty, z: tz, blockId });
       if (mode === 'survival') inv[blockId] -= 1;
 
       state.blocksPlaced += 1;
@@ -986,6 +1094,15 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
         state.isGameOver = true;
         state.blocked = true;
         persistProgress();
+        if (multiplayerClient.isInActiveMatch('voxel_craft')) {
+          multiplayerClient.finishRun({
+            score: state.score,
+            level: state.pickaxeLevel,
+            hpPct: 0,
+            eliminated: true,
+            statusLabel: 'Derrotado',
+          });
+        }
         setGameOver(true);
       }
     };
@@ -1369,6 +1486,7 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
     // =========================================================================
     let disposed = false;
     let frameId = 0;
+    let lastPosSentMs = 0;
     const clock = new THREE.Clock();
 
     const afterDraw = (cb: () => void) => {
@@ -1754,6 +1872,47 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
         minerRig.firstPersonArm.rotation.set(swingAmt * -0.95, 0, swingAmt * 0.35);
       }
 
+      // Broadcast local player 3D position (~15 Hz) & interpolate remote multiplayer miners
+      const nowMs = performance.now();
+      const mpSnapNow = multiplayerClient.getSnapshot();
+      if (mpSnapNow.room?.status === 'playing' && nowMs - lastPosSentMs >= 66) {
+        lastPosSentMs = nowMs;
+        multiplayerClient.sendAction('voxel_pos', {
+          x: Number(state.px.toFixed(2)),
+          y: Number(state.py.toFixed(2)),
+          z: Number(state.pz.toFixed(2)),
+          yaw: Number(state.facingYaw.toFixed(2)),
+        });
+      }
+      for (const [remoteId, rm] of remoteMiners.entries()) {
+        if (nowMs - rm.lastSeen > 12000) {
+          scene.remove(rm.rig.root);
+          remoteMiners.delete(remoteId);
+          continue;
+        }
+        const dx = rm.targetX - rm.rig.root.position.x;
+        const dy = rm.targetY - rm.rig.root.position.y;
+        const dz = rm.targetZ - rm.rig.root.position.z;
+        const moved = Math.hypot(dx, dz);
+        rm.rig.root.position.x = THREE.MathUtils.damp(rm.rig.root.position.x, rm.targetX, 11, dt);
+        rm.rig.root.position.y = THREE.MathUtils.damp(rm.rig.root.position.y, rm.targetY, 11, dt);
+        rm.rig.root.position.z = THREE.MathUtils.damp(rm.rig.root.position.z, rm.targetZ, 11, dt);
+        rm.rig.bodyPivot.rotation.y = rm.targetYaw;
+        if (moved > 0.04) {
+          rm.walkPhase += dt * 11;
+          const rSwing = Math.sin(rm.walkPhase) * 0.5;
+          rm.rig.leftLeg.rotation.x = rSwing;
+          rm.rig.rightLeg.rotation.x = -rSwing;
+          rm.rig.leftArm.rotation.x = -rSwing * 0.7;
+          rm.rig.rightArm.rotation.x = rSwing * 0.6;
+        } else {
+          rm.rig.leftLeg.rotation.x = 0;
+          rm.rig.rightLeg.rotation.x = 0;
+          rm.rig.leftArm.rotation.x = 0;
+          rm.rig.rightArm.rotation.x = 0;
+        }
+      }
+
       // Animate hanging lanterns & flickering torches
       for (let i = 0; i < world.animatedLanterns.length; i++) {
         world.animatedLanterns[i].rotation.z = Math.sin(state.elapsed * 2.2 + i) * 0.08;
@@ -2072,6 +2231,9 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
 
     return () => {
       disposed = true;
+      unsubMpVoxel();
+      remoteMiners.forEach((rm) => scene.remove(rm.rig.root));
+      remoteMiners.clear();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();

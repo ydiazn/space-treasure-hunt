@@ -7,6 +7,8 @@ import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
 import { SpriteFactory } from '../graphics/SpriteFactory';
+import { multiplayerClient } from '../../services/multiplayerClient';
+import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
 
 interface Enemy {
   id: string;
@@ -128,6 +130,38 @@ export class XGalagaScene extends Phaser.Scene {
   // Settings listener cleanup
   private unsubscribeSettings?: () => void;
 
+  // Online Co-op Squadron state
+  private isOnlineMatch: boolean = false;
+  private mpPrng?: () => number;
+  private mpPosAccum: number = 0;
+  private mpTelAccum: number = 0;
+  private mpRelayUnsub?: () => void;
+  private enemyIdCounter: number = 0;
+  private killsTotal: number = 0;
+  private wingmanGraphics?: Phaser.GameObjects.Graphics;
+  private remoteWingmen = new Map<
+    string,
+    {
+      name: string;
+      colorHex: string;
+      x: number;
+      targetX: number;
+      y: number;
+      dual: boolean;
+      alive: boolean;
+      labelObj?: Phaser.GameObjects.Text;
+    }
+  >();
+  private remoteShots: Array<{ x: number; y: number; vx: number; vy: number; color: number }> = [];
+
+  private nextRand(): number {
+    return this.mpPrng ? this.mpPrng() : Math.random();
+  }
+
+  private nextRandRange(min: number, max: number): number {
+    return Math.floor(min + this.nextRand() * (max - min + 1));
+  }
+
   constructor() {
     super({ key: 'XGalagaScene' });
   }
@@ -210,6 +244,94 @@ export class XGalagaScene extends Phaser.Scene {
     // Clean teardown on exit
     this.events.once('shutdown', this.shutdown, this);
 
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('x_galaga');
+    this.mpPosAccum = 0;
+    this.mpTelAccum = 0;
+    this.enemyIdCounter = 0;
+    this.killsTotal = 0;
+    this.remoteWingmen.clear();
+    this.remoteShots = [];
+    if (this.isOnlineMatch) {
+      this.wingmanGraphics = this.add.graphics().setDepth(13);
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        const p = relay.payload;
+        if (relay.kind === 'xg_pos') {
+          const rx = Number(p.x ?? this.scale.width / 2);
+          const ry = Number(p.y ?? this.playerY);
+          const dual = Boolean(p.dual);
+          const alive = p.alive !== false;
+          let wm = this.remoteWingmen.get(relay.playerId);
+          if (!wm) {
+            const labelObj = this.add
+              .text(rx, ry + 26, relay.playerName.slice(0, 11), {
+                fontSize: '10px',
+                fontStyle: 'bold',
+                fontFamily: 'monospace',
+                color: relay.playerColor || '#38bdf8',
+                backgroundColor: '#020617cc',
+                padding: { x: 4, y: 1 },
+              })
+              .setOrigin(0.5)
+              .setDepth(16);
+            wm = {
+              name: relay.playerName,
+              colorHex: relay.playerColor || '#38bdf8',
+              x: rx,
+              targetX: rx,
+              y: ry,
+              dual,
+              alive,
+              labelObj,
+            };
+            this.remoteWingmen.set(relay.playerId, wm);
+          } else {
+            wm.targetX = rx;
+            wm.y = ry;
+            wm.dual = dual;
+            wm.alive = alive;
+          }
+        } else if (relay.kind === 'xg_shot') {
+          const sx = Number(p.x ?? this.scale.width / 2);
+          const sy = Number(p.y ?? this.playerY - 16);
+          const dual = Boolean(p.dual);
+          const col = Phaser.Display.Color.HexStringToColor(relay.playerColor || '#38bdf8').color;
+          if (dual) {
+            this.remoteShots.push(
+              { x: sx - 24, y: sy, vx: -50, vy: -760, color: col },
+              { x: sx - 10, y: sy, vx: 0, vy: -760, color: col },
+              { x: sx + 10, y: sy, vx: 0, vy: -760, color: col },
+              { x: sx + 24, y: sy, vx: 50, vy: -760, color: col }
+            );
+          } else {
+            this.remoteShots.push(
+              { x: sx - 10, y: sy, vx: 0, vy: -760, color: col },
+              { x: sx + 10, y: sy, vx: 0, vy: -760, color: col }
+            );
+          }
+        } else if (relay.kind === 'xg_kill') {
+          const enemyId = typeof p.enemyId === 'string' ? p.enemyId : '';
+          const dmg = Number(p.dmg ?? 1);
+          const target = this.enemies.find((e) => e.id === enemyId);
+          if (target) {
+            this.hitEnemy(target, dmg, true);
+          }
+        } else if (relay.kind === 'xg_bomb') {
+          const flash = this.add
+            .rectangle(width / 2, height / 2, width, height, 0x38bdf8, 0.3)
+            .setDepth(40);
+          this.tweens.add({ targets: flash, alpha: 0, duration: 300, onComplete: () => flash.destroy() });
+          [...this.enemies].forEach((e) => this.hitEnemy(e, 5, true));
+        } else if (relay.kind === 'xg_wave') {
+          const nextW = Number(p.wave ?? 1);
+          if (nextW > this.wave && !this.isGameOver && !this.isVictory) {
+            this.startWave(nextW);
+          }
+        }
+      });
+    }
+
     // Log telemetry
     TelemetryService.getInstance().logEvent('PLANET_STARTED', {
       game: 'X-Galaga 90s',
@@ -218,13 +340,15 @@ export class XGalagaScene extends Phaser.Scene {
       fellowEyeContrast: GameConfig.clinical.fellowEyeContrast,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'x_galaga',
-      isFirstLevel: this.wave === 1,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
-    });
+    if (!this.isOnlineMatch) {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'x_galaga',
+        isFirstLevel: this.wave === 1,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
   }
 
   private getFellowAlpha(): number {
@@ -656,6 +780,10 @@ export class XGalagaScene extends Phaser.Scene {
 
   private startWave(waveNum: number): void {
     this.wave = waveNum;
+    this.enemyIdCounter = 0;
+    this.mpPrng = this.isOnlineMatch
+      ? mulberry32(deriveSubSeed(multiplayerClient.getRoomSeed(), waveNum))
+      : undefined;
     const speedPct = Math.round(this.getDifficultyScale() * 100);
     this.waveText.setText(`FASE: ${this.wave} (${speedPct}%)`);
     this.clearEnemies();
@@ -833,7 +961,8 @@ export class XGalagaScene extends Phaser.Scene {
     hp: number,
     points: number
   ): Enemy {
-    const id = `enemy_${Date.now()}_${Math.random()}`;
+    this.enemyIdCounter += 1;
+    const id = `w${this.wave}_e${this.enemyIdCounter}`;
     const container = this.add.container(targetX, -50).setDepth(10);
     container.setAlpha(this.getFellowAlpha());
 
@@ -872,9 +1001,12 @@ export class XGalagaScene extends Phaser.Scene {
       hp,
       maxHp: hp,
       state: 'entering',
-      diveTimer: type === 'boss' ? Math.max(1200, 2400 - this.wave * 110) : Phaser.Math.Between(minDive, maxDive),
+      diveTimer:
+        type === 'boss'
+          ? Math.max(1200, 2400 - this.wave * 110)
+          : this.nextRandRange(minDive, maxDive),
       diveAngle: 0,
-      divePattern: Phaser.Math.Between(0, 1),
+      divePattern: this.nextRandRange(0, 1),
       container,
       sprite,
       hpBar,
@@ -940,6 +1072,13 @@ export class XGalagaScene extends Phaser.Scene {
     this.totalShots++;
 
     SoundSystem.getInstance().playGalagaLaser();
+    if (this.isOnlineMatch) {
+      multiplayerClient.sendAction('xg_shot', {
+        x: Math.round(this.playerX),
+        y: Math.round(this.playerY - 16),
+        dual: this.hasDualFighter,
+      });
+    }
 
     if (this.hasDualFighter) {
       this.createLaser(this.playerX - 30, this.playerY - 14, -55);
@@ -998,6 +1137,9 @@ export class XGalagaScene extends Phaser.Scene {
 
     SoundSystem.getInstance().playGalagaExplosion(true);
     AchievementManager.recordStat('x_galaga', 'xg_emp', 1);
+    if (this.isOnlineMatch) {
+      multiplayerClient.sendAction('xg_bomb', {}, 'lanzó una Bomba EMP de escuadrón');
+    }
 
     // Shockwave Screen Flash
     const flash = this.add
@@ -1026,17 +1168,30 @@ export class XGalagaScene extends Phaser.Scene {
     });
   }
 
-  private hitEnemy(enemy: Enemy, damage: number = 1): void {
+  private hitEnemy(enemy: Enemy, damage: number = 1, fromRemote: boolean = false): void {
     enemy.hp -= damage;
-    this.totalHits++;
+    if (!fromRemote) {
+      this.totalHits++;
+    }
+
+    if (this.isOnlineMatch && !fromRemote) {
+      multiplayerClient.sendAction('xg_kill', {
+        enemyId: enemy.id,
+        dmg: damage,
+        killed: enemy.hp <= 0,
+      });
+    }
 
     if (enemy.hp <= 0) {
-      AchievementManager.recordStat('x_galaga', 'xg_kills', 1);
-      this.playerScore += enemy.points;
-      this.scoreText.setText(`PUNTAJE: ${this.playerScore.toString().padStart(6, '0')}`);
-      if (this.playerScore > this.highScore) {
-        this.highScore = this.playerScore;
-        this.highScoreText.setText(`RÉCORD: ${this.highScore.toString().padStart(6, '0')}`);
+      if (!fromRemote) {
+        AchievementManager.recordStat('x_galaga', 'xg_kills', 1);
+        this.killsTotal += 1;
+        this.playerScore += enemy.points;
+        this.scoreText.setText(`PUNTAJE: ${this.playerScore.toString().padStart(6, '0')}`);
+        if (this.playerScore > this.highScore) {
+          this.highScore = this.playerScore;
+          this.highScoreText.setText(`RÉCORD: ${this.highScore.toString().padStart(6, '0')}`);
+        }
       }
 
       SoundSystem.getInstance().playGalagaExplosion(enemy.type === 'boss');
@@ -1049,7 +1204,7 @@ export class XGalagaScene extends Phaser.Scene {
             : 0x4ade80;
       this.spawnExplosion(enemy.x, enemy.y, burstColor, enemy.type === 'boss' ? 32 : 14);
 
-      if (Math.random() < 0.22 || enemy.type === 'commander') {
+      if (this.nextRand() < 0.22 || enemy.type === 'commander') {
         this.spawnPowerUp(enemy.x, enemy.y);
       }
 
@@ -1062,12 +1217,14 @@ export class XGalagaScene extends Phaser.Scene {
     } else {
       this.drawEnemy(enemy);
       this.spawnExplosion(enemy.x, enemy.y, 0x38bdf8, 5);
-      SoundSystem.getInstance().playGalagaLaser();
+      if (!fromRemote) {
+        SoundSystem.getInstance().playGalagaLaser();
+      }
     }
   }
 
   private spawnPowerUp(x: number, y: number): void {
-    const roll = Math.random();
+    const roll = this.nextRand();
     let type: 'dual' | 'shield' | 'bomb' | 'rapid';
     if (roll < 0.04) {
       type = 'bomb';
@@ -1170,7 +1327,11 @@ export class XGalagaScene extends Phaser.Scene {
 
     this.time.delayedCall(2700, () => {
       if (!this.isGameOver) {
-        this.startWave(this.wave + 1);
+        const nextWave = this.wave + 1;
+        if (this.isOnlineMatch) {
+          multiplayerClient.sendAction('xg_wave', { wave: nextWave }, `completó la Fase ${this.wave}`);
+        }
+        this.startWave(nextWave);
       }
     });
   }
@@ -1216,6 +1377,19 @@ export class XGalagaScene extends Phaser.Scene {
     this.playerContainer.setVisible(false);
     SoundSystem.getInstance().playDisintegrateSound();
     this.showBanner('GAME OVER\n¡Excelente sesión de entrenamiento visual!', 4000);
+
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.playerScore,
+        kills: this.killsTotal,
+        level: this.wave,
+        hpPct: 0,
+        eliminated: true,
+        coopSuccess: false,
+        statusLabel: 'Nave destruida',
+      });
+      return;
+    }
 
     this.time.delayedCall(4100, () => {
       this.scene.start('XGalagaWelcomeScene');
@@ -1351,6 +1525,87 @@ export class XGalagaScene extends Phaser.Scene {
 
     // 7. Update Enemies & Swooping Dives
     this.updateEnemies(dt, width, height);
+
+    // 8. Co-op Wingmen sync & rendering
+    if (this.isOnlineMatch) {
+      this.updateCoopSquadron(dt, delta);
+    }
+  }
+
+  private updateCoopSquadron(dt: number, deltaMs: number): void {
+    if (!this.isGameOver) {
+      this.mpPosAccum += deltaMs;
+      if (this.mpPosAccum >= 66) {
+        this.mpPosAccum = 0;
+        multiplayerClient.sendAction('xg_pos', {
+          x: Math.round(this.playerX),
+          y: Math.round(this.playerY),
+          dual: this.hasDualFighter,
+          alive: !this.isGameOver && this.playerLives > 0,
+        });
+      }
+
+      this.mpTelAccum += deltaMs;
+      if (this.mpTelAccum >= 380) {
+        this.mpTelAccum = 0;
+        multiplayerClient.sendTelemetry({
+          score: this.playerScore,
+          kills: this.killsTotal,
+          level: this.wave,
+          hpPct: Math.round((Math.max(0, this.playerLives) / 3) * 100),
+          statusLabel: `Fase ${this.wave} · ${this.playerScore.toLocaleString()} pts`,
+        });
+      }
+    }
+
+    if (!this.wingmanGraphics) return;
+    const g = this.wingmanGraphics;
+    g.clear();
+
+    for (let i = this.remoteShots.length - 1; i >= 0; i--) {
+      const s = this.remoteShots[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if (s.y < -24) {
+        this.remoteShots.splice(i, 1);
+        continue;
+      }
+      g.fillStyle(s.color, 0.72);
+      g.fillRect(s.x - 1.5, s.y - 8, 3, 14);
+    }
+
+    this.remoteWingmen.forEach((wm) => {
+      wm.x = Phaser.Math.Linear(wm.x, wm.targetX, Math.min(1, dt * 15));
+      if (!wm.alive) {
+        wm.labelObj?.setVisible(false);
+        return;
+      }
+      wm.labelObj?.setVisible(true);
+      wm.labelObj?.setPosition(wm.x, wm.y + 26);
+
+      const col = Phaser.Display.Color.HexStringToColor(wm.colorHex || '#38bdf8').color;
+      const drawJet = (jx: number, jy: number, sc: number) => {
+        g.fillStyle(col, 0.25);
+        g.fillCircle(jx, jy, 24 * sc);
+        g.lineStyle(2, col, 0.85);
+        g.fillStyle(0x0f172a, 0.75);
+        g.beginPath();
+        g.moveTo(jx, jy - 18 * sc);
+        g.lineTo(jx + 16 * sc, jy + 12 * sc);
+        g.lineTo(jx + 4 * sc, jy + 6 * sc);
+        g.lineTo(jx - 4 * sc, jy + 6 * sc);
+        g.lineTo(jx - 16 * sc, jy + 12 * sc);
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+      };
+      if (wm.dual) {
+        drawJet(wm.x - 18, wm.y + 3, 0.78);
+        drawJet(wm.x + 18, wm.y + 3, 0.78);
+      } else {
+        drawJet(wm.x, wm.y, 0.9);
+      }
+    });
   }
 
   private updateEnemies(dt: number, width: number, height: number): void {
@@ -1491,6 +1746,16 @@ export class XGalagaScene extends Phaser.Scene {
   }
 
   shutdown(): void {
+    if (this.mpRelayUnsub) {
+      this.mpRelayUnsub();
+      this.mpRelayUnsub = undefined;
+    }
+    this.remoteWingmen.forEach((wm) => wm.labelObj?.destroy());
+    this.remoteWingmen.clear();
+    if (this.wingmanGraphics) {
+      this.wingmanGraphics.destroy();
+      this.wingmanGraphics = undefined;
+    }
     if (this.unsubscribeSettings) {
       this.unsubscribeSettings();
       this.unsubscribeSettings = undefined;

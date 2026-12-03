@@ -4,6 +4,8 @@ import { SoundSystem } from '../systems/SoundSystem';
 import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
+import { deriveSubSeed } from '../multiplayer/gameRules';
+import { multiplayerClient } from '../../services/multiplayerClient';
 import {
   ArenaHazardDef,
   ArenaPlatformDef,
@@ -279,12 +281,58 @@ export class StickmanDuelistScene extends Phaser.Scene {
   };
 
   private clinicalListener?: () => void;
+  private isOnlineMatch: boolean = false;
+  private isOnlineHost: boolean = false;
+  private mpRelayUnsub?: () => void;
+  private mpInputAccum: number = 0;
+  private mpStateAccum: number = 0;
+  private mpTelemetryAccum: number = 0;
+  private mpEndSent: boolean = false;
+  private remoteP2Input = {
+    left: false,
+    right: false,
+    down: false,
+    jumpJust: false,
+    swingJust: false,
+    specialJust: false,
+  };
+  private prevSyncInput = { left: false, right: false, down: false };
 
   constructor() {
     super({ key: 'StickmanDuelistScene' });
   }
 
   create(): void {
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('stickman_duelist');
+    this.isOnlineHost = this.isOnlineMatch && multiplayerClient.isHost();
+    this.mpInputAccum = 0;
+    this.mpStateAccum = 0;
+    this.mpTelemetryAccum = 0;
+    this.mpEndSent = false;
+    this.remoteP2Input = {
+      left: false,
+      right: false,
+      down: false,
+      jumpJust: false,
+      swingJust: false,
+      specialJust: false,
+    };
+    this.prevSyncInput = { left: false, right: false, down: false };
+
+    if (this.isOnlineMatch) {
+      STICKMAN_SESSION_SETTINGS.mode = 'VERSUS_2P';
+      const seed = Math.abs(multiplayerClient.getRoomSeed());
+      const arenaIds = Object.keys(STICKMAN_ARENAS) as Array<keyof typeof STICKMAN_ARENAS>;
+      const arenaPick = arenaIds[seed % arenaIds.length];
+      if (arenaPick) {
+        STICKMAN_SESSION_SETTINGS.arenaId = arenaPick;
+      }
+      const w1 = STICKMAN_WEAPON_LIST[seed % STICKMAN_WEAPON_LIST.length];
+      const w2 = STICKMAN_WEAPON_LIST[(seed >> 2) % STICKMAN_WEAPON_LIST.length];
+      if (w1) STICKMAN_SESSION_SETTINGS.p1Weapon = w1.id;
+      if (w2) STICKMAN_SESSION_SETTINGS.p2Weapon = w2.id;
+    }
+
     this.arena = STICKMAN_ARENAS[STICKMAN_SESSION_SETTINGS.arenaId];
     this.elapsedTime = 0;
     this.roundTime = 0;
@@ -323,6 +371,24 @@ export class StickmanDuelistScene extends Phaser.Scene {
     this.buildHUD();
     this.startRound();
 
+    if (this.isOnlineMatch) {
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        if (this.isOnlineHost && relay.kind === 'sd_input') {
+          const p = relay.payload;
+          this.remoteP2Input.left = Boolean(p.l);
+          this.remoteP2Input.right = Boolean(p.r);
+          this.remoteP2Input.down = Boolean(p.d);
+          if (p.j) this.remoteP2Input.jumpJust = true;
+          if (p.sw) this.remoteP2Input.swingJust = true;
+          if (p.sp) this.remoteP2Input.specialJust = true;
+        } else if (!this.isOnlineHost && relay.kind === 'sd_state') {
+          this.applyOnlineHostState(relay.payload);
+        }
+      });
+    }
+
     this.clinicalListener = () => {
       if (this.scene.isActive()) {
         this.refreshHUDColors();
@@ -333,6 +399,8 @@ export class StickmanDuelistScene extends Phaser.Scene {
       if (this.clinicalListener) {
         window.removeEventListener('clinical-settings-updated', this.clinicalListener);
       }
+      this.mpRelayUnsub?.();
+      this.mpRelayUnsub = undefined;
     });
 
     TelemetryService.getInstance().logEvent('SESSION_STARTED', {
@@ -343,13 +411,15 @@ export class StickmanDuelistScene extends Phaser.Scene {
       p2Weapon: STICKMAN_SESSION_SETTINGS.p2Weapon,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'stickman_duelist',
-      isFirstLevel: this.roundNumber === 1 && this.waveNumber === 1,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
-    });
+    if (!this.isOnlineMatch) {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'stickman_duelist',
+        isFirstLevel: this.roundNumber === 1 && this.waveNumber === 1,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
   }
 
   private setupKeyboard(): void {
@@ -893,10 +963,25 @@ export class StickmanDuelistScene extends Phaser.Scene {
     }
 
     const aiMaxHp = isSurvival ? 85 + (this.waveNumber - 1) * 15 : 100;
+    const p2IsAI = !this.isOnlineMatch && STICKMAN_SESSION_SETTINGS.mode !== 'VERSUS_2P';
+
+    const players = multiplayerClient.getSnapshot().room?.players ?? [];
+    const hostPlayer = players.find((p) => p.isHost) ?? players[0];
+    const guestPlayer = players.find((p) => !p.isHost) ?? players[1];
+
+    const p1Label = this.isOnlineMatch && hostPlayer ? hostPlayer.name.toUpperCase() : 'JUGADOR 1';
+    const p2Label =
+      this.isOnlineMatch && guestPlayer
+        ? guestPlayer.name.toUpperCase()
+        : isSurvival
+        ? `OLEADA ${this.waveNumber}`
+        : p2IsAI
+        ? 'IA RIVAL'
+        : 'JUGADOR 2';
 
     this.p1 = this.createFighter(
       'P1',
-      'JUGADOR 1',
+      p1Label,
       false,
       this.arena.spawnP1.x,
       this.arena.spawnP1.y,
@@ -906,10 +991,9 @@ export class StickmanDuelistScene extends Phaser.Scene {
       p1PrevHp
     );
 
-    const p2IsAI = STICKMAN_SESSION_SETTINGS.mode !== 'VERSUS_2P';
     this.p2 = this.createFighter(
       'P2',
-      isSurvival ? `OLEADA ${this.waveNumber}` : p2IsAI ? 'IA RIVAL' : 'JUGADOR 2',
+      p2Label,
       p2IsAI,
       this.arena.spawnP2.x,
       this.arena.spawnP2.y,
@@ -920,7 +1004,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
     );
 
     this.p1NameText.setText(
-      `P1 • ${this.p1.weapon.shortName.toUpperCase()} NV.${getWeaponLevel(this.p1.weapon.id)}`
+      `${p1Label.slice(0, 10)} • ${this.p1.weapon.shortName.toUpperCase()}`
     );
 
     if (isSurvival) {
@@ -928,6 +1012,11 @@ export class StickmanDuelistScene extends Phaser.Scene {
       this.p2NameText.setText(`OLEADA ${this.waveNumber} • ${STICKMAN_WEAPONS[p2WeaponId].shortName.toUpperCase()}`);
     } else {
       this.roundText.setText(`RONDA ${this.roundNumber}`);
+      if (this.isOnlineMatch) {
+        this.p2NameText.setText(
+          `${p2Label.slice(0, 10)} • ${this.p2.weapon.shortName.toUpperCase()}`
+        );
+      }
     }
 
     this.refreshHUDColors();
@@ -1023,7 +1112,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
   }
 
   update(_time: number, rawDelta: number): void {
-    if (Phaser.Input.Keyboard.JustDown(this.keys.p) || Phaser.Input.Keyboard.JustDown(this.keys.esc)) {
+    if (!this.isOnlineMatch && (Phaser.Input.Keyboard.JustDown(this.keys.p) || Phaser.Input.Keyboard.JustDown(this.keys.esc))) {
       if (!this.isMatchOver) {
         this.togglePause();
       }
@@ -1033,6 +1122,40 @@ export class StickmanDuelistScene extends Phaser.Scene {
 
     const dt = Math.min(rawDelta, 34) * 0.001;
     this.elapsedTime += dt;
+
+    if (this.isOnlineMatch && !this.isOnlineHost) {
+      this.updatePlatformsAndHazards(dt);
+      this.sendOnlineGuestInput(dt);
+      // Smooth local interpolation of fighter kinematics between 20Hz snapshots
+      for (const f of [this.p1, this.p2]) {
+        if (!f || !f.alive) continue;
+        f.x += f.vx * dt * 0.35;
+        f.y += f.vy * dt * 0.35;
+        f.armAngle += f.armAngVel * dt * 0.65;
+        const shoulderX = f.x + Math.sin(f.tilt) * 10;
+        const shoulderY = f.y - 36;
+        f.handX = shoulderX + Math.cos(f.armAngle) * 26;
+        f.handY = shoulderY + Math.sin(f.armAngle) * 26;
+        f.tipX = f.handX + Math.cos(f.armAngle) * f.weapon.reach;
+        f.tipY = f.handY + Math.sin(f.armAngle) * f.weapon.reach;
+        if (f.hitFlashTimer > 0) f.hitFlashTimer = Math.max(0, f.hitFlashTimer - dt);
+        f.scarf[0].x = f.x + Math.sin(f.tilt) * 14;
+        f.scarf[0].y = f.y - 50;
+        for (let i = 1; i < f.scarf.length; i++) {
+          const prev = f.scarf[i - 1];
+          const curr = f.scarf[i];
+          const dx = curr.x - prev.x;
+          const dy = curr.y - prev.y + 0.6;
+          const d = Math.hypot(dx, dy) || 1;
+          curr.x = prev.x + (dx / d) * 7 - f.vx * 0.004;
+          curr.y = prev.y + (dy / d) * 7;
+        }
+      }
+      this.updateParticlesAndEffects(dt);
+      this.updateHUD();
+      this.renderAll();
+      return;
+    }
 
     if (this.hitstopTimer > 0) {
       this.hitstopTimer -= dt;
@@ -1049,7 +1172,9 @@ export class StickmanDuelistScene extends Phaser.Scene {
     if (!this.roundEnded && !this.isMatchOver) {
       AchievementManager.tickErrorFree('stickman_duelist', Math.min(rawDelta, 50));
       this.updatePlayerControls(dt);
-      if (this.p2.isAI) {
+      if (this.isOnlineMatch && this.isOnlineHost) {
+        this.updateRemoteP2Controls(dt);
+      } else if (this.p2.isAI) {
         this.updateAI(this.p2, this.p1, dt);
       } else {
         this.updatePlayer2Controls(dt);
@@ -1070,9 +1195,218 @@ export class StickmanDuelistScene extends Phaser.Scene {
       }
     }
 
+    if (this.isOnlineMatch && this.isOnlineHost) {
+      this.broadcastOnlineHostState(dt);
+    }
+
     this.updateParticlesAndEffects(dt);
     this.updateHUD();
     this.renderAll();
+  }
+
+  private sendOnlineGuestInput(dt: number): void {
+    if (this.isMatchOver) return;
+    const left = this.keys.a.isDown || this.keys.left.isDown;
+    const right = this.keys.d.isDown || this.keys.right.isDown;
+    const down = this.keys.s.isDown || this.keys.down.isDown;
+    const jumpJust =
+      Phaser.Input.Keyboard.JustDown(this.keys.w) ||
+      Phaser.Input.Keyboard.JustDown(this.keys.up);
+    const swingJust =
+      Phaser.Input.Keyboard.JustDown(this.keys.f) ||
+      Phaser.Input.Keyboard.JustDown(this.keys.space) ||
+      Phaser.Input.Keyboard.JustDown(this.keys.enter) ||
+      Phaser.Input.Keyboard.JustDown(this.keys.k);
+    const specialJust =
+      Phaser.Input.Keyboard.JustDown(this.keys.e) ||
+      Phaser.Input.Keyboard.JustDown(this.keys.shift) ||
+      Phaser.Input.Keyboard.JustDown(this.keys.l);
+
+    this.mpInputAccum += dt;
+    const changedDir =
+      left !== this.prevSyncInput.left ||
+      right !== this.prevSyncInput.right ||
+      down !== this.prevSyncInput.down;
+
+    if (jumpJust || swingJust || specialJust || changedDir || this.mpInputAccum >= 0.05) {
+      this.mpInputAccum = 0;
+      this.prevSyncInput = { left, right, down };
+      multiplayerClient.sendAction('sd_input', {
+        l: left ? 1 : 0,
+        r: right ? 1 : 0,
+        d: down ? 1 : 0,
+        j: jumpJust ? 1 : 0,
+        sw: swingJust ? 1 : 0,
+        sp: specialJust ? 1 : 0,
+      });
+    }
+  }
+
+  private updateRemoteP2Controls(dt: number): void {
+    const f = this.p2;
+    if (!f.alive) return;
+    const rIn = this.remoteP2Input;
+    this.applyFighterMovementInput(
+      f,
+      this.p1,
+      rIn.left,
+      rIn.right,
+      rIn.jumpJust,
+      rIn.down,
+      dt,
+      false
+    );
+    if (rIn.swingJust) {
+      this.triggerSwing(f, this.p1);
+    }
+    if (rIn.specialJust) {
+      this.triggerSpecial(f, this.p1);
+    }
+    rIn.jumpJust = false;
+    rIn.swingJust = false;
+    rIn.specialJust = false;
+  }
+
+  private packFighterState(f: FighterState) {
+    return [
+      Math.round(f.x),
+      Math.round(f.y),
+      Math.round(f.vx),
+      Math.round(f.vy),
+      Math.round(f.hp),
+      f.facing,
+      Number(f.armAngle.toFixed(2)),
+      Number(f.armAngVel.toFixed(1)),
+      Number(f.swingTimer.toFixed(2)),
+      Number(f.whirlTimer.toFixed(2)),
+      Number(f.specialCooldown.toFixed(2)),
+      f.alive ? 1 : 0,
+      f.hitFlashTimer > 0 ? 1 : 0,
+    ];
+  }
+
+  private broadcastOnlineHostState(dt: number): void {
+    this.mpStateAccum += dt;
+    this.mpTelemetryAccum += dt;
+
+    if (this.mpStateAccum >= 0.045) {
+      this.mpStateAccum = 0;
+      multiplayerClient.sendAction('sd_state', {
+        t: Number(this.elapsedTime.toFixed(2)),
+        rt: Number(this.roundTime.toFixed(1)),
+        rn: this.roundNumber,
+        w1: this.p1Wins,
+        w2: this.p2Wins,
+        re: this.roundEnded ? 1 : 0,
+        mo: this.isMatchOver ? 1 : 0,
+        p1: this.packFighterState(this.p1),
+        p2: this.packFighterState(this.p2),
+        pr: this.projectiles.slice(0, 12).map((pr) => [
+          pr.owner,
+          pr.kind,
+          Math.round(pr.x),
+          Math.round(pr.y),
+          Math.round(pr.vx),
+          Math.round(pr.vy),
+          pr.radius,
+          pr.color,
+          Number(pr.angle.toFixed(2)),
+        ]),
+      });
+    }
+
+    if (this.mpTelemetryAccum >= 0.35 && !this.isMatchOver) {
+      this.mpTelemetryAccum = 0;
+      multiplayerClient.sendTelemetry({
+        score: this.p1Wins * 500 + Math.max(0, Math.round(this.p1.hp)),
+        kills: this.p1Wins,
+        hpPct: Math.max(0, Math.round((this.p1.hp / this.p1.maxHp) * 100)),
+        statusLabel: `R${this.roundNumber} • ${this.p1Wins}-${this.p2Wins}`,
+      });
+    }
+  }
+
+  private applyOnlineHostState(p: Record<string, unknown>): void {
+    if (typeof p.t === 'number') this.elapsedTime = p.t;
+    if (typeof p.rt === 'number') this.roundTime = p.rt;
+    const prevW1 = this.p1Wins;
+    const prevW2 = this.p2Wins;
+    if (typeof p.rn === 'number' && p.rn !== this.roundNumber) {
+      this.roundNumber = p.rn;
+      this.roundText?.setText(`RONDA ${this.roundNumber}`);
+    }
+    if (typeof p.w1 === 'number') this.p1Wins = p.w1;
+    if (typeof p.w2 === 'number') this.p2Wins = p.w2;
+    this.roundEnded = Boolean(p.re);
+    this.isMatchOver = Boolean(p.mo);
+
+    if (this.p1Wins !== prevW1 || this.p2Wins !== prevW2) {
+      this.refreshHUDColors();
+    }
+
+    const applyPack = (f: FighterState, row: unknown) => {
+      if (!Array.isArray(row) || row.length < 13) return;
+      const wasAlive = f.alive;
+      f.x = Number(row[0]);
+      f.y = Number(row[1]);
+      f.vx = Number(row[2]);
+      f.vy = Number(row[3]);
+      f.hp = Number(row[4]);
+      f.facing = Number(row[5]) >= 0 ? 1 : -1;
+      f.armAngle = Number(row[6]);
+      f.armAngVel = Number(row[7]);
+      f.swingTimer = Number(row[8]);
+      f.whirlTimer = Number(row[9]);
+      f.specialCooldown = Number(row[10]);
+      f.alive = Boolean(row[11]);
+      if (row[12]) f.hitFlashTimer = 0.12;
+      if (wasAlive && !f.alive) {
+        this.triggerRagdollKO(f);
+        SoundSystem.getInstance().playStickKO();
+      }
+    };
+
+    applyPack(this.p1, p.p1);
+    applyPack(this.p2, p.p2);
+
+    if (Array.isArray(p.pr)) {
+      this.projectiles = (p.pr as unknown[][]).map((row) => ({
+        owner: row[0] === 'P2' ? 'P2' : 'P1',
+        kind: (typeof row[1] === 'string' ? row[1] : 'wave') as StickProjectile['kind'],
+        x: Number(row[2]),
+        y: Number(row[3]),
+        vx: Number(row[4]),
+        vy: Number(row[5]),
+        radius: Number(row[6] ?? 16),
+        damage: 0,
+        knockback: 0,
+        color: Number(row[7] ?? 0x38bdf8),
+        age: 0,
+        maxAge: 1,
+        angle: Number(row[8] ?? 0),
+        returning: false,
+        hitIds: new Set(),
+      }));
+    }
+
+    if (this.isMatchOver && !this.mpEndSent) {
+      this.mpEndSent = true;
+      const p2Won = this.p2Wins >= 2;
+      multiplayerClient.finishRun({
+        score: this.p2Wins * 500 + Math.max(0, Math.round(this.p2.hp)),
+        kills: this.p2Wins,
+        hpPct: Math.max(0, Math.round((this.p2.hp / this.p2.maxHp) * 100)),
+        eliminated: !p2Won,
+        statusLabel: p2Won ? 'Ganador' : 'Eliminado',
+      });
+    } else if (!this.isMatchOver && Math.random() < 0.25) {
+      multiplayerClient.sendTelemetry({
+        score: this.p2Wins * 500 + Math.max(0, Math.round(this.p2.hp)),
+        kills: this.p2Wins,
+        hpPct: Math.max(0, Math.round((this.p2.hp / this.p2.maxHp) * 100)),
+        statusLabel: `R${this.roundNumber} • ${this.p1Wins}-${this.p2Wins}`,
+      });
+    }
   }
 
   private updatePlatformsAndHazards(dt: number): void {
@@ -2183,16 +2517,30 @@ export class StickmanDuelistScene extends Phaser.Scene {
         coinsEarned: this.matchCoinsEarned,
       });
 
-      this.time.delayedCall(1100, () => {
-        if (this.scene.isActive()) {
-          const title = p1Won
-            ? '¡VICTORIA JUGADOR 1!'
-            : mode === 'VERSUS_2P'
-            ? '¡VICTORIA JUGADOR 2!'
-            : '¡DERROTA ANTE LA IA!';
-          this.showMatchEndModal(p1Won, title);
-        }
-      });
+      if (this.isOnlineMatch && this.isOnlineHost && !this.mpEndSent) {
+        this.mpEndSent = true;
+        this.broadcastOnlineHostState(1);
+        multiplayerClient.finishRun({
+          score: this.p1Wins * 500 + Math.max(0, Math.round(this.p1.hp)),
+          kills: this.p1Wins,
+          hpPct: Math.max(0, Math.round((this.p1.hp / this.p1.maxHp) * 100)),
+          eliminated: !p1Won,
+          statusLabel: p1Won ? 'Ganador' : 'Eliminado',
+        });
+      }
+
+      if (!this.isOnlineMatch) {
+        this.time.delayedCall(1100, () => {
+          if (this.scene.isActive()) {
+            const title = p1Won
+              ? '¡VICTORIA JUGADOR 1!'
+              : mode === 'VERSUS_2P'
+              ? '¡VICTORIA JUGADOR 2!'
+              : '¡DERROTA ANTE LA IA!';
+            this.showMatchEndModal(p1Won, title);
+          }
+        });
+      }
     } else {
       this.roundNumber++;
     }

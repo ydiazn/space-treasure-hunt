@@ -19,6 +19,7 @@ import {
   Globe,
   HeartPulse,
   Info,
+  Landmark,
   List,
   Lock,
   Maximize,
@@ -55,6 +56,7 @@ import { ClinicalSettingsManager } from '../game/config/ClinicalSettingsManager'
 import { AchievementManager } from '../game/systems/AchievementManager';
 import { SoundSystem } from '../game/systems/SoundSystem';
 import { TutorialModeManager } from '../game/systems/TutorialModeManager';
+import { multiplayerClient } from '../services/multiplayerClient';
 import {
   WC_AIR_OPS,
   WC_CAMPAIGNS,
@@ -83,8 +85,10 @@ import {
   WcUnit,
   WcUnitType,
   WcWeatherType,
+  WC_STARTING_MEDALS,
   areHostileFactions,
   buildCampaignState,
+  buyGeneralWithCurrency,
   computeMovementPath,
   computeReachableHexes,
   doesGeneralMatchUnit,
@@ -92,6 +96,7 @@ import {
   estimateFortificationFireDamage,
   getCampaignRewardGeneralId,
   getCommanderTurnRegen,
+  getGeneralPurchasePrice,
   getGeneralUnlockLabel,
   getHexNeighbors,
   getNextLevelUnitType,
@@ -138,6 +143,7 @@ import {
   UnitShowcaseSvg,
   WC_TACTICAL_ROLES,
   WcCatalogGroupId,
+  WcCurrencyMedalIcon,
 } from './WorldConquerorUnitArt';
 import {
   ALL_TECH_NODE_IDS,
@@ -152,6 +158,7 @@ import {
   countUnlockedTechs,
   createEmptyTechTree,
 } from '../game/worldConqueror/worldConquerorTech';
+import { getCityMonument } from '../game/worldConqueror/worldMonuments';
 import {
   WC_HISTORICAL_ERA_INFO,
   WC_HISTORICAL_YEARS,
@@ -765,9 +772,10 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
   onToggleFullscreen,
   onExitToCatalog,
 }) => {
+  const bootOnlineWc = multiplayerClient.isInActiveMatch('world_conqueror');
   const initialSaveRef = useRef<WcSavedMatchPayload | null | undefined>(undefined);
   if (initialSaveRef.current === undefined) {
-    initialSaveRef.current = loadActiveWcMatch();
+    initialSaveRef.current = bootOnlineWc ? null : loadActiveWcMatch();
   }
   const bootSave = initialSaveRef.current;
 
@@ -786,6 +794,16 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
   const [continentFilter, setContinentFilter] = useState<'Todos' | WcContinent>('Todos');
   const [theaterFilter, setTheaterFilter] = useState<'Todos' | WcTheaterRegion>('Todos');
   const [countrySearch, setCountrySearch] = useState<string>('');
+  const [menuSection, setMenuSection] = useState<'warroom' | 'generals'>('warroom');
+  const [menuGenSearch, setMenuGenSearch] = useState<string>('');
+  const [menuGenSpecialty, setMenuGenSpecialty] = useState<'ALL_SPEC' | WcGeneralSpecialty>('ALL_SPEC');
+  const [menuGenStarFilter, setMenuGenStarFilter] = useState<'all' | '5' | '4' | '3' | '2' | '1'>('all');
+  const [menuGenStatusFilter, setMenuGenStatusFilter] = useState<'all' | 'unlocked' | 'shop'>('all');
+  const [recentPurchasedNotice, setRecentPurchasedNotice] = useState<{
+    id: WcGeneralId;
+    name: string;
+    price: number;
+  } | null>(null);
   const [confirmDeleteSavedMatch, setConfirmDeleteSavedMatch] = useState<boolean>(false);
   const [blockedNewMatchAttempt, setBlockedNewMatchAttempt] = useState<{
     label: string;
@@ -810,6 +828,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
   const [seenHistoryCount, setSeenHistoryCount] = useState<number>(0);
   const [record, setRecord] = useState<WcCampaignRecord>(() => loadWcRecord());
   const [earnedStars, setEarnedStars] = useState<number>(3);
+  const [earnedMedalsThisMatch, setEarnedMedalsThisMatch] = useState<number>(0);
   const [newlyUnlockedGenerals, setNewlyUnlockedGenerals] = useState<WcGeneralId[]>([]);
   const [confettiBurstKey, setConfettiBurstKey] = useState<number>(0);
   const [showTutorialModal, setShowTutorialModal] = useState(false);
@@ -819,7 +838,25 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
   const [activeDrawer, setActiveDrawer] = useState<WcDrawerMode>('none');
   const [produceCategory, setProduceCategory] = useState<'all' | WcCatalogGroupId>('all');
   const [generalFilter, setGeneralFilter] = useState<'all' | WcGeneralSpecialty>('all');
+  const [generalSearch, setGeneralSearch] = useState<string>('');
+  const [generalOnlyUnlocked, setGeneralOnlyUnlocked] = useState<boolean>(false);
   const [highlightedRole, setHighlightedRole] = useState<WcTacticalRole | null>(null);
+
+  const handleBuyGeneral = useCallback((generalId: WcGeneralId) => {
+    const res = buyGeneralWithCurrency(generalId);
+    setRecord(res.record);
+    if (res.ok) {
+      SoundSystem.getInstance().playTrialComplete();
+      setRecentPurchasedNotice({
+        id: generalId,
+        name: WC_GENERALS[generalId].name,
+        price: res.price,
+      });
+    } else {
+      SoundSystem.getInstance().playIncorrectClick();
+    }
+    return res;
+  }, []);
   const [, setUiTick] = useState(0);
   const [graphicsPref, setGraphicsPref] = useState<WcGraphicsPref>(() => loadGraphicsPref());
   const [autoLowPower, setAutoLowPower] = useState<boolean>(() => detectLowEndHardware());
@@ -1366,6 +1403,12 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
       const prevUnlocked = getUnlockedGenerals(prevRec);
       const prevBest = prevRec.bestTurns[sim.campaign.id];
       const nextBest = prevBest ? Math.min(prevBest, sim.turn) : sim.turn;
+      const medalReward =
+        (sim.campaign.isWorldConquest ? 450 : 120) +
+        stars * 90 +
+        sim.citiesCapturedThisRun * 15 +
+        Math.floor(sim.unitsDestroyedThisRun * 4) +
+        (sim.difficulty === 'veteran' ? 100 : 0);
       const updated = saveWcRecord({
         stars: {
           ...prevRec.stars,
@@ -1379,7 +1422,9 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         totalUnitsDestroyed: prevRec.totalUnitsDestroyed + sim.unitsDestroyedThisRun,
         worldConquestsWon:
           (prevRec.worldConquestsWon ?? 0) + (sim.campaign.isWorldConquest ? 1 : 0),
+        medals: (prevRec.medals ?? WC_STARTING_MEDALS) + medalReward,
       });
+      setEarnedMedalsThisMatch(medalReward);
       const nextUnlocked = getUnlockedGenerals(updated);
       const newlyEarned = (Object.keys(WC_GENERALS) as WcGeneralId[]).filter(
         (gid) => nextUnlocked.has(gid) && !prevUnlocked.has(gid)
@@ -1391,6 +1436,14 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
       setRecord(updated);
       SoundSystem.getInstance().playTrialComplete();
       AchievementManager.recordStat('world_conqueror', 'wc_wins', 1);
+      multiplayerClient.finishRun({
+        score: sim.citiesCapturedThisRun * 200 + sim.unitsDestroyedThisRun * 50 + 1000,
+        kills: sim.unitsDestroyedThisRun,
+        level: sim.turn,
+        hpPct: 100,
+        progressPct: 100,
+        statusLabel: `Victoria T.${sim.turn}`,
+      });
       setActiveDrawer('none');
       setScreen('VICTORY');
       return true;
@@ -1402,8 +1455,32 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
 
     if (!playerHasAssets || sim.turn > sim.campaign.maxTurns) {
       aiRunIdRef.current += 1;
+      const prevRec = loadWcRecord();
+      const consolationMedals =
+        sim.citiesCapturedThisRun * 10 + Math.floor(sim.unitsDestroyedThisRun * 3);
+      if (consolationMedals > 0) {
+        const updated = saveWcRecord({
+          totalCitiesCaptured: prevRec.totalCitiesCaptured + sim.citiesCapturedThisRun,
+          totalUnitsDestroyed: prevRec.totalUnitsDestroyed + sim.unitsDestroyedThisRun,
+          medals: (prevRec.medals ?? WC_STARTING_MEDALS) + consolationMedals,
+        });
+        setRecord(updated);
+      }
+      setEarnedMedalsThisMatch(consolationMedals);
       SoundSystem.getInstance().playIncorrectClick();
       AchievementManager.resetErrorFreeStreak('world_conqueror');
+      multiplayerClient.finishRun({
+        score: sim.citiesCapturedThisRun * 150 + sim.unitsDestroyedThisRun * 40,
+        kills: sim.unitsDestroyedThisRun,
+        level: sim.turn,
+        hpPct: 0,
+        progressPct: Math.min(
+          95,
+          Math.round((sim.citiesCapturedThisRun / Math.max(1, sim.cities.length)) * 100)
+        ),
+        eliminated: multiplayerClient.getActiveMode() === 'versus',
+        statusLabel: `Derrota T.${sim.turn}`,
+      });
       setActiveDrawer('none');
       setScreen('DEFEAT');
       return true;
@@ -1691,6 +1768,28 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
             row,
             attackerUnitType: unit.type,
           });
+          if (multiplayerClient.isInActiveMatch('world_conqueror')) {
+            multiplayerClient.sendAction(
+              'world_capture',
+              {
+                cityName: city.name,
+                citiesCaptured: sim.citiesCapturedThisRun,
+                turn: sim.turn,
+              },
+              `🏳️ ${multiplayerClient.getPlayerName()} capturó ${city.name}`
+            );
+            multiplayerClient.sendTelemetry({
+              score: sim.citiesCapturedThisRun * 200 + sim.unitsDestroyedThisRun * 50 + sim.turn * 25,
+              kills: sim.unitsDestroyedThisRun,
+              level: sim.turn,
+              hpPct: 100,
+              progressPct: Math.min(
+                99,
+                Math.round((sim.citiesCapturedThisRun / Math.max(1, sim.cities.length)) * 100)
+              ),
+              statusLabel: `Turno ${sim.turn} · ${sim.cities.filter((c) => c.owner === 'player').length} Ciudades`,
+            });
+          }
         } else if (unit.owner === 'ally') {
           const allyNation = unit.countryId
             ? getActiveWorldCountryMap()[unit.countryId]?.name ?? 'Aliados'
@@ -2551,11 +2650,14 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
       setHistoryFilter('all');
       setSeenHistoryCount(0);
       setScreen('PLAYING');
+      const isOnlineWc = multiplayerClient.isInActiveMatch('world_conqueror');
       const hasCampaignBriefing =
-        !camp.isWorldConquest && Boolean(camp.briefingDialog && camp.briefingDialog.length > 0);
+        !isOnlineWc &&
+        !camp.isWorldConquest &&
+        Boolean(camp.briefingDialog && camp.briefingDialog.length > 0);
       setShowCampaignBriefingModal(hasCampaignBriefing);
       setShowTutorialModal(
-        !hasCampaignBriefing && TutorialModeManager.isEnabled('world_conqueror')
+        !isOnlineWc && !hasCampaignBriefing && TutorialModeManager.isEnabled('world_conqueror')
       );
 
       requestAnimationFrame(() => {
@@ -2584,6 +2686,36 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
     },
     [difficulty, selectedCountryId, startCampaign]
   );
+
+  // Auto-start synchronized seeded campaign on mount or online match:start
+  useEffect(() => {
+    const launchOnlineCampaign = () => {
+      if (!multiplayerClient.isInActiveMatch('world_conqueror')) return;
+      const seed = multiplayerClient.getRoomSeed();
+      const idx = Math.abs(seed) % Math.min(4, WC_CAMPAIGNS.length);
+      const campaign = WC_CAMPAIGNS[idx] ?? WC_CAMPAIGNS[0];
+      startCampaign(campaign.id, 'normal', undefined, undefined, true);
+    };
+    launchOnlineCampaign();
+    const unsubStart = multiplayerClient.onMatchStart((room) => {
+      if (room.gameId === 'world_conqueror') {
+        launchOnlineCampaign();
+      }
+    });
+    const unsubRelay = multiplayerClient.onActionRelay((relay) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      if (relay.kind === 'world_capture') {
+        const cityName = String(relay.payload.cityName || 'una ciudad');
+        sim.statusBanner = `🌐 ${relay.playerName} capturó ${cityName} (${Number(relay.payload.citiesCaptured || 0)} conquistas)`;
+        bumpUi();
+      }
+    });
+    return () => {
+      unsubStart();
+      unsubRelay();
+    };
+  }, [bumpUi, startCampaign]);
 
   useEffect(() => {
     if (screen !== 'PLAYING') return;
@@ -4448,6 +4580,168 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         }
         spawnFloatingText(unit.col, unit.row, '★ ¡OPERACIÓN OVERLORD!', '#fbbf24');
         detail = `${gen.name} reactivó movimiento y ataque y curó +30 HP a ${alliesHealed} unidad(es) aliada(s).`;
+      } else {
+        // Tailored specialty execution for the expanded 70-commander roster
+        if (gen.specialty === 'naval') {
+          const healAmt = Math.min(20 + gen.stars * 4, unit.maxHp - unit.hp);
+          unit.hp += healAmt;
+          const targets = sim.units.filter(
+            (u) =>
+              u.hp > 0 &&
+              areHostileFactions('player', u.owner) &&
+              hexDistance(unit.col, unit.row, u.col, u.row) <= 3
+          );
+          if (targets.length > 0) {
+            SoundSystem.getInstance().playWcWeaponFire('naval');
+            SoundSystem.getInstance().playWcImpact('water', 0.28);
+          }
+          const dmg = 20 + gen.stars * 3;
+          for (const t of targets) {
+            spawnCombatFx(unit.col, unit.row, t.col, t.row, 'naval_salvo', gen.accentHex, 24, {
+              expKind: 'water',
+              speed: 3.0,
+              arcHeight: 34,
+              expDelay: 0.28,
+            });
+            t.hp = Math.max(0, t.hp - dmg);
+            t.hitFlashDelay = 0.28;
+            t.hitFlashTimer = 0.28;
+            spawnDamagePopup(t.col, t.row, dmg, {
+              variant: t.hp <= 0 ? 'kill' : 'crit',
+              subLabel: t.hp <= 0 ? '¡BAJA!' : 'SALVA',
+              delay: 0.28,
+            });
+            if (t.hp <= 0 && t.owner === 'enemy') {
+              sim.unitsDestroyedThisRun += 1;
+              sim.playerRes.gold += 20;
+            }
+          }
+          sim.units = sim.units.filter((u) => u.hp > 0);
+          spawnFloatingText(unit.col, unit.row, `⚓ +${healAmt} HP & Salva`, gen.accentHex);
+          detail = `${gen.name} reparó +${healAmt} HP e impactó a ${targets.length} objetivo(s) (-${dmg} HP).`;
+        } else if (gen.specialty === 'artillery') {
+          unit.hasAttacked = false;
+          unit.commanderBuffActive = true;
+          const effRange = getUnitEffectiveRange(unit);
+          const targets = sim.units.filter(
+            (u) =>
+              u.hp > 0 &&
+              areHostileFactions('player', u.owner) &&
+              hexDistance(unit.col, unit.row, u.col, u.row) <= effRange
+          );
+          if (targets.length > 0) {
+            SoundSystem.getInstance().playWcWeaponFire('artillery');
+            SoundSystem.getInstance().playWcImpact('shell', 0.28);
+          }
+          const dmg = 18 + gen.stars * 4;
+          for (const t of targets) {
+            spawnCombatFx(unit.col, unit.row, t.col, t.row, 'artillery_arc', gen.accentHex, 24, {
+              expKind: 'crater',
+              speed: 2.8,
+              arcHeight: 50,
+              expDelay: 0.28,
+            });
+            t.hp = Math.max(0, t.hp - dmg);
+            t.hitFlashDelay = 0.28;
+            t.hitFlashTimer = 0.28;
+            spawnDamagePopup(t.col, t.row, dmg, {
+              variant: t.hp <= 0 ? 'kill' : 'crit',
+              subLabel: t.hp <= 0 ? '¡BAJA!' : 'FUEGO',
+              delay: 0.28,
+            });
+            if (t.hp <= 0 && t.owner === 'enemy') {
+              sim.unitsDestroyedThisRun += 1;
+              sim.playerRes.gold += 20;
+            }
+          }
+          sim.units = sim.units.filter((u) => u.hp > 0);
+          spawnFloatingText(unit.col, unit.row, `🎯 ¡${gen.activeName.toUpperCase()}!`, gen.accentHex);
+          detail = `${gen.name} recargó disparo (+30% ATQ) e impactó a ${targets.length} blanco(s) (-${dmg} HP).`;
+        } else if (gen.specialty === 'armor') {
+          if (gen.stars >= 4) unit.hasMoved = false;
+          unit.hasAttacked = false;
+          unit.commanderBuffActive = true;
+          const adjTargets = sim.units.filter(
+            (u) =>
+              u.hp > 0 &&
+              areHostileFactions('player', u.owner) &&
+              hexDistance(unit.col, unit.row, u.col, u.row) <= 1
+          );
+          if (adjTargets.length > 0) {
+            SoundSystem.getInstance().playWcWeaponFire('tank');
+            SoundSystem.getInstance().playWcImpact('shell', 0.18);
+          }
+          const dmg = 16 + gen.stars * 3;
+          for (const t of adjTargets) {
+            spawnCombatFx(unit.col, unit.row, t.col, t.row, 'tank_ap', gen.accentHex, 22, {
+              expKind: 'crater',
+              speed: 4.2,
+              expDelay: 0.18,
+            });
+            t.hp = Math.max(0, t.hp - dmg);
+            t.hitFlashDelay = 0.18;
+            t.hitFlashTimer = 0.26;
+            spawnDamagePopup(t.col, t.row, dmg, {
+              variant: t.hp <= 0 ? 'kill' : 'crit',
+              subLabel: t.hp <= 0 ? '¡BAJA!' : 'RUPTURA',
+              delay: 0.18,
+            });
+            if (t.hp <= 0 && t.owner === 'enemy') {
+              sim.unitsDestroyedThisRun += 1;
+              sim.playerRes.gold += 20;
+            }
+          }
+          sim.units = sim.units.filter((u) => u.hp > 0);
+          spawnFloatingText(unit.col, unit.row, `⚡ ¡${gen.activeName.toUpperCase()}!`, gen.accentHex);
+          detail = `${gen.name} reactivó el asalto blindado (+30% ATQ${adjTargets.length > 0 ? `, -${dmg} HP a ${adjTargets.length} rival(es)` : ''}).`;
+        } else if (gen.specialty === 'infantry') {
+          const healAmt = Math.min(22 + gen.stars * 5, unit.maxHp - unit.hp);
+          unit.hp += healAmt;
+          unit.hasMoved = false;
+          unit.commanderBuffActive = true;
+          if (gen.dmgTakenMult) unit.fortified = true;
+          let alliesHealed = 0;
+          for (const ally of sim.units) {
+            if (
+              ally.hp > 0 &&
+              ally.id !== unit.id &&
+              isFriendlyFaction('player', ally.owner) &&
+              isInfantryUnit(ally.type) &&
+              hexDistance(unit.col, unit.row, ally.col, ally.row) <= 2
+            ) {
+              const ah = Math.min(18, ally.maxHp - ally.hp);
+              if (ah > 0) {
+                ally.hp += ah;
+                alliesHealed += 1;
+                spawnFloatingText(ally.col, ally.row, `+${ah} HP ★`, '#34d399');
+              }
+            }
+          }
+          spawnFloatingText(unit.col, unit.row, `💚 +${healAmt} HP & Asalto`, gen.accentHex);
+          detail = `${gen.name} curó +${healAmt} HP, recargó movimiento${alliesHealed > 0 ? ` y reforzó ${alliesHealed} infantería(s)` : ''}.`;
+        } else {
+          const healAmt = Math.min(22 + gen.stars * 4, unit.maxHp - unit.hp);
+          unit.hp += healAmt;
+          unit.hasMoved = false;
+          unit.commanderBuffActive = true;
+          let inspired = 0;
+          for (const ally of sim.units) {
+            if (
+              ally.hp > 0 &&
+              ally.id !== unit.id &&
+              isFriendlyFaction('player', ally.owner) &&
+              hexDistance(unit.col, unit.row, ally.col, ally.row) <= 2
+            ) {
+              ally.commanderBuffActive = true;
+              const ah = Math.min(16, ally.maxHp - ally.hp);
+              if (ah > 0) ally.hp += ah;
+              inspired += 1;
+              spawnFloatingText(ally.col, ally.row, '★ +30% ATQ', gen.accentHex);
+            }
+          }
+          spawnFloatingText(unit.col, unit.row, `★ ¡${gen.activeName.toUpperCase()}!`, gen.accentHex);
+          detail = `${gen.name} curó +${healAmt} HP, recargó marcha e inspiró a ${inspired} aliado(s).`;
+        }
       }
 
       SoundSystem.getInstance().playTargetFound();
@@ -5369,6 +5663,21 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
       weatherChanged ? ` • 🌦 Nuevo clima: ${WC_WEATHER[sim.weather].name}` : ''
     }${enemyResearchedName ? ` • 🔬 Rival investigó: ${enemyResearchedName}` : ''}`;
     SoundSystem.getInstance().playButtonClick();
+    multiplayerClient.sendTelemetry({
+      score: sim.citiesCapturedThisRun * 200 + sim.unitsDestroyedThisRun * 50 + sim.turn * 25,
+      kills: sim.unitsDestroyedThisRun,
+      level: sim.turn,
+      hpPct: 100,
+      statusLabel: `Turno ${sim.turn} · ${sim.cities.filter((c) => c.owner === 'player').length} Ciudades`,
+    });
+    multiplayerClient.sendAction(
+      'world_turn',
+      {
+        turn: sim.turn,
+        cities: sim.cities.filter((c) => c.owner === 'player').length,
+      },
+      `🗺️ ${multiplayerClient.getPlayerName()} avanzó al Turno ${sim.turn}`
+    );
     bumpUi();
   }, [
     bumpUi,
@@ -5637,7 +5946,21 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Persistent Currency Balance Pill */}
+            <button
+              type="button"
+              onClick={() => setMenuSection('generals')}
+              className="px-3 py-1.5 rounded-lg bg-gradient-to-b from-amber-950/85 to-[#0a1628] hover:from-amber-900/75 hover:to-[#112340] border border-amber-400/55 text-xs font-black text-amber-200 flex items-center gap-1.5 shadow transition tabular-nums"
+              title="Divisa del Cuartel: gana Medallas en batalla para comprar generales"
+            >
+              <WcCurrencyMedalIcon className="w-4 h-4" />
+              <span className="text-amber-300 text-sm font-black">
+                {(record.medals ?? WC_STARTING_MEDALS).toLocaleString()}
+              </span>
+              <span className="text-amber-200/80 text-[11px] font-bold">Medallas</span>
+            </button>
+
             <div className="flex items-center bg-[#0a1628] border border-sky-300/25 rounded-lg p-1 text-xs font-bold">
               <button
                 type="button"
@@ -5671,7 +5994,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
             >
               <Users className="w-3.5 h-3.5 text-amber-300" />
               <span>
-                Estadísticas de Generales ({getUnlockedGenerals(record).size}/
+                Estadísticas ({getUnlockedGenerals(record).size}/
                 {Object.keys(WC_GENERALS).length})
               </span>
             </button>
@@ -5708,6 +6031,393 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
             )}
           </div>
         </div>
+
+        {/* PRIMARY MAIN MENU SECTION NAVIGATION: WAR ROOM vs GENERALS SHOP */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#050d1a] border border-sky-300/25 shadow-inner">
+            <button
+              type="button"
+              onClick={() => setMenuSection('warroom')}
+              className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-wider flex items-center gap-2 transition ${
+                menuSection === 'warroom'
+                  ? 'bg-gradient-to-b from-sky-500 to-sky-600 text-white shadow'
+                  : 'text-slate-300 hover:text-white hover:bg-sky-900/35'
+              }`}
+            >
+              <Globe className="w-4 h-4" />
+              <span>Conquista Mundial y Teatros</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMenuSection('generals')}
+              className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-wider flex items-center gap-2 transition tabular-nums ${
+                menuSection === 'generals'
+                  ? 'bg-gradient-to-b from-amber-400 to-amber-500 text-slate-950 shadow'
+                  : 'text-amber-200 hover:text-amber-100 hover:bg-amber-500/15'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>
+                Generales ({getUnlockedGenerals(record).size}/{Object.keys(WC_GENERALS).length})
+              </span>
+            </button>
+          </div>
+
+          {menuSection === 'generals' && (
+            <div className="text-xs text-slate-300 flex items-center gap-2 tabular-nums">
+              <WcCurrencyMedalIcon className="w-4 h-4" />
+              <span>
+                Recluta a cualquiera de los <strong>70 generales históricos</strong> con tus Medallas ganadas en combate.
+              </span>
+            </div>
+          )}
+        </div>
+
+        {menuSection === 'generals' ? (
+          (() => {
+            const balance = record.medals ?? WC_STARTING_MEDALS;
+            const unlockedSet = getUnlockedGenerals(record);
+            const allGeneralIds = Object.keys(WC_GENERALS) as WcGeneralId[];
+            const searchQ = menuGenSearch.trim().toLowerCase();
+            const specFilterItems: Array<{ id: 'ALL_SPEC' | WcGeneralSpecialty; label: string }> = [
+              { id: 'ALL_SPEC', label: 'Todas' },
+              { id: 'armor', label: 'Tanques' },
+              { id: 'infantry', label: 'Infantería' },
+              { id: 'artillery', label: 'Artillería' },
+              { id: 'naval', label: 'Naval' },
+              { id: 'all', label: 'Universal' },
+            ];
+
+            const filteredShopIds = allGeneralIds
+              .filter((gid) => {
+                const g = WC_GENERALS[gid];
+                const unlocked = unlockedSet.has(gid);
+                if (menuGenSpecialty !== 'ALL_SPEC' && g.specialty !== menuGenSpecialty) return false;
+                if (menuGenStarFilter !== 'all' && g.stars !== Number(menuGenStarFilter)) return false;
+                if (menuGenStatusFilter === 'unlocked' && !unlocked) return false;
+                if (menuGenStatusFilter === 'shop' && unlocked) return false;
+                if (searchQ) {
+                  const hit =
+                    g.name.toLowerCase().includes(searchQ) ||
+                    g.rank.toLowerCase().includes(searchQ) ||
+                    g.bio.toLowerCase().includes(searchQ) ||
+                    g.passiveName.toLowerCase().includes(searchQ);
+                  if (!hit) return false;
+                }
+                return true;
+              })
+              .sort((a, b) => {
+                const ga = WC_GENERALS[a];
+                const gb = WC_GENERALS[b];
+                const ua = unlockedSet.has(a) ? 1 : 0;
+                const ub = unlockedSet.has(b) ? 1 : 0;
+                if (ua !== ub) return ua - ub;
+                if (gb.stars !== ga.stars) return gb.stars - ga.stars;
+                return gb.atkBonus - ga.atkBonus;
+              });
+
+            const purchasableCount = allGeneralIds.length - unlockedSet.size;
+            const affordableCount = allGeneralIds.filter(
+              (gid) => !unlockedSet.has(gid) && balance >= getGeneralPurchasePrice(gid)
+            ).length;
+
+            return (
+              <div className="mt-4 space-y-4 flex-1">
+                {/* Currency Wallet & Academy Overview */}
+                <div className="rounded-2xl bg-gradient-to-r from-[#132544]/95 via-[#0c1a33]/95 to-[#071122]/95 border border-amber-400/45 p-4 sm:p-5 shadow-2xl flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-12 h-12 rounded-xl bg-amber-500/20 border border-amber-400/55 flex items-center justify-center shrink-0 shadow-inner">
+                      <WcCurrencyMedalIcon className="w-7 h-7" />
+                    </div>
+                    <div>
+                      <h3 className="text-base sm:text-lg font-black text-slate-50 uppercase tracking-tight">
+                        Cuartel y Academia de Generales (70 Comandantes)
+                      </h3>
+                      <p className="text-xs text-slate-300 mt-0.5">
+                        Fotos históricas reales, habilidades activas y contratación directa con Medallas de Honor.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                    <div className="px-3.5 py-2 rounded-xl bg-[#050d1a] border border-amber-400/50 flex items-center gap-2">
+                      <WcCurrencyMedalIcon className="w-5 h-5" />
+                      <div>
+                        <div className="text-[10px] font-bold text-slate-400 uppercase">Tu Saldo</div>
+                        <div className="text-base font-black text-amber-300 leading-none">
+                          {balance.toLocaleString()} Medallas
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-3.5 py-2 rounded-xl bg-[#050d1a] border border-emerald-400/35">
+                      <div className="text-[10px] font-bold text-slate-400 uppercase">En Servicio</div>
+                      <div className="text-base font-black text-emerald-300 leading-none">
+                        {unlockedSet.size} / {allGeneralIds.length}
+                      </div>
+                    </div>
+
+                    <div className="px-3.5 py-2 rounded-xl bg-[#050d1a] border border-sky-400/35">
+                      <div className="text-[10px] font-bold text-slate-400 uppercase">Disponibles</div>
+                      <div className="text-base font-black text-sky-300 leading-none">
+                        {purchasableCount} ({affordableCount} comprables)
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {recentPurchasedNotice && (
+                  <div className="rounded-xl bg-emerald-950/75 border border-emerald-400/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+                    <div className="flex items-center gap-3">
+                      <CommanderPortraitSvg
+                        generalId={recentPurchasedNotice.id}
+                        accentHex={WC_GENERALS[recentPurchasedNotice.id].accentHex}
+                        showYear
+                        className="w-11 h-11"
+                      />
+                      <div className="text-xs">
+                        <div className="font-black text-emerald-300">
+                          ¡{recentPurchasedNotice.name} se ha unido a tu Alto Mando!
+                        </div>
+                        <div className="text-slate-300">
+                          Reclutado por {recentPurchasedNotice.price.toLocaleString()} Medallas. Ya puedes asignarlo en batalla desde el botón General.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRecentPurchasedNotice(null)}
+                      className="p-1.5 rounded-lg bg-emerald-900/60 hover:bg-emerald-800/80 text-emerald-200"
+                      aria-label="Cerrar aviso"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Filter & Search Bar */}
+                <div className="rounded-xl bg-[#071324]/95 border border-sky-300/20 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 p-1 rounded-lg bg-[#040b17] border border-sky-300/20">
+                      {(['all', 'shop', 'unlocked'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setMenuGenStatusFilter(st)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                            menuGenStatusFilter === st
+                              ? 'bg-amber-400 text-slate-950 shadow'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {st === 'all'
+                            ? `Todos (${allGeneralIds.length})`
+                            : st === 'shop'
+                            ? `Tienda (${purchasableCount})`
+                            : `Tuyos (${unlockedSet.size})`}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1 p-1 rounded-lg bg-[#040b17] border border-sky-300/20">
+                      {(['all', '5', '4', '3', '2', '1'] as const).map((sf) => (
+                        <button
+                          key={sf}
+                          type="button"
+                          onClick={() => setMenuGenStarFilter(sf)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                            menuGenStarFilter === sf
+                              ? 'bg-sky-500 text-slate-950 shadow'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {sf === 'all' ? 'Todas ★' : `${sf}★`}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1 p-1 rounded-lg bg-[#040b17] border border-sky-300/20">
+                      {specFilterItems.map((sp) => (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          onClick={() => setMenuGenSpecialty(sp.id)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                            menuGenSpecialty === sp.id
+                              ? 'bg-emerald-500 text-slate-950 shadow'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {sp.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={menuGenSearch}
+                      onChange={(e) => setMenuGenSearch(e.target.value)}
+                      placeholder="Buscar general, rango o habilidad..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#040b17] border border-sky-300/25 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/70"
+                    />
+                  </div>
+                </div>
+
+                {/* 70 Generals Real-Photo Purchase & Roster Grid */}
+                {filteredShopIds.length === 0 ? (
+                  <div className="rounded-xl bg-[#071324]/90 border border-sky-300/20 py-12 text-center space-y-2">
+                    <p className="text-sm font-bold text-slate-200">
+                      No hay generales que coincidan con esos filtros.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuGenSearch('');
+                        setMenuGenSpecialty('ALL_SPEC');
+                        setMenuGenStarFilter('all');
+                        setMenuGenStatusFilter('all');
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition"
+                    >
+                      Restablecer filtros
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 pb-4 tabular-nums">
+                    {filteredShopIds.map((gid) => {
+                      const g = WC_GENERALS[gid];
+                      const unlocked = unlockedSet.has(gid);
+                      const price = getGeneralPurchasePrice(gid);
+                      const canAfford = balance >= price;
+                      const unlockLabel = getGeneralUnlockLabel(gid, record);
+                      const specialtyLabel =
+                        g.specialty === 'armor'
+                          ? 'Tanques'
+                          : g.specialty === 'infantry'
+                          ? 'Infantería'
+                          : g.specialty === 'artillery'
+                          ? 'Artillería'
+                          : g.specialty === 'naval'
+                          ? 'Naval'
+                          : 'Universal';
+
+                      return (
+                        <div
+                          key={gid}
+                          className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition ${
+                            unlocked
+                              ? g.stars === 5
+                                ? 'bg-gradient-to-b from-[#172848]/95 to-[#081529]/95 border-amber-400/60 shadow-lg'
+                                : 'bg-gradient-to-b from-[#0e2240]/95 to-[#071325]/95 border-emerald-400/40'
+                              : 'bg-gradient-to-b from-[#0c1a30]/95 to-[#060f1d]/95 border-sky-300/25 hover:border-amber-400/60'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3.5">
+                            <CommanderPortraitSvg
+                              generalId={gid}
+                              accentHex={unlocked ? g.accentHex : '#fbbf24'}
+                              showYear
+                              className="w-20 h-20 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <h4 className="text-sm font-black text-slate-50 truncate">
+                                  {g.name}
+                                </h4>
+                                <span
+                                  className={`text-xs font-black shrink-0 ${
+                                    g.stars === 5
+                                      ? 'text-amber-300'
+                                      : g.stars === 4
+                                      ? 'text-sky-300'
+                                      : 'text-slate-200'
+                                  }`}
+                                >
+                                  {'★'.repeat(g.stars)}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-semibold text-sky-300 truncate">
+                                {g.rank} · {specialtyLabel}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold pt-0.5">
+                                <span className="text-amber-300">+{Math.round(g.atkBonus * 100)}% ATQ</span>
+                                <span className="text-emerald-300">+{g.hpBonus} HP</span>
+                                {g.moveBonus > 0 && (
+                                  <span className="text-sky-300">+{g.moveBonus} MOV</span>
+                                )}
+                                {g.rangeBonus ? (
+                                  <span className="text-rose-300">+{g.rangeBonus} Alc.</span>
+                                ) : null}
+                                <span className="text-slate-400">({g.costGold} Oro)</span>
+                              </div>
+                              <p className="text-[11px] text-slate-300/90 leading-snug line-clamp-2">
+                                {g.bio}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1 pt-2 border-t border-sky-300/15 text-[11px]">
+                            <div className="text-slate-300">
+                              <strong className="text-emerald-300">Pasiva ({g.passiveName}):</strong>{' '}
+                              {g.passiveSummary}
+                            </div>
+                            <div className="text-slate-300">
+                              <strong className="text-amber-300">Activa ({g.activeName}):</strong>{' '}
+                              {g.activeSummary}
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-sky-300/15 flex items-center justify-between gap-2">
+                            {unlocked ? (
+                              <div className="w-full flex items-center justify-between gap-2 text-xs">
+                                <span className="font-black text-emerald-300 flex items-center gap-1.5">
+                                  <Check className="w-4 h-4 shrink-0" />
+                                  <span>En tu Alto Mando</span>
+                                </span>
+                                <span className="text-[10.5px] text-slate-400 truncate max-w-[165px]" title={unlockLabel}>
+                                  {unlockLabel}
+                                </span>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="min-w-0 text-[10.5px] text-slate-400">
+                                  <div className="truncate" title={unlockLabel}>
+                                    También gratis: {unlockLabel}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={!canAfford}
+                                  onClick={() => handleBuyGeneral(gid)}
+                                  className={`px-3 py-2 rounded-lg text-xs font-black flex items-center gap-1.5 shrink-0 transition ${
+                                    canAfford
+                                      ? 'bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 shadow-md'
+                                      : 'bg-slate-800/90 border border-slate-700 text-slate-400 cursor-not-allowed'
+                                  }`}
+                                >
+                                  <WcCurrencyMedalIcon className="w-4 h-4" />
+                                  <span>
+                                    {canAfford
+                                      ? `Comprar · ${price.toLocaleString()}`
+                                      : `${price.toLocaleString()} Medallas`}
+                                  </span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()
+        ) : (
+          <>
 
         {/* PROTECTED ACTIVE SAVED MATCH BANNER */}
         {savedSim && (
@@ -6344,6 +7054,9 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
           })}
         </div>
 
+          </>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-sky-400/15 text-[11px] text-slate-300">
           <span>
             Consejo táctico: usa <strong>Fortificar</strong> en montañas/ciudades, <strong>Blitzkrieg</strong> con tanques y <strong>Tecnología</strong> para potenciar tus blindados y artillería.
@@ -6374,7 +7087,11 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
           isOpen={showGeneralStatsPanel}
           onClose={() => setShowGeneralStatsPanel(false)}
           record={record}
-          onSelectTheaterRegion={(region) => setTheaterFilter(region)}
+          onSelectTheaterRegion={(region) => {
+            setMenuSection('warroom');
+            setTheaterFilter(region);
+          }}
+          onBuyGeneral={(gid) => handleBuyGeneral(gid)}
         />
       </div>
     );
@@ -8087,23 +8804,43 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
                     <span className="text-slate-300">{lowTierCount}× 1–3★</span>
                   </div>
                 </div>
-                {/* Selected Unit Status & Specialty Filter Tabs */}
+                {/* Selected Unit Status, Search & Specialty Filter Tabs */}
                 <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-                  <div className="flex items-center gap-1 p-1 rounded-xl bg-[#061224] border border-sky-400/25 overflow-x-auto">
-                    {specialtyTabs.map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setGeneralFilter(tab.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition ${
-                          generalFilter === tab.id
-                            ? 'bg-amber-400 text-slate-950 shadow'
-                            : 'text-slate-300 hover:text-white hover:bg-sky-900/40'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <div className="flex items-center gap-1 p-1 rounded-xl bg-[#061224] border border-sky-400/25 overflow-x-auto">
+                      {specialtyTabs.map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setGeneralFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition ${
+                            generalFilter === tab.id
+                              ? 'bg-amber-400 text-slate-950 shadow'
+                              : 'text-slate-300 hover:text-white hover:bg-sky-900/40'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={generalSearch}
+                      onChange={(e) => setGeneralSearch(e.target.value)}
+                      placeholder="Buscar general o país..."
+                      className="px-2.5 py-1.5 rounded-xl bg-[#061224] border border-sky-400/25 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60 w-40 sm:w-44"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setGeneralOnlyUnlocked((v) => !v)}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border whitespace-nowrap transition ${
+                        generalOnlyUnlocked
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-[#061224] border-sky-400/25 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {generalOnlyUnlocked ? '✓ Disponibles' : 'Todos'}
+                    </button>
                   </div>
 
                   {!selectedUnit || selectedUnit.owner !== 'player' ? (
@@ -8150,9 +8887,17 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
                 <div className="overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 flex-1 min-h-0 tabular-nums">
                   {allGeneralIds
                     .filter((gid) => {
-                      if (generalFilter === 'all') return true;
                       const g = WC_GENERALS[gid];
-                      return g.specialty === generalFilter || g.specialty === 'all';
+                      if (generalOnlyUnlocked && !unlockedGenerals.has(gid)) return false;
+                      if (generalFilter !== 'all' && g.specialty !== generalFilter && g.specialty !== 'all') {
+                        return false;
+                      }
+                      const q = generalSearch.trim().toLowerCase();
+                      if (q) {
+                        const haystack = `${g.name} ${g.rank} ${g.nation ?? ''}`.toLowerCase();
+                        if (!haystack.includes(q)) return false;
+                      }
+                      return true;
                     })
                     .sort((a, b) => {
                       const ua = unlockedGenerals.has(a) ? 1 : 0;
@@ -8262,7 +9007,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
                                 </span>
                               </div>
                               <div className="text-[10px] font-semibold text-sky-300/90">
-                                {g.rank} · {specialtyLabelMap[g.specialty]}
+                                {g.nation ? `${g.nation} · ` : ''}{g.rank} · {specialtyLabelMap[g.specialty]}
                               </div>
 
                               {/* Core Stat Bonuses Pill Row */}
@@ -9183,6 +9928,85 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
           })()}
         </div>
       )}
+
+      {/* COMPACT FLOATING SELECTED CITY & MONUMENT BAR */}
+      {activeDrawer === 'none' &&
+        !selectedUnit &&
+        !selectedPort &&
+        !selectedOilBase &&
+        !selectedFort &&
+        selectedCity && (() => {
+          const monument = getCityMonument(selectedCity);
+          const ownerLabel =
+            selectedCity.owner === 'player'
+              ? 'Tu Ciudad'
+              : selectedCity.owner === 'ally'
+              ? 'Aliado'
+              : selectedCity.owner === 'neutral'
+              ? 'Neutral'
+              : 'Enemigo';
+          const ownerStyle =
+            selectedCity.owner === 'player'
+              ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+              : selectedCity.owner === 'ally'
+              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+              : selectedCity.owner === 'neutral'
+              ? 'bg-slate-500/20 text-slate-300 border-slate-400/40'
+              : 'bg-rose-500/20 text-rose-200 border-rose-400/40';
+          return (
+            <div className="pointer-events-auto absolute bottom-[78px] left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-[#091529]/96 border border-amber-400/45 shadow-xl text-xs tabular-nums max-w-[94vw]">
+              <div className="flex items-center gap-1.5">
+                <Flag className="w-3.5 h-3.5 text-amber-300" />
+                <strong className="text-slate-50">
+                  {selectedCity.name}
+                  {selectedCity.countryName ? ` (${selectedCity.countryName})` : ''}
+                </strong>
+                <span className="text-amber-300 font-bold text-[10.5px]">
+                  {'★'.repeat(selectedCity.level)}
+                </span>
+                <span className={`text-[10px] font-black px-1.5 py-0.5 rounded border ${ownerStyle}`}>
+                  {ownerLabel}
+                </span>
+              </div>
+
+              {monument && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/45 text-amber-200 font-bold text-[11px]">
+                  <Landmark className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>{monument.name}</span>
+                </span>
+              )}
+
+              <span className="text-emerald-300 font-bold">
+                HP {selectedCity.hp}/{selectedCity.maxHp}
+              </span>
+              <span className="text-[11px] text-slate-300">
+                +{selectedCity.goldPerTurn}G +{selectedCity.industryPerTurn}I +{selectedCity.techPerTurn}T
+              </span>
+
+              {selectedCity.owner === 'player' && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('recruit')}
+                    className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-[11px] transition shadow"
+                  >
+                    Producir aquí
+                  </button>
+                  {selectedCity.hasAirfield && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer('air')}
+                      className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/45 text-amber-200 font-bold text-[11px] flex items-center gap-1 transition"
+                    >
+                      <Plane className="w-3 h-3" />
+                      <span>Aeródromo</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {/* COMPACT FLOATING SELECTED PORT NAVAL SHIPYARD BAR */}
       {activeDrawer === 'none' && !selectedUnit && selectedPort && (() => {
@@ -10294,7 +11118,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
               />
             )}
 
-            <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
               <div className="p-2.5 rounded-lg bg-[#060f1e] border border-sky-300/20">
                 <span className="text-slate-400 block text-[10px]">Turnos</span>
                 <strong className="text-slate-100">{sim.turn}</strong>
@@ -10306,6 +11130,13 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
               <div className="p-2.5 rounded-lg bg-[#060f1e] border border-sky-300/20">
                 <span className="text-slate-400 block text-[10px]">Bajas Enemigas</span>
                 <strong className="text-emerald-400">{sim.unitsDestroyedThisRun}</strong>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#060f1e] border border-amber-400/40">
+                <span className="text-slate-400 block text-[10px]">Divisa Ganada</span>
+                <strong className="text-amber-300 inline-flex items-center gap-1 justify-center">
+                  <WcCurrencyMedalIcon className="w-3.5 h-3.5" />
+                  +{earnedMedalsThisMatch}
+                </strong>
               </div>
             </div>
 

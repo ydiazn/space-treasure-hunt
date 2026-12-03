@@ -64,21 +64,81 @@ export type WcAirOpType =
   | 'paratrooper';
 
 export type WcGeneralId =
+  // 5★ (6)
   | 'patton'
   | 'zhukov'
   | 'nimitz'
+  | 'manstein'
+  | 'yamamoto'
+  | 'marshall'
+  // 4★ (15)
   | 'rommel'
   | 'macarthur'
   | 'konev'
   | 'eisenhower'
+  | 'bradley'
+  | 'de_gaulle'
+  | 'vasilevsky'
+  | 'yamashita'
+  | 'model'
+  | 'rundstedt'
+  | 'halsey'
+  | 'spruance'
+  | 'alexander'
+  | 'vatutin'
+  | 'peng_dehuai'
+  // 3★ (19)
   | 'montgomery'
   | 'guderian'
   | 'chuikov'
+  | 'leclerc'
+  | 'mannerheim'
+  | 'govorov'
+  | 'kesselring'
+  | 'voronov'
+  | 'kuznetsov'
+  | 'clark'
+  | 'ridgway'
+  | 'king'
+  | 'auckinleck'
+  | 'mountbatten'
+  | 'juin'
+  | 'de_lattre'
+  | 'kuribayashi'
+  | 'nagumo'
+  | 'lin_biao'
+  // 2★ (18)
   | 'rokossovsky'
   | 'brooke'
   | 'cunningham'
+  | 'badoglio'
+  | 'messe'
+  | 'raeder'
+  | 'paulus'
+  | 'student'
+  | 'timoshenko'
+  | 'chernyakhovsky'
+  | 'stilwell'
+  | 'wainwright'
+  | 'wavell'
+  | 'koenig'
+  | 'tito'
+  | 'anders'
+  | 'giap'
+  | 'sun_liren'
+  // 1★ (12)
   | 'slim'
-  | 'donitz';
+  | 'donitz'
+  | 'graziani'
+  | 'imamura'
+  | 'koga'
+  | 'xue_yue'
+  | 'crerar'
+  | 'blamey'
+  | 'mascarenhas'
+  | 'antonescu'
+  | 'cariappa'
+  | 'nasser';
 
 export type WcGeneralSpecialty = 'infantry' | 'armor' | 'artillery' | 'naval' | 'all';
 
@@ -240,6 +300,7 @@ export interface WcGeneralDef {
   id: WcGeneralId;
   name: string;
   rank: string;
+  nation?: string;
   specialty: WcGeneralSpecialty;
   atkBonus: number; // multiplier bonus e.g. 0.30
   hpBonus: number;
@@ -587,6 +648,8 @@ export interface WcCampaignRecord {
   totalCitiesCaptured: number;
   totalUnitsDestroyed: number;
   worldConquestsWon?: number;
+  medals?: number;
+  purchasedGenerals?: WcGeneralId[];
 }
 
 export const WC_UNIT_BRANCH_LEVELS: Record<WcUnitCategory, readonly WcUnitType[]> = {
@@ -1640,6 +1703,7 @@ export const WC_GENERALS: Record<WcGeneralId, WcGeneralDef> = {
     id: 'donitz',
     name: 'Alm. Dönitz',
     rank: 'Comandante de Submarinos',
+    nation: 'Alemania',
     specialty: 'naval',
     atkBonus: 0.16,
     hpBonus: 32,
@@ -1658,19 +1722,1246 @@ export const WC_GENERALS: Record<WcGeneralId, WcGeneralDef> = {
     suppressesCounterattack: true,
     healOnKill: 14,
   },
+
+  // ===== NUEVOS 5★ (3) =====
+  manstein: {
+    id: 'manstein',
+    name: 'Mcal. von Manstein',
+    rank: 'Estratega del Golpe de Hoz',
+    nation: 'Alemania',
+    specialty: 'armor',
+    atkBonus: 0.35,
+    hpBonus: 58,
+    moveBonus: 1,
+    costGold: 104,
+    stars: 5,
+    accentHex: '#f59e0b',
+    bio: 'Genio de la guerra móvil: +35% ATQ blindado, +1 MOV y +58 HP.',
+    passiveName: 'Golpe de Hoz',
+    passiveSummary: 'Otorga Blitzkrieg, +25% daño antiblindaje y -40% daño de contraataque.',
+    passiveTag: '⚡ Blitz +25% Antitanque',
+    activeName: 'Ruptura de Kursk',
+    activeSummary: 'Reactiva movimiento y ataque blindado con impacto a enemigos adyacentes.',
+    activeCooldown: 3,
+    grantsBlitzkrieg: true,
+    antiArmorBonus: 1.25,
+    counterDmgMult: 0.6,
+  },
+  yamamoto: {
+    id: 'yamamoto',
+    name: 'Alm. Yamamoto',
+    rank: 'Almirante de la Flota Combinada',
+    nation: 'Japón',
+    specialty: 'naval',
+    atkBonus: 0.34,
+    hpBonus: 56,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 102,
+    stars: 5,
+    accentHex: '#e11d48',
+    bio: 'Arquitecto de la Flota Combinada: +34% ATQ, +1 Alcance y +1 MOV naval, +56 HP.',
+    passiveName: 'Decisive Battle',
+    passiveSummary: '+1 Alcance naval, anula contraataques y regenera +18 HP/turno.',
+    passiveTag: '⚓ +1 Alcance +18 HP/t',
+    activeName: 'Golpe Aeronaval',
+    activeSummary: 'Repara el buque y desata una andanada de largo alcance sobre la flota rival.',
+    activeCooldown: 3,
+    suppressesCounterattack: true,
+    selfRegenPerTurn: 18,
+  },
+  marshall: {
+    id: 'marshall',
+    name: 'Gral. Marshall',
+    rank: 'Arquitecto de la Victoria',
+    nation: 'EE. UU.',
+    specialty: 'all',
+    atkBonus: 0.32,
+    hpBonus: 62,
+    moveBonus: 1,
+    costGold: 100,
+    stars: 5,
+    accentHex: '#fbbf24',
+    bio: 'Coordinación global total: +32% ATQ en cualquier unidad, +1 MOV y +62 HP.',
+    passiveName: 'Logística Mundial',
+    passiveSummary: 'Regenera +22 HP/turno, protege aliados (-18% daño) y otorga Blitzkrieg.',
+    passiveTag: '★ Blitz + Aura -18% Daño',
+    activeName: 'Movilización Total',
+    activeSummary: 'Inspira +30% ATQ a aliados cercanos, cura y recarga la marcha.',
+    activeCooldown: 3,
+    grantsBlitzkrieg: true,
+    selfRegenPerTurn: 22,
+    allyAuraDmgTakenMult: 0.82,
+  },
+
+  // ===== NUEVOS 4★ (11) =====
+  bradley: {
+    id: 'bradley',
+    name: 'Gral. Bradley',
+    rank: 'General del Soldado',
+    nation: 'EE. UU.',
+    specialty: 'infantry',
+    atkBonus: 0.28,
+    hpBonus: 52,
+    moveBonus: 1,
+    costGold: 82,
+    stars: 4,
+    accentHex: '#22c55e',
+    bio: 'Maestro de la ruptura de Cobra: +28% ATQ en infantería, +1 MOV y +52 HP.',
+    passiveName: 'Operación Cobra',
+    passiveSummary: '+22% antipersonal, regenera +18 HP/turno y apoya a la infantería vecina.',
+    passiveTag: '💚 +18/+14 HP Inf.',
+    activeName: 'Asalto Coordinado',
+    activeSummary: 'Cura +40 HP a su división e inspira a la infantería aliada cercana.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 18,
+    infantryAuraRegen: 14,
+    antiInfantryBonus: 1.22,
+  },
+  de_gaulle: {
+    id: 'de_gaulle',
+    name: 'Gral. De Gaulle',
+    rank: 'Líder de la Francia Libre',
+    nation: 'Francia',
+    specialty: 'armor',
+    atkBonus: 0.27,
+    hpBonus: 48,
+    moveBonus: 1,
+    costGold: 80,
+    stars: 4,
+    accentHex: '#3b82f6',
+    bio: 'Pionero de la guerra acorazada francesa: +27% ATQ en tanques, +1 MOV y +48 HP.',
+    passiveName: 'Llama de la Resistencia',
+    passiveSummary: 'Nunca pierde ATQ al estar herido y +20% contra ciudades enemigas.',
+    passiveTag: '🔥 100% ATQ +20% Ciudad',
+    activeName: 'Contraataque de Montcornet',
+    activeSummary: 'Reactiva el asalto blindado con +30% ATQ y choque cercano.',
+    activeCooldown: 3,
+    ignoreWoundedPenalty: true,
+    cityBombardBonus: 1.2,
+    grantsBlitzkrieg: true,
+  },
+  vasilevsky: {
+    id: 'vasilevsky',
+    name: 'Mcal. Vasilevsky',
+    rank: 'Jefe de Estado Mayor',
+    nation: 'URSS',
+    specialty: 'all',
+    atkBonus: 0.27,
+    hpBonus: 54,
+    moveBonus: 1,
+    costGold: 84,
+    stars: 4,
+    accentHex: '#dc2626',
+    bio: 'Planificador de Stalingrado y Manchuria: +27% ATQ universal, +1 MOV y +54 HP.',
+    passiveName: 'Tenaza Estratégica',
+    passiveSummary: 'Reduce -18% daño recibido y protege a todas las tropas vecinas (-14%).',
+    passiveTag: '🛡 -18% Daño + Aura',
+    activeName: 'Ofensiva de Manchuria',
+    activeSummary: 'Recarga la unidad e inspira +30% ATQ a fuerzas cercanas.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.82,
+    allyAuraDmgTakenMult: 0.86,
+  },
+  yamashita: {
+    id: 'yamashita',
+    name: 'Gral. Yamashita',
+    rank: 'Tigre de Malasia',
+    nation: 'Japón',
+    specialty: 'infantry',
+    atkBonus: 0.29,
+    hpBonus: 46,
+    moveBonus: 2,
+    costGold: 80,
+    stars: 4,
+    accentHex: '#f43f5e',
+    bio: 'Incursión relámpago en jungla: +29% ATQ en infantería, +2 MOV y +46 HP.',
+    passiveName: 'Asalto en Bicicleta',
+    passiveSummary: '+25% daño antipersonal y +16 HP al eliminar unidades.',
+    passiveTag: '⚡ +25% Anti-Inf +16 HP',
+    activeName: 'Caída de Singapur',
+    activeSummary: 'Cura +38 HP, reposiciona al escuadrón y potencia el asalto.',
+    activeCooldown: 3,
+    antiInfantryBonus: 1.25,
+    healOnKill: 16,
+  },
+  model: {
+    id: 'model',
+    name: 'Mcal. Model',
+    rank: 'El Bombero del Frente',
+    nation: 'Alemania',
+    specialty: 'all',
+    atkBonus: 0.25,
+    hpBonus: 56,
+    moveBonus: 1,
+    costGold: 82,
+    stars: 4,
+    accentHex: '#64748b',
+    bio: 'Maestro de la defensa elástica: +25% ATQ universal, +1 MOV y +56 HP.',
+    passiveName: 'Escudo de Acero',
+    passiveSummary: 'Recibe -25% menos daño, regenera +18 HP/turno y anula penalti por heridas.',
+    passiveTag: '🏰 -25% Daño +18 HP/t',
+    activeName: 'Contención Inmediata',
+    activeSummary: 'Fortifica la posición, cura +35 HP y protege el sector.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.75,
+    selfRegenPerTurn: 18,
+    ignoreWoundedPenalty: true,
+  },
+  rundstedt: {
+    id: 'rundstedt',
+    name: 'Mcal. von Rundstedt',
+    rank: 'Comandante del Oeste',
+    nation: 'Alemania',
+    specialty: 'infantry',
+    atkBonus: 0.26,
+    hpBonus: 50,
+    moveBonus: 1,
+    costGold: 78,
+    stars: 4,
+    accentHex: '#94a3b8',
+    bio: 'Veterano comandante prusiano: +26% ATQ en infantería, +1 MOV y +50 HP.',
+    passiveName: 'Disciplina Prusiana',
+    passiveSummary: 'Protege aliados adyacentes (-15% daño) y resiste -18% daño enemigo.',
+    passiveTag: '🛡 Aura -15% / -18% Daño',
+    activeName: 'Frente Compacto',
+    activeSummary: 'Refuerza la línea con curación y bonificación táctica de combate.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.82,
+    allyAuraDmgTakenMult: 0.85,
+  },
+  halsey: {
+    id: 'halsey',
+    name: 'Alm. Halsey',
+    rank: 'Toro del Pacífico',
+    nation: 'EE. UU.',
+    specialty: 'naval',
+    atkBonus: 0.3,
+    hpBonus: 50,
+    moveBonus: 2,
+    rangeBonus: 1,
+    costGold: 86,
+    stars: 4,
+    accentHex: '#06b6d4',
+    bio: 'Ataque naval agresivo: +30% ATQ, +1 Alcance, +2 MOV naval y +50 HP.',
+    passiveName: 'Fuerza de Tareas 38',
+    passiveSummary: '+1 Alcance naval, +18 HP al hundir buques y -25% contraataque.',
+    passiveTag: '⚓ +1 Alcance +18 HP/baja',
+    activeName: '¡Atacad sin Piedad!',
+    activeSummary: 'Repara el buque y bombardea enemigos navales y costeros a distancia.',
+    activeCooldown: 3,
+    healOnKill: 18,
+    counterDmgMult: 0.75,
+  },
+  spruance: {
+    id: 'spruance',
+    name: 'Alm. Spruance',
+    rank: 'Vencedor de Midway',
+    nation: 'EE. UU.',
+    specialty: 'naval',
+    atkBonus: 0.28,
+    hpBonus: 52,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 84,
+    stars: 4,
+    accentHex: '#0ea5e9',
+    bio: 'Precisión táctica en Midway: +28% ATQ, +1 Alcance y +1 MOV naval, +52 HP.',
+    passiveName: 'Emboscada en Midway',
+    passiveSummary: '+1 Alcance naval, -20% daño recibido y anula contraataques.',
+    passiveTag: '🎯 +1 Alcance -20% Daño',
+    activeName: 'Ola de Portaaviones',
+    activeSummary: 'Repara la flota y descarga fuego preciso sobre escuadras rivales.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.8,
+    suppressesCounterattack: true,
+  },
+  alexander: {
+    id: 'alexander',
+    name: 'Mcal. Alexander',
+    rank: 'Comandante del Mediterráneo',
+    nation: 'Reino Unido',
+    specialty: 'all',
+    atkBonus: 0.25,
+    hpBonus: 52,
+    moveBonus: 1,
+    costGold: 80,
+    stars: 4,
+    accentHex: '#38bdf8',
+    bio: 'Coordinación aliada de Túnez a Italia: +25% ATQ universal, +1 MOV y +52 HP.',
+    passiveName: 'Coalición Mediterránea',
+    passiveSummary: 'Protege a los aliados cercanos (-14% daño) y regenera +16 HP/turno.',
+    passiveTag: '✚ Aura -14% +16 HP/t',
+    activeName: 'Avance de Salerno',
+    activeSummary: 'Reactiva la moral aliada y cura a las tropas en el sector.',
+    activeCooldown: 3,
+    allyAuraDmgTakenMult: 0.86,
+    selfRegenPerTurn: 16,
+  },
+  vatutin: {
+    id: 'vatutin',
+    name: 'Gral. Vatutin',
+    rank: 'Vencedor de Kursk',
+    nation: 'URSS',
+    specialty: 'armor',
+    atkBonus: 0.28,
+    hpBonus: 48,
+    moveBonus: 1,
+    costGold: 82,
+    stars: 4,
+    accentHex: '#ef4444',
+    bio: 'Ruptura acorazada de Vorónezh a Kiev: +28% ATQ en tanques, +1 MOV y +48 HP.',
+    passiveName: 'Ariete de Kiev',
+    passiveSummary: '+22% antiblindaje, Blitzkrieg y +12 HP por unidad destruida.',
+    passiveTag: '⚡ Blitz +22% Antitanque',
+    activeName: 'Carga de T-34',
+    activeSummary: 'Reactiva el disparo blindado y golpea a carros cercanos.',
+    activeCooldown: 3,
+    grantsBlitzkrieg: true,
+    antiArmorBonus: 1.22,
+    healOnKill: 12,
+  },
+  peng_dehuai: {
+    id: 'peng_dehuai',
+    name: 'Mcal. Peng Dehuai',
+    rank: 'Comandante de los Cien Regimientos',
+    nation: 'China',
+    specialty: 'infantry',
+    atkBonus: 0.27,
+    hpBonus: 50,
+    moveBonus: 1,
+    costGold: 78,
+    stars: 4,
+    accentHex: '#f97316',
+    bio: 'Guerra de maniobra incansable: +27% ATQ en infantería, +1 MOV y +50 HP.',
+    passiveName: 'Cien Regimientos',
+    passiveSummary: '100% ATQ aun herido, regenera +16 HP/turno y +18% daño a ciudades.',
+    passiveTag: '🔥 100% ATQ +16 HP/t',
+    activeName: 'Cerco Nocturno',
+    activeSummary: 'Cura a su regimiento e impulsa el asalto de infantería.',
+    activeCooldown: 3,
+    ignoreWoundedPenalty: true,
+    selfRegenPerTurn: 16,
+    cityBombardBonus: 1.18,
+  },
+
+  // ===== NUEVOS 3★ (16) =====
+  leclerc: {
+    id: 'leclerc',
+    name: 'Gral. Leclerc',
+    rank: 'Liberador de París',
+    nation: 'Francia',
+    specialty: 'armor',
+    atkBonus: 0.24,
+    hpBonus: 44,
+    moveBonus: 2,
+    costGold: 68,
+    stars: 3,
+    accentHex: '#2563eb',
+    bio: '2ª División Blindada: +24% ATQ en tanques, +2 MOV y +44 HP.',
+    passiveName: 'Carrera hacia París',
+    passiveSummary: 'Otorga Blitzkrieg y recupera +12 HP al destruir enemigos.',
+    passiveTag: '⚡ Blitz +12 HP/baja',
+    activeName: 'Liberación Relámpago',
+    activeSummary: 'Recarga el ataque blindado con golpe de flanqueo.',
+    activeCooldown: 3,
+    grantsBlitzkrieg: true,
+    healOnKill: 12,
+  },
+  mannerheim: {
+    id: 'mannerheim',
+    name: 'Mcal. Mannerheim',
+    rank: 'Mariscal de Finlandia',
+    nation: 'Finlandia',
+    specialty: 'infantry',
+    atkBonus: 0.23,
+    hpBonus: 46,
+    moveBonus: 1,
+    costGold: 66,
+    stars: 3,
+    accentHex: '#60a5fa',
+    bio: 'Defensa invernal legendaria: +23% ATQ en infantería, +1 MOV y +46 HP.',
+    passiveName: 'Línea Mannerheim',
+    passiveSummary: 'Reduce -22% daño recibido y regenera +16 HP/turno.',
+    passiveTag: '❄ -22% Daño +16 HP/t',
+    activeName: 'Emboscada Ártica',
+    activeSummary: 'Cura la unidad, refuerza la defensa y aumenta la letalidad.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.78,
+    selfRegenPerTurn: 16,
+    ignoreWoundedPenalty: true,
+  },
+  govorov: {
+    id: 'govorov',
+    name: 'Mcal. Govorov',
+    rank: 'Defensor de Leningrado',
+    nation: 'URSS',
+    specialty: 'artillery',
+    atkBonus: 0.24,
+    hpBonus: 40,
+    moveBonus: 0,
+    rangeBonus: 1,
+    costGold: 68,
+    stars: 3,
+    accentHex: '#f87171',
+    bio: 'Rompedor del sitio de Leningrado: +24% ATQ, +1 Alcance en artillería y +40 HP.',
+    passiveName: 'Fuego de Contrabatería',
+    passiveSummary: '+1 Alcance en artillería, anula contraataques y +20% a ciudades.',
+    passiveTag: '🎯 +1 Alcance +20% Ciudad',
+    activeName: 'Tormenta de Leningrado',
+    activeSummary: 'Bombardea todas las baterías enemigas al alcance.',
+    activeCooldown: 3,
+    suppressesCounterattack: true,
+    cityBombardBonus: 1.2,
+  },
+  kesselring: {
+    id: 'kesselring',
+    name: 'Mcal. Kesselring',
+    rank: 'Comandante del Sur',
+    nation: 'Alemania',
+    specialty: 'all',
+    atkBonus: 0.22,
+    hpBonus: 46,
+    moveBonus: 1,
+    costGold: 68,
+    stars: 3,
+    accentHex: '#94a3b8',
+    bio: 'Defensa maestra en Italia: +22% ATQ universal, +1 MOV y +46 HP.',
+    passiveName: 'Línea Gótica',
+    passiveSummary: 'Reduce -20% el daño recibido y protege aliados vecinos (-12%).',
+    passiveTag: '🏰 -20% Daño / Aura',
+    activeName: 'Apoyo Táctico Sur',
+    activeSummary: 'Repara la división y refuerza el frente adyacente.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.8,
+    allyAuraDmgTakenMult: 0.88,
+  },
+  voronov: {
+    id: 'voronov',
+    name: 'Mcal. Voronov',
+    rank: 'Mariscal Jefe de Artillería',
+    nation: 'URSS',
+    specialty: 'artillery',
+    atkBonus: 0.24,
+    hpBonus: 42,
+    moveBonus: 0,
+    rangeBonus: 1,
+    costGold: 66,
+    stars: 3,
+    accentHex: '#fb923c',
+    bio: 'Concentración masiva de obuses: +24% ATQ, +1 Alcance artillero y +42 HP.',
+    passiveName: 'Anillo de Fuego',
+    passiveSummary: '+1 Alcance en artillería y +20% daño de área (splash).',
+    passiveTag: '💥 +1 Alcance +20% Área',
+    activeName: 'Fuego Concentrado',
+    activeSummary: 'Dispara una salva de artillería y recarga la batería.',
+    activeCooldown: 3,
+    extraSplashRatio: 0.2,
+    suppressesCounterattack: true,
+  },
+  kuznetsov: {
+    id: 'kuznetsov',
+    name: 'Alm. Kuznetsov',
+    rank: 'Almirante de la Flota Soviética',
+    nation: 'URSS',
+    specialty: 'naval',
+    atkBonus: 0.23,
+    hpBonus: 44,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 64,
+    stars: 3,
+    accentHex: '#ef4444',
+    bio: 'Defensa del Báltico y Mar Negro: +23% ATQ, +1 Alcance naval y +44 HP.',
+    passiveName: 'Escolta del Ártico',
+    passiveSummary: '+1 Alcance naval, -16% daño recibido y +14 HP/turno.',
+    passiveTag: '⚓ +1 Alcance +14 HP/t',
+    activeName: 'Fuego del Mar Negro',
+    activeSummary: 'Repara el buque y bombardea objetivos hostiles cercanos.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.84,
+    selfRegenPerTurn: 14,
+  },
+  clark: {
+    id: 'clark',
+    name: 'Gral. Mark Clark',
+    rank: 'Comandante del 5º Ejército',
+    nation: 'EE. UU.',
+    specialty: 'artillery',
+    atkBonus: 0.22,
+    hpBonus: 42,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 64,
+    stars: 3,
+    accentHex: '#38bdf8',
+    bio: 'Campaña de Anzio a Roma: +22% ATQ, +1 Alcance, +1 MOV en artillería y +42 HP.',
+    passiveName: 'Bombardeo de Anzio',
+    passiveSummary: '+1 Alcance en artillería y +20% daño a fortificaciones y ciudades.',
+    passiveTag: '🎯 +1 Alcance +20% Asedio',
+    activeName: 'Fuego sobre Roma',
+    activeSummary: 'Recarga el fuego artillero y castiga defensas al alcance.',
+    activeCooldown: 3,
+    cityBombardBonus: 1.2,
+    suppressesCounterattack: true,
+  },
+  ridgway: {
+    id: 'ridgway',
+    name: 'Gral. Ridgway',
+    rank: 'Líder Aerotransportado',
+    nation: 'EE. UU.',
+    specialty: 'infantry',
+    atkBonus: 0.24,
+    hpBonus: 44,
+    moveBonus: 2,
+    costGold: 66,
+    stars: 3,
+    accentHex: '#10b981',
+    bio: '82ª Aerotransportada y Corea: +24% ATQ en infantería, +2 MOV y +44 HP.',
+    passiveName: 'Asalto Aerotransportado',
+    passiveSummary: '100% ATQ aun herido y regenera +15 HP/turno en campaña.',
+    passiveTag: '🪂 +2 MOV +15 HP/t',
+    activeName: 'Contraofensiva de Invierno',
+    activeSummary: 'Cura la división y fortalece la ofensiva de infantería.',
+    activeCooldown: 3,
+    ignoreWoundedPenalty: true,
+    selfRegenPerTurn: 15,
+  },
+  king: {
+    id: 'king',
+    name: 'Alm. Ernest King',
+    rank: 'Jefe de Operaciones Navales',
+    nation: 'EE. UU.',
+    specialty: 'naval',
+    atkBonus: 0.24,
+    hpBonus: 46,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 66,
+    stars: 3,
+    accentHex: '#0284c7',
+    bio: 'Estrategia naval en dos océanos: +24% ATQ, +1 Alcance naval y +46 HP.',
+    passiveName: 'Doble Océano',
+    passiveSummary: '+1 Alcance naval y -18% de daño recibido en alta mar.',
+    passiveTag: '⚓ +1 Alcance -18% Daño',
+    activeName: 'Bloqueo Naval Total',
+    activeSummary: 'Repara el navío y ejecuta un cañoneo de área naval.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.82,
+    suppressesCounterattack: true,
+  },
+  auckinleck: {
+    id: 'auckinleck',
+    name: 'Mcal. Auchinleck',
+    rank: 'Comandante del Desierto',
+    nation: 'Reino Unido',
+    specialty: 'armor',
+    atkBonus: 0.22,
+    hpBonus: 42,
+    moveBonus: 1,
+    costGold: 64,
+    stars: 3,
+    accentHex: '#eab308',
+    bio: 'Primera defensa de El Alamein: +22% ATQ en tanques, +1 MOV y +42 HP.',
+    passiveName: 'Muro de El Alamein',
+    passiveSummary: '+20% antiblindaje y -16% daño sufrido en combate directo.',
+    passiveTag: '🛡 +20% Antitanque',
+    activeName: 'Ruptura de Tobruk',
+    activeSummary: 'Reactiva los blindados y golpea carros enemigos adyacentes.',
+    activeCooldown: 3,
+    antiArmorBonus: 1.2,
+    dmgTakenMult: 0.84,
+  },
+  mountbatten: {
+    id: 'mountbatten',
+    name: 'Alm. Mountbatten',
+    rank: 'Comandante del Sudeste Asiático',
+    nation: 'Reino Unido',
+    specialty: 'naval',
+    atkBonus: 0.22,
+    hpBonus: 44,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 64,
+    stars: 3,
+    accentHex: '#22d3ee',
+    bio: 'Operaciones combinadas y anfibias: +22% ATQ, +1 Alcance naval y +44 HP.',
+    passiveName: 'Flota de Asalto',
+    passiveSummary: '+1 Alcance naval y regenera +16 HP/turno.',
+    passiveTag: '⚓ +1 Alcance +16 HP/t',
+    activeName: 'Desembarco Combinado',
+    activeSummary: 'Repara la flota y bombardea guarniciones costeras.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 16,
+  },
+  juin: {
+    id: 'juin',
+    name: 'Mcal. Alphonse Juin',
+    rank: 'Maestro de Monte Cassino',
+    nation: 'Francia',
+    specialty: 'artillery',
+    atkBonus: 0.23,
+    hpBonus: 40,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 64,
+    stars: 3,
+    accentHex: '#6366f1',
+    bio: 'Ruptura de la Línea Gustav: +23% ATQ, +1 Alcance en artillería y +40 HP.',
+    passiveName: 'Ruptura del Garigliano',
+    passiveSummary: '+1 Alcance artillero y anula contraataques enemigos.',
+    passiveTag: '🎯 +1 Alcance sin réplica',
+    activeName: 'Salva de Cassino',
+    activeSummary: 'Impacta con fuego de artillería a todas las tropas al alcance.',
+    activeCooldown: 3,
+    suppressesCounterattack: true,
+  },
+  de_lattre: {
+    id: 'de_lattre',
+    name: 'Mcal. de Lattre',
+    rank: 'Comandante del 1er Ejército',
+    nation: 'Francia',
+    specialty: 'infantry',
+    atkBonus: 0.22,
+    hpBonus: 44,
+    moveBonus: 1,
+    costGold: 64,
+    stars: 3,
+    accentHex: '#3b82f6',
+    bio: 'Desembarco de Provenza hasta el Rin: +22% ATQ en infantería, +1 MOV y +44 HP.',
+    passiveName: 'Paso del Rin',
+    passiveSummary: 'Regenera +14 HP/turno y +12 HP a la infantería vecina.',
+    passiveTag: '💚 +14/+12 HP Inf.',
+    activeName: 'Marcha sobre Alsacia',
+    activeSummary: 'Cura la división e impulsa las unidades cercanas.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 14,
+    infantryAuraRegen: 12,
+  },
+  kuribayashi: {
+    id: 'kuribayashi',
+    name: 'Gral. Kuribayashi',
+    rank: 'Defensor de Iwo Jima',
+    nation: 'Japón',
+    specialty: 'infantry',
+    atkBonus: 0.23,
+    hpBonus: 50,
+    moveBonus: 0,
+    costGold: 66,
+    stars: 3,
+    accentHex: '#fb7185',
+    bio: 'Fortificación subterránea impenetrable: +23% ATQ en infantería y +50 HP.',
+    passiveName: 'Bastión del Suribachi',
+    passiveSummary: 'Reduce -25% el daño recibido y combate al 100% aun herido.',
+    passiveTag: '🏰 -25% Daño + 100% ATQ',
+    activeName: 'Defensa Hasta el Final',
+    activeSummary: 'Fortifica y cura la guarnición para resistir el asalto.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.75,
+    ignoreWoundedPenalty: true,
+  },
+  nagumo: {
+    id: 'nagumo',
+    name: 'Alm. Nagumo',
+    rank: 'Comandante de Portaaviones',
+    nation: 'Japón',
+    specialty: 'naval',
+    atkBonus: 0.24,
+    hpBonus: 42,
+    moveBonus: 2,
+    rangeBonus: 1,
+    costGold: 66,
+    stars: 3,
+    accentHex: '#f43f5e',
+    bio: 'Primera Flota Aérea Kido Butai: +24% ATQ, +1 Alcance, +2 MOV naval y +42 HP.',
+    passiveName: 'Kido Butai',
+    passiveSummary: '+1 Alcance naval y +14 HP recuperados por cada hundimiento.',
+    passiveTag: '⚓ +1 Alcance +14 HP/baja',
+    activeName: 'Ataque Sorpresa',
+    activeSummary: 'Repara el buque y lanza una andanada naval rápida.',
+    activeCooldown: 3,
+    healOnKill: 14,
+  },
+  lin_biao: {
+    id: 'lin_biao',
+    name: 'Mcal. Lin Biao',
+    rank: 'Estratega de Asalto',
+    nation: 'China',
+    specialty: 'armor',
+    atkBonus: 0.23,
+    hpBonus: 42,
+    moveBonus: 2,
+    costGold: 65,
+    stars: 3,
+    accentHex: '#ef4444',
+    bio: 'Maniobra rápida de cerco: +23% ATQ en tanques, +2 MOV y +42 HP.',
+    passiveName: 'Pinza de Flanqueo',
+    passiveSummary: 'Otorga Blitzkrieg y reduce -25% el contraataque enemigo.',
+    passiveTag: '⚡ Blitz -25% Contraataque',
+    activeName: 'Envolvimiento Rápido',
+    activeSummary: 'Reactiva el empuje blindado con golpe de flanqueo.',
+    activeCooldown: 3,
+    grantsBlitzkrieg: true,
+    counterDmgMult: 0.75,
+  },
+
+  // ===== NUEVOS 2★ (15) =====
+  badoglio: {
+    id: 'badoglio',
+    name: 'Mcal. Badoglio',
+    rank: 'Jefe de Artillería Italiana',
+    nation: 'Italia',
+    specialty: 'artillery',
+    atkBonus: 0.19,
+    hpBonus: 36,
+    moveBonus: 0,
+    rangeBonus: 1,
+    costGold: 52,
+    stars: 2,
+    accentHex: '#22c55e',
+    bio: 'Veterano artillero de montaña: +19% ATQ, +1 Alcance en artillería y +36 HP.',
+    passiveName: 'Barrera Alpina',
+    passiveSummary: '+1 Alcance en artillería y suprime el contraataque enemigo.',
+    passiveTag: '🎯 +1 Alcance sin réplica',
+    activeName: 'Fuego Alpino',
+    activeSummary: 'Descarga fuego de artillería sobre posiciones enemigas.',
+    activeCooldown: 3,
+    suppressesCounterattack: true,
+  },
+  messe: {
+    id: 'messe',
+    name: 'Mcal. Giovanni Messe',
+    rank: 'Comandante Blindado Italiano',
+    nation: 'Italia',
+    specialty: 'armor',
+    atkBonus: 0.2,
+    hpBonus: 38,
+    moveBonus: 1,
+    costGold: 54,
+    stars: 2,
+    accentHex: '#10b981',
+    bio: 'El mejor general acorazado italiano en Túnez: +20% ATQ, +1 MOV y +38 HP.',
+    passiveName: 'Centauro Blindado',
+    passiveSummary: '+18% daño antitanque y -14% daño recibido en combate.',
+    passiveTag: '🛡 +18% Antitanque',
+    activeName: 'Contraataque de Mareth',
+    activeSummary: 'Reactiva el disparo blindado con golpe a adyacentes.',
+    activeCooldown: 3,
+    antiArmorBonus: 1.18,
+    dmgTakenMult: 0.86,
+  },
+  raeder: {
+    id: 'raeder',
+    name: 'Gran Alm. Raeder',
+    rank: 'Comandante de Flota de Superficie',
+    nation: 'Alemania',
+    specialty: 'naval',
+    atkBonus: 0.2,
+    hpBonus: 40,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 54,
+    stars: 2,
+    accentHex: '#38bdf8',
+    bio: 'Incursiones atlánticas con acorazados de bolsillo: +20% ATQ, +1 Alcance y +40 HP.',
+    passiveName: 'Corsario del Atlántico',
+    passiveSummary: '+1 Alcance naval y regenera +14 HP/turno en alta mar.',
+    passiveTag: '⚓ +1 Alcance +14 HP/t',
+    activeName: 'Salida del Bismarck',
+    activeSummary: 'Repara el buque y bombardea objetivos navales cercanos.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 14,
+  },
+  paulus: {
+    id: 'paulus',
+    name: 'Mcal. Paulus',
+    rank: 'Estratega de Asedio',
+    nation: 'Alemania',
+    specialty: 'artillery',
+    atkBonus: 0.19,
+    hpBonus: 38,
+    moveBonus: 0,
+    rangeBonus: 1,
+    costGold: 52,
+    stars: 2,
+    accentHex: '#94a3b8',
+    bio: 'Planificador metódico de asedio: +19% ATQ, +1 Alcance en artillería y +38 HP.',
+    passiveName: 'Batería de Asedio',
+    passiveSummary: '+1 Alcance en artillería y +20% daño contra ciudades.',
+    passiveTag: '🏰 +1 Alcance +20% Ciudad',
+    activeName: 'Bombardeo Metódico',
+    activeSummary: 'Lanza una salva de artillería y recarga el disparo.',
+    activeCooldown: 3,
+    cityBombardBonus: 1.2,
+  },
+  student: {
+    id: 'student',
+    name: 'Gral. Kurt Student',
+    rank: 'Pionero Fallschirmjäger',
+    nation: 'Alemania',
+    specialty: 'infantry',
+    atkBonus: 0.2,
+    hpBonus: 36,
+    moveBonus: 2,
+    costGold: 52,
+    stars: 2,
+    accentHex: '#60a5fa',
+    bio: 'Asaltos paracaidistas de Ében-Émael a Creta: +20% ATQ, +2 MOV y +36 HP.',
+    passiveName: 'Salto sobre Creta',
+    passiveSummary: '+18% daño antipersonal y +10 HP tras cada baja enemiga.',
+    passiveTag: '🪂 +2 MOV +10 HP/baja',
+    activeName: 'Despliegue Fallschirmjäger',
+    activeSummary: 'Cura la división y recupera el ímpetu de marcha.',
+    activeCooldown: 3,
+    antiInfantryBonus: 1.18,
+    healOnKill: 10,
+  },
+  timoshenko: {
+    id: 'timoshenko',
+    name: 'Mcal. Timoshenko',
+    rank: 'Comandante de Infantería Roja',
+    nation: 'URSS',
+    specialty: 'infantry',
+    atkBonus: 0.19,
+    hpBonus: 42,
+    moveBonus: 1,
+    costGold: 52,
+    stars: 2,
+    accentHex: '#ef4444',
+    bio: 'Defensa tenaz de Moscú y Smolensk: +19% ATQ en infantería, +1 MOV y +42 HP.',
+    passiveName: 'Batallón de Choque',
+    passiveSummary: 'Mantiene 100% ATQ al estar herido y regenera +14 HP/turno.',
+    passiveTag: '🔥 100% ATQ +14 HP/t',
+    activeName: 'Firmeza del Frente',
+    activeSummary: 'Refuerza la moral de infantería y cura heridas en campaña.',
+    activeCooldown: 3,
+    ignoreWoundedPenalty: true,
+    selfRegenPerTurn: 14,
+  },
+  chernyakhovsky: {
+    id: 'chernyakhovsky',
+    name: 'Gral. Chernyakhovsky',
+    rank: 'General Blindado Joven',
+    nation: 'URSS',
+    specialty: 'armor',
+    atkBonus: 0.21,
+    hpBonus: 38,
+    moveBonus: 2,
+    costGold: 56,
+    stars: 2,
+    accentHex: '#dc2626',
+    bio: 'Ruptura acorazada de Bielorrusia: +21% ATQ en tanques, +2 MOV y +38 HP.',
+    passiveName: 'Punta de Acero',
+    passiveSummary: 'Otorga Blitzkrieg y +10 HP por enemigo abatido.',
+    passiveTag: '⚡ Blitz +10 HP/baja',
+    activeName: 'Asalto hacia Vilna',
+    activeSummary: 'Recarga el ataque blindado e impacta en corto alcance.',
+    activeCooldown: 3,
+    grantsBlitzkrieg: true,
+    healOnKill: 10,
+  },
+  stilwell: {
+    id: 'stilwell',
+    name: 'Gral. Stilwell',
+    rank: 'Comandante de Birmania',
+    nation: 'EE. UU.',
+    specialty: 'infantry',
+    atkBonus: 0.19,
+    hpBonus: 38,
+    moveBonus: 1,
+    costGold: 50,
+    stars: 2,
+    accentHex: '#22c55e',
+    bio: 'Combate tenaz en el Teatro China-Birmania: +19% ATQ en infantería y +38 HP.',
+    passiveName: 'Marcha de la Jungla',
+    passiveSummary: 'Regenera +14 HP/turno y apoya a la infantería aliada (+10 HP).',
+    passiveTag: '💚 +14/+10 HP Inf.',
+    activeName: 'Carretera de Ledo',
+    activeSummary: 'Suministra refuerzos médicos al frente de infantería.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 14,
+    infantryAuraRegen: 10,
+  },
+  wainwright: {
+    id: 'wainwright',
+    name: 'Gral. Wainwright',
+    rank: 'Defensor de Corregidor',
+    nation: 'EE. UU.',
+    specialty: 'infantry',
+    atkBonus: 0.18,
+    hpBonus: 44,
+    moveBonus: 0,
+    costGold: 50,
+    stars: 2,
+    accentHex: '#38bdf8',
+    bio: 'Resistencia heroica en Bataán y Corregidor: +18% ATQ en infantería y +44 HP.',
+    passiveName: 'Bastión de Bataán',
+    passiveSummary: 'Reduce -20% daño recibido y protege aliados vecinos (-10%).',
+    passiveTag: '🏰 -20% Daño / Aura',
+    activeName: 'Resistencia de Corregidor',
+    activeSummary: 'Cura la posición y refuerza las líneas defensivas.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.8,
+    allyAuraDmgTakenMult: 0.9,
+  },
+  wavell: {
+    id: 'wavell',
+    name: 'Mcal. Wavell',
+    rank: 'Comandante de Oriente Medio',
+    nation: 'Reino Unido',
+    specialty: 'all',
+    atkBonus: 0.18,
+    hpBonus: 42,
+    moveBonus: 1,
+    costGold: 54,
+    stars: 2,
+    accentHex: '#0ea5e9',
+    bio: 'Operación Compass en el desierto: +18% ATQ universal, +1 MOV y +42 HP.',
+    passiveName: 'Operación Compass',
+    passiveSummary: 'Protege a aliados cercanos (-12% daño) y reduce -14% daño propio.',
+    passiveTag: '🛡 Aura -12% Daño',
+    activeName: 'Maniobra del Nilo',
+    activeSummary: 'Inspira al frente aliado y recupera fuerzas.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.86,
+    allyAuraDmgTakenMult: 0.88,
+  },
+  koenig: {
+    id: 'koenig',
+    name: 'Gral. Koenig',
+    rank: 'Héroe de Bir Hakeim',
+    nation: 'Francia',
+    specialty: 'infantry',
+    atkBonus: 0.19,
+    hpBonus: 42,
+    moveBonus: 1,
+    costGold: 52,
+    stars: 2,
+    accentHex: '#3b82f6',
+    bio: 'Defensa legendaria contra Rommel en Bir Hakeim: +19% ATQ y +42 HP.',
+    passiveName: 'Reducto de Bir Hakeim',
+    passiveSummary: 'Reduce -20% el daño recibido y nunca pierde ATQ herido.',
+    passiveTag: '🏰 -20% Daño + 100% ATQ',
+    activeName: 'Salida de Bir Hakeim',
+    activeSummary: 'Cura la división e impulsa el contraataque.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.8,
+    ignoreWoundedPenalty: true,
+  },
+  tito: {
+    id: 'tito',
+    name: 'Mcal. Tito',
+    rank: 'Comandante Partisano',
+    nation: 'Yugoslavia',
+    specialty: 'infantry',
+    atkBonus: 0.2,
+    hpBonus: 40,
+    moveBonus: 2,
+    costGold: 52,
+    stars: 2,
+    accentHex: '#ef4444',
+    bio: 'Guerra de guerrillas en los Balcanes: +20% ATQ en infantería, +2 MOV y +40 HP.',
+    passiveName: 'Brigada Partisana',
+    passiveSummary: 'Regenera +15 HP/turno y +18% daño contra infantería rival.',
+    passiveTag: '💚 +15 HP/t +18% Anti-Inf',
+    activeName: 'Emboscada en los Balcanes',
+    activeSummary: 'Cura la unidad y recupera la iniciativa táctica.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 15,
+    antiInfantryBonus: 1.18,
+  },
+  anders: {
+    id: 'anders',
+    name: 'Gral. Anders',
+    rank: 'Comandante del 2º Cuerpo Polaco',
+    nation: 'Polonia',
+    specialty: 'armor',
+    atkBonus: 0.2,
+    hpBonus: 38,
+    moveBonus: 1,
+    costGold: 52,
+    stars: 2,
+    accentHex: '#f43f5e',
+    bio: 'Conquistador de Monte Cassino: +20% ATQ en tanques, +1 MOV y +38 HP.',
+    passiveName: 'Águila Blanca',
+    passiveSummary: '+20% daño a ciudades y mantiene 100% ATQ al estar herido.',
+    passiveTag: '🔥 +20% Ciudad + 100% ATQ',
+    activeName: 'Asalto a la Abadía',
+    activeSummary: 'Reactiva el disparo acorazado y presiona el sector.',
+    activeCooldown: 3,
+    cityBombardBonus: 1.2,
+    ignoreWoundedPenalty: true,
+  },
+  giap: {
+    id: 'giap',
+    name: 'Gral. Võ Nguyên Giáp',
+    rank: 'Estratega de Asedio de Selva',
+    nation: 'Vietnam',
+    specialty: 'artillery',
+    atkBonus: 0.2,
+    hpBonus: 38,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 54,
+    stars: 2,
+    accentHex: '#eab308',
+    bio: 'Artillería oculta en colinas: +20% ATQ, +1 Alcance, +1 MOV artillero y +38 HP.',
+    passiveName: 'Baterías de Montaña',
+    passiveSummary: '+1 Alcance en artillería y +15% daño de área explosivo.',
+    passiveTag: '💥 +1 Alcance +15% Área',
+    activeName: 'Cerco de Artillería',
+    activeSummary: 'Bombardea objetivos en rango y recarga el disparo.',
+    activeCooldown: 3,
+    extraSplashRatio: 0.15,
+    suppressesCounterattack: true,
+  },
+  sun_liren: {
+    id: 'sun_liren',
+    name: 'Gral. Sun Li-jen',
+    rank: 'Rommel de Oriente',
+    nation: 'China',
+    specialty: 'armor',
+    atkBonus: 0.2,
+    hpBonus: 38,
+    moveBonus: 1,
+    costGold: 54,
+    stars: 2,
+    accentHex: '#38bdf8',
+    bio: 'Victorias acorazadas en Birmania: +20% ATQ en tanques, +1 MOV y +38 HP.',
+    passiveName: '1ª Nueva División',
+    passiveSummary: '+18% daño antiblindaje y -20% daño de contraataque.',
+    passiveTag: '🛡 +18% Antitanque',
+    activeName: 'Fuga de Yenangyaung',
+    activeSummary: 'Reactiva la unidad blindada con bonificación ofensiva.',
+    activeCooldown: 3,
+    antiArmorBonus: 1.18,
+    counterDmgMult: 0.8,
+  },
+
+  // ===== NUEVOS 1★ (10) =====
+  graziani: {
+    id: 'graziani',
+    name: 'Mcal. Graziani',
+    rank: 'Oficial Colonial Italiano',
+    nation: 'Italia',
+    specialty: 'infantry',
+    atkBonus: 0.15,
+    hpBonus: 30,
+    moveBonus: 1,
+    costGold: 36,
+    stars: 1,
+    accentHex: '#f59e0b',
+    bio: 'Despliegue colonial en el Norte de África: +15% ATQ en infantería y +30 HP.',
+    passiveName: 'Columna del Desierto',
+    passiveSummary: 'Regenera +12 HP/turno y +12% daño contra infantería.',
+    passiveTag: '💚 +12 HP/t',
+    activeName: 'Avance de Sidi Barrani',
+    activeSummary: 'Cura la columna e impulsa la marcha.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 12,
+    antiInfantryBonus: 1.12,
+  },
+  imamura: {
+    id: 'imamura',
+    name: 'Gral. Imamura',
+    rank: 'Comandante Anfibio',
+    nation: 'Japón',
+    specialty: 'infantry',
+    atkBonus: 0.15,
+    hpBonus: 32,
+    moveBonus: 1,
+    costGold: 38,
+    stars: 1,
+    accentHex: '#fb7185',
+    bio: 'Desembarcos disciplinados en el Pacífico Sur: +15% ATQ en infantería y +32 HP.',
+    passiveName: 'Desembarco Rápido',
+    passiveSummary: 'Mantiene 100% ATQ herido y +10 HP tras cada baja.',
+    passiveTag: '🔥 100% ATQ +10 HP/baja',
+    activeName: 'Asalto Anfibio',
+    activeSummary: 'Cura el destacamento y recarga su avance.',
+    activeCooldown: 3,
+    ignoreWoundedPenalty: true,
+    healOnKill: 10,
+  },
+  koga: {
+    id: 'koga',
+    name: 'Alm. Koga',
+    rank: 'Oficial de Flota',
+    nation: 'Japón',
+    specialty: 'naval',
+    atkBonus: 0.15,
+    hpBonus: 32,
+    moveBonus: 1,
+    rangeBonus: 1,
+    costGold: 38,
+    stars: 1,
+    accentHex: '#06b6d4',
+    bio: 'Escolta naval de larga distancia: +15% ATQ, +1 Alcance naval y +32 HP.',
+    passiveName: 'Patrulla del Pacífico',
+    passiveSummary: '+1 Alcance naval y regenera +12 HP/turno.',
+    passiveTag: '⚓ +1 Alcance +12 HP/t',
+    activeName: 'Fuego de Escolta',
+    activeSummary: 'Repara el buque y bombardea objetivos hostiles.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 12,
+  },
+  xue_yue: {
+    id: 'xue_yue',
+    name: 'Gral. Xue Yue',
+    rank: 'Tigre de Changsha',
+    nation: 'China',
+    specialty: 'infantry',
+    atkBonus: 0.16,
+    hpBonus: 32,
+    moveBonus: 1,
+    costGold: 38,
+    stars: 1,
+    accentHex: '#10b981',
+    bio: 'Tres veces defensor victorioso de Changsha: +16% ATQ en infantería y +32 HP.',
+    passiveName: 'Defensa de Changsha',
+    passiveSummary: 'Reduce -16% daño recibido y regenera +12 HP/turno.',
+    passiveTag: '🏰 -16% Daño +12 HP/t',
+    activeName: 'Trampa de Changsha',
+    activeSummary: 'Fortifica y cura la unidad en primera línea.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.84,
+    selfRegenPerTurn: 12,
+  },
+  crerar: {
+    id: 'crerar',
+    name: 'Gral. Crerar',
+    rank: 'Comandante del 1er Ejército Canadiense',
+    nation: 'Canadá',
+    specialty: 'artillery',
+    atkBonus: 0.16,
+    hpBonus: 30,
+    moveBonus: 0,
+    rangeBonus: 1,
+    costGold: 40,
+    stars: 1,
+    accentHex: '#f87171',
+    bio: 'Artillería precisa de Juno al Escalda: +16% ATQ, +1 Alcance y +30 HP.',
+    passiveName: 'Batería del Escalda',
+    passiveSummary: '+1 Alcance en artillería y suprime contraataques.',
+    passiveTag: '🎯 +1 Alcance sin réplica',
+    activeName: 'Barrera de Juno',
+    activeSummary: 'Dispara sobre blancos en rango y recarga el obús.',
+    activeCooldown: 3,
+    suppressesCounterattack: true,
+  },
+  blamey: {
+    id: 'blamey',
+    name: 'Mcal. Blamey',
+    rank: 'Mariscal de Australia',
+    nation: 'Australia',
+    specialty: 'infantry',
+    atkBonus: 0.15,
+    hpBonus: 32,
+    moveBonus: 1,
+    costGold: 36,
+    stars: 1,
+    accentHex: '#14b8a6',
+    bio: 'Campaña del sendero de Kokoda: +15% ATQ en infantería, +1 MOV y +32 HP.',
+    passiveName: 'Sendero de Kokoda',
+    passiveSummary: 'Regenera +14 HP/turno y +10 HP a la infantería vecina.',
+    passiveTag: '💚 +14/+10 HP Inf.',
+    activeName: 'Relevo ANZAC',
+    activeSummary: 'Cura la unidad y recupera movilidad táctica.',
+    activeCooldown: 3,
+    selfRegenPerTurn: 14,
+    infantryAuraRegen: 10,
+  },
+  mascarenhas: {
+    id: 'mascarenhas',
+    name: 'Mcal. Mascarenhas',
+    rank: 'Comandante de la FEB',
+    nation: 'Brasil',
+    specialty: 'infantry',
+    atkBonus: 0.15,
+    hpBonus: 32,
+    moveBonus: 1,
+    costGold: 36,
+    stars: 1,
+    accentHex: '#22c55e',
+    bio: 'Victoria en Monte Castello (Italia): +15% ATQ en infantería, +1 MOV y +32 HP.',
+    passiveName: '¡La Cobra Fuma!',
+    passiveSummary: '100% ATQ aun herido y +15% daño contra ciudades.',
+    passiveTag: '🔥 100% ATQ +15% Ciudad',
+    activeName: 'Asalto a Monte Castello',
+    activeSummary: 'Cura al batallón y refuerza el empuje.',
+    activeCooldown: 3,
+    ignoreWoundedPenalty: true,
+    cityBombardBonus: 1.15,
+  },
+  antonescu: {
+    id: 'antonescu',
+    name: 'Mcal. Antonescu',
+    rank: 'Comandante del Frente Sur',
+    nation: 'Rumanía',
+    specialty: 'armor',
+    atkBonus: 0.15,
+    hpBonus: 30,
+    moveBonus: 1,
+    costGold: 38,
+    stars: 1,
+    accentHex: '#eab308',
+    bio: 'Vanguardia acorazada en Besarabia: +15% ATQ en tanques, +1 MOV y +30 HP.',
+    passiveName: 'Punta de Besarabia',
+    passiveSummary: '+15% antiblindaje y -15% daño de contraataque.',
+    passiveTag: '🛡 +15% Antitanque',
+    activeName: 'Carga de Vanguardia',
+    activeSummary: 'Reactiva el disparo del carro con ímpetu adicional.',
+    activeCooldown: 3,
+    antiArmorBonus: 1.15,
+    counterDmgMult: 0.85,
+  },
+  cariappa: {
+    id: 'cariappa',
+    name: 'Mcal. Cariappa',
+    rank: 'Oficial de Infantería India',
+    nation: 'India',
+    specialty: 'infantry',
+    atkBonus: 0.15,
+    hpBonus: 30,
+    moveBonus: 1,
+    costGold: 36,
+    stars: 1,
+    accentHex: '#f97316',
+    bio: 'Tenacidad en las colinas de Birmania: +15% ATQ en infantería y +30 HP.',
+    passiveName: 'Guardia del Decán',
+    passiveSummary: 'Reduce -15% daño recibido y regenera +12 HP/turno.',
+    passiveTag: '🛡 -15% Daño +12 HP/t',
+    activeName: 'Firmeza de Imphal',
+    activeSummary: 'Cura y fortifica el batallón.',
+    activeCooldown: 3,
+    dmgTakenMult: 0.85,
+    selfRegenPerTurn: 12,
+  },
+  nasser: {
+    id: 'nasser',
+    name: 'Gral. Nasser',
+    rank: 'Comandante de Suez',
+    nation: 'Egipto',
+    specialty: 'all',
+    atkBonus: 0.15,
+    hpBonus: 32,
+    moveBonus: 1,
+    costGold: 40,
+    stars: 1,
+    accentHex: '#38bdf8',
+    bio: 'Mando táctico versátil en Oriente Próximo: +15% ATQ universal, +1 MOV y +32 HP.',
+    passiveName: 'Control del Canal',
+    passiveSummary: 'Protege aliados adyacentes (-10% daño) y regenera +12 HP/turno.',
+    passiveTag: '✚ Aura -10% +12 HP/t',
+    activeName: 'Ofensiva del Sinaí',
+    activeSummary: 'Inspira al frente y recarga el movimiento.',
+    activeCooldown: 3,
+    allyAuraDmgTakenMult: 0.9,
+    selfRegenPerTurn: 12,
+  },
 };
 
-const LEGACY_WC_GENERAL_REMAP: Record<string, WcGeneralId> = {
-  manstein: 'rommel',
-  de_gaulle: 'rokossovsky',
-  leclerc: 'patton',
-  bradley: 'montgomery',
-  yamashita: 'chuikov',
-  mannerheim: 'guderian',
-  govorov: 'konev',
-  badoglio: 'brooke',
-  yamamoto: 'nimitz',
-};
+const LEGACY_WC_GENERAL_REMAP: Record<string, WcGeneralId> = {};
 
 export function remapLegacyWcGeneralId(rawId?: string | null): WcGeneralId | undefined {
   if (!rawId) return undefined;
@@ -4970,6 +6261,8 @@ function createEmptyStarsRecord(): Record<WcCampaignId, number> {
   };
 }
 
+export const WC_STARTING_MEDALS = 600;
+
 export function loadWcRecord(): WcCampaignRecord {
   const baseStars = createEmptyStarsRecord();
   try {
@@ -4979,12 +6272,17 @@ export function loadWcRecord(): WcCampaignRecord {
       for (const id of ALL_CAMPAIGN_IDS) {
         baseStars[id] = p.stars?.[id] ?? 0;
       }
+      const purchased = Array.isArray(p.purchasedGenerals)
+        ? Array.from(new Set(p.purchasedGenerals.filter((gid): gid is WcGeneralId => gid in WC_GENERALS)))
+        : [];
       return {
         stars: baseStars,
         bestTurns: p.bestTurns ?? {},
         totalCitiesCaptured: p.totalCitiesCaptured ?? 0,
         totalUnitsDestroyed: p.totalUnitsDestroyed ?? 0,
         worldConquestsWon: p.worldConquestsWon ?? 0,
+        medals: typeof p.medals === 'number' && Number.isFinite(p.medals) ? Math.max(0, Math.round(p.medals)) : WC_STARTING_MEDALS,
+        purchasedGenerals: purchased,
       };
     }
   } catch {
@@ -4996,6 +6294,8 @@ export function loadWcRecord(): WcCampaignRecord {
     totalCitiesCaptured: 0,
     totalUnitsDestroyed: 0,
     worldConquestsWon: 0,
+    medals: WC_STARTING_MEDALS,
+    purchasedGenerals: [],
   };
 }
 
@@ -5005,12 +6305,22 @@ export function saveWcRecord(patch: Partial<WcCampaignRecord>): WcCampaignRecord
   for (const id of ALL_CAMPAIGN_IDS) {
     nextStars[id] = Math.max(cur.stars[id] ?? 0, patch.stars?.[id] ?? 0);
   }
+  const nextMedals =
+    patch.medals !== undefined && Number.isFinite(patch.medals)
+      ? Math.max(0, Math.round(patch.medals))
+      : cur.medals ?? WC_STARTING_MEDALS;
+  const nextPurchased =
+    patch.purchasedGenerals !== undefined
+      ? Array.from(new Set(patch.purchasedGenerals.filter((gid): gid is WcGeneralId => gid in WC_GENERALS)))
+      : cur.purchasedGenerals ?? [];
   const next: WcCampaignRecord = {
     stars: nextStars,
     bestTurns: { ...cur.bestTurns, ...(patch.bestTurns ?? {}) },
     totalCitiesCaptured: Math.max(cur.totalCitiesCaptured, patch.totalCitiesCaptured ?? 0),
     totalUnitsDestroyed: Math.max(cur.totalUnitsDestroyed, patch.totalUnitsDestroyed ?? 0),
     worldConquestsWon: Math.max(cur.worldConquestsWon ?? 0, patch.worldConquestsWon ?? 0),
+    medals: nextMedals,
+    purchasedGenerals: nextPurchased,
   };
   try {
     localStorage.setItem(WC_STORAGE_KEY, JSON.stringify(next));
@@ -5020,42 +6330,145 @@ export function saveWcRecord(patch: Partial<WcCampaignRecord>): WcCampaignRecord
   return next;
 }
 
+export function getGeneralPurchasePrice(generalId: WcGeneralId): number {
+  const gen = WC_GENERALS[generalId];
+  if (!gen) return 300;
+  const tierBase: Record<1 | 2 | 3 | 4 | 5, number> = {
+    1: 120,
+    2: 240,
+    3: 420,
+    4: 720,
+    5: 1250,
+  };
+  const goldMult: Record<1 | 2 | 3 | 4 | 5, number> = {
+    1: 2,
+    2: 3,
+    3: 4,
+    4: 5,
+    5: 6,
+  };
+  const raw = tierBase[gen.stars] + gen.costGold * goldMult[gen.stars];
+  return Math.round(raw / 10) * 10;
+}
+
+export function buyGeneralWithCurrency(generalId: WcGeneralId): {
+  ok: boolean;
+  record: WcCampaignRecord;
+  price: number;
+  reason?: 'already_unlocked' | 'insufficient_funds';
+} {
+  const cur = loadWcRecord();
+  const price = getGeneralPurchasePrice(generalId);
+  if (isGeneralUnlocked(generalId, cur)) {
+    return { ok: false, record: cur, price, reason: 'already_unlocked' };
+  }
+  const balance = cur.medals ?? WC_STARTING_MEDALS;
+  if (balance < price) {
+    return { ok: false, record: cur, price, reason: 'insufficient_funds' };
+  }
+  const updated = saveWcRecord({
+    medals: balance - price,
+    purchasedGenerals: [...(cur.purchasedGenerals ?? []), generalId],
+  });
+  return { ok: true, record: updated, price };
+}
+
 export interface WcGeneralUnlockRule {
-  kind: 'campaign' | 'theater_region';
+  kind: 'starter' | 'campaign' | 'theater_region' | 'milestone';
   campaignId?: WcCampaignId;
   theaterRegion?: WcTheaterRegion;
+  minCities?: number;
+  minKills?: number;
+  minCampaigns?: number;
+  minWorldConquests?: number;
 }
 
 /**
- * Every general is earned exclusively by completing theaters:
- * - 12 individual Teatros unlock the 8 (1–3★) and 4 (4★) generals (1 per Teatro).
- * - Completing ALL Teatros of a regional Theater unlocks the 3 supreme 5★ generals.
+ * Unlock progression across all 70 commanders:
+ * - 15 Starter generals (ready from Turn 1 across every branch and theater)
+ * - 12 Campaign Theater generals + 3 Regional Mastery 5★ generals
+ * - 40 Career Milestone generals unlocked via kills, city captures, campaign stars, or World Conquest victories
  */
 export const WC_GENERAL_UNLOCK_RULES: Record<WcGeneralId, WcGeneralUnlockRule> = {
-  // 5★ (3) — Maestría total de región de teatro
+  // 5★ (6): 3 Maestría de región + 3 Hitos supremos
   patton: { kind: 'theater_region', theaterRegion: 'Europa Occidental' },
   zhukov: { kind: 'theater_region', theaterRegion: 'Frente Oriental' },
   nimitz: { kind: 'theater_region', theaterRegion: 'Pacífico y Asia' },
+  manstein: { kind: 'milestone', minWorldConquests: 1 },
+  yamamoto: { kind: 'milestone', minKills: 160 },
+  marshall: { kind: 'milestone', minCities: 75 },
 
-  // 4★ (4) — Teatros decisivos
+  // 4★ (15): 4 Teatros decisivos + 11 Hitos avanzados
   rommel: { kind: 'campaign', campaignId: 'africa_1942' },
   macarthur: { kind: 'campaign', campaignId: 'korea_1950' },
   konev: { kind: 'campaign', campaignId: 'berlin_1945' },
   eisenhower: { kind: 'campaign', campaignId: 'normandy_1944' },
+  bradley: { kind: 'milestone', minCampaigns: 8 },
+  de_gaulle: { kind: 'milestone', minCities: 42 },
+  vasilevsky: { kind: 'milestone', minKills: 110 },
+  yamashita: { kind: 'milestone', minKills: 95 },
+  model: { kind: 'milestone', minCities: 48 },
+  rundstedt: { kind: 'milestone', minCampaigns: 9 },
+  halsey: { kind: 'milestone', minKills: 120 },
+  spruance: { kind: 'milestone', minCampaigns: 10 },
+  alexander: { kind: 'milestone', minCities: 54 },
+  vatutin: { kind: 'milestone', minKills: 135 },
+  peng_dehuai: { kind: 'milestone', minCities: 62 },
 
-  // 3★ (3) — Teatros clave
+  // 3★ (19): 3 Teatros clave + 16 Hitos intermedios
   montgomery: { kind: 'campaign', campaignId: 'ardenas_1944' },
   guderian: { kind: 'campaign', campaignId: 'europe_1939' },
   chuikov: { kind: 'campaign', campaignId: 'stalingrad_1942' },
+  leclerc: { kind: 'milestone', minCities: 18 },
+  mannerheim: { kind: 'milestone', minKills: 35 },
+  govorov: { kind: 'milestone', minCampaigns: 4 },
+  kesselring: { kind: 'milestone', minCities: 22 },
+  voronov: { kind: 'milestone', minKills: 45 },
+  kuznetsov: { kind: 'milestone', minCampaigns: 5 },
+  clark: { kind: 'milestone', minCities: 26 },
+  ridgway: { kind: 'milestone', minKills: 55 },
+  king: { kind: 'milestone', minCities: 30 },
+  auckinleck: { kind: 'milestone', minKills: 65 },
+  mountbatten: { kind: 'milestone', minCampaigns: 6 },
+  juin: { kind: 'milestone', minCities: 34 },
+  de_lattre: { kind: 'milestone', minKills: 75 },
+  kuribayashi: { kind: 'milestone', minCampaigns: 7 },
+  nagumo: { kind: 'milestone', minKills: 85 },
+  lin_biao: { kind: 'milestone', minCities: 38 },
 
-  // 2★ (3) — Teatros tácticos
+  // 2★ (18): 3 Teatros tácticos + 5 Iniciales + 10 Hitos tempranos
   rokossovsky: { kind: 'campaign', campaignId: 'eastern_1943' },
   brooke: { kind: 'campaign', campaignId: 'italy_1943' },
   cunningham: { kind: 'campaign', campaignId: 'pacific_1942' },
+  badoglio: { kind: 'starter' },
+  messe: { kind: 'starter' },
+  raeder: { kind: 'starter' },
+  paulus: { kind: 'starter' },
+  student: { kind: 'starter' },
+  timoshenko: { kind: 'milestone', minKills: 8 },
+  chernyakhovsky: { kind: 'milestone', minCities: 4 },
+  stilwell: { kind: 'milestone', minKills: 14 },
+  wainwright: { kind: 'milestone', minCities: 6 },
+  wavell: { kind: 'milestone', minCampaigns: 1 },
+  koenig: { kind: 'milestone', minKills: 20 },
+  tito: { kind: 'milestone', minCities: 9 },
+  anders: { kind: 'milestone', minCampaigns: 2 },
+  giap: { kind: 'milestone', minKills: 26 },
+  sun_liren: { kind: 'milestone', minCities: 13 },
 
-  // 1★ (2) — Teatros iniciales / climáticos
+  // 1★ (12): 2 Teatros iniciales + 10 Comandantes Iniciales listos desde el turno 1
   slim: { kind: 'campaign', campaignId: 'tobruk_drought_1941' },
   donitz: { kind: 'campaign', campaignId: 'atlantic_storm_1943' },
+  graziani: { kind: 'starter' },
+  imamura: { kind: 'starter' },
+  koga: { kind: 'starter' },
+  xue_yue: { kind: 'starter' },
+  crerar: { kind: 'starter' },
+  blamey: { kind: 'starter' },
+  mascarenhas: { kind: 'starter' },
+  antonescu: { kind: 'starter' },
+  cariappa: { kind: 'starter' },
+  nasser: { kind: 'starter' },
 };
 
 export function getTheaterRegionProgress(
@@ -5067,15 +6480,38 @@ export function getTheaterRegionProgress(
   return { completed, total: regionCampaigns.length };
 }
 
+function getCompletedCampaignsCount(record: WcCampaignRecord): number {
+  return WC_CAMPAIGNS.filter((c) => (record.stars[c.id] ?? 0) > 0).length;
+}
+
 export function isGeneralUnlocked(generalId: WcGeneralId, record: WcCampaignRecord): boolean {
+  if (record.purchasedGenerals?.includes(generalId)) return true;
   const rule = WC_GENERAL_UNLOCK_RULES[generalId];
   if (!rule) return false;
+  if (rule.kind === 'starter') return true;
   if (rule.kind === 'campaign' && rule.campaignId) {
     return (record.stars[rule.campaignId] ?? 0) > 0;
   }
   if (rule.kind === 'theater_region' && rule.theaterRegion) {
     const { completed, total } = getTheaterRegionProgress(rule.theaterRegion, record);
     return total > 0 && completed >= total;
+  }
+  if (rule.kind === 'milestone') {
+    if (rule.minCities !== undefined && record.totalCitiesCaptured < rule.minCities) return false;
+    if (rule.minKills !== undefined && record.totalUnitsDestroyed < rule.minKills) return false;
+    if (
+      rule.minCampaigns !== undefined &&
+      getCompletedCampaignsCount(record) < rule.minCampaigns
+    ) {
+      return false;
+    }
+    if (
+      rule.minWorldConquests !== undefined &&
+      (record.worldConquestsWon ?? 0) < rule.minWorldConquests
+    ) {
+      return false;
+    }
+    return true;
   }
   return false;
 }
@@ -5113,8 +6549,12 @@ export function getTheaterRegionMasteryGeneralId(
 }
 
 export function getGeneralUnlockLabel(generalId: WcGeneralId, record: WcCampaignRecord): string {
+  if (record.purchasedGenerals?.includes(generalId)) {
+    return 'Reclutado en Cuartel de Generales';
+  }
   const rule = WC_GENERAL_UNLOCK_RULES[generalId];
-  if (!rule) return 'Completa teatros para desbloquear';
+  if (!rule) return 'Completa teatros o compra en el Cuartel';
+  if (rule.kind === 'starter') return 'Disponible desde el inicio';
   if (rule.kind === 'campaign' && rule.campaignId) {
     const camp = WC_CAMPAIGNS.find((c) => c.id === rule.campaignId);
     return camp
@@ -5124,6 +6564,22 @@ export function getGeneralUnlockLabel(generalId: WcGeneralId, record: WcCampaign
   if (rule.kind === 'theater_region' && rule.theaterRegion) {
     const { completed, total } = getTheaterRegionProgress(rule.theaterRegion, record);
     return `Completa todos los teatros de ${rule.theaterRegion} (${completed}/${total})`;
+  }
+  if (rule.kind === 'milestone') {
+    if (rule.minWorldConquests !== undefined) {
+      const cur = record.worldConquestsWon ?? 0;
+      return `Gana ${rule.minWorldConquests} Conquista Mundial (${Math.min(cur, rule.minWorldConquests)}/${rule.minWorldConquests})`;
+    }
+    if (rule.minCities !== undefined) {
+      return `Captura ${rule.minCities} ciudades (${Math.min(record.totalCitiesCaptured, rule.minCities)}/${rule.minCities})`;
+    }
+    if (rule.minKills !== undefined) {
+      return `Destruye ${rule.minKills} enemigos (${Math.min(record.totalUnitsDestroyed, rule.minKills)}/${rule.minKills})`;
+    }
+    if (rule.minCampaigns !== undefined) {
+      const done = getCompletedCampaignsCount(record);
+      return `Completa ${rule.minCampaigns} teatros (${Math.min(done, rule.minCampaigns)}/${rule.minCampaigns})`;
+    }
   }
   return 'Completa teatros para desbloquear';
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Play, Sparkles, Shield, Eye, Zap, Crosshair, Award, Info, Rocket, Gamepad2, ChevronRight, Activity, Grid, Swords, GraduationCap, Target, Box, Flag, Crown, Trophy } from 'lucide-react';
+import { Play, Sparkles, Shield, Eye, Zap, Crosshair, Award, Info, Rocket, Gamepad2, ChevronRight, Activity, Grid, Swords, GraduationCap, Target, Box, Flag, Crown, Trophy, Wifi } from 'lucide-react';
 import { GameConfig } from '../game/config/GameConfig';
 import { TutorialGameId, TutorialModeManager } from '../game/systems/TutorialModeManager';
 import { DeviceType } from '../hooks/useResponsiveDevice';
@@ -490,12 +490,14 @@ export const CATALOG_GAMES: GameCatalogItem[] = [
 
 interface GamesCatalogProps {
   onSelectGame: (sceneKey: string) => void;
+  onOpenMultiplayer?: (sceneKey: string) => void;
   activeSceneKey?: string;
   deviceType?: DeviceType;
 }
 
 export const GamesCatalog: React.FC<GamesCatalogProps> = ({
   onSelectGame,
+  onOpenMultiplayer,
   activeSceneKey,
   deviceType = 'desktop',
 }) => {
@@ -682,17 +684,34 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectGame(game.sceneKey);
-                  }}
-                  className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center space-x-2 shadow-lg group-hover:scale-105 ${buttonThemeClass}`}
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Jugar Ahora</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {onOpenMultiplayer && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenMultiplayer(game.sceneKey);
+                      }}
+                      title="Crear o unirse a sala multijugador por WiFi o datos móviles"
+                      className="px-3 py-2.5 rounded-xl text-xs font-bold bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 transition flex items-center gap-1.5"
+                    >
+                      <Wifi className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Sala</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectGame(game.sceneKey);
+                    }}
+                    className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center space-x-2 shadow-lg group-hover:scale-105 ${buttonThemeClass}`}
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Jugar Ahora</span>
+                  </button>
+                </div>
               </div>
             </div>
           );
@@ -761,13 +780,26 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
               </div>
             </div>
 
-            <div className="pt-2 border-t border-slate-800 flex justify-end gap-2">
+            <div className="pt-2 border-t border-slate-800 flex flex-wrap justify-end gap-2">
               <button
                 onClick={() => setSelectedGameDetail(null)}
                 className="px-4 py-2 rounded-xl text-xs bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
                 Cerrar
               </button>
+              {onOpenMultiplayer && (
+                <button
+                  onClick={() => {
+                    const scene = selectedGameDetail.sceneKey;
+                    setSelectedGameDetail(null);
+                    onOpenMultiplayer(scene);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-cyan-200 bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 flex items-center gap-1.5"
+                >
+                  <Wifi className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Multijugador WiFi/Móvil</span>
+                </button>
+              )}
               <button
                 onClick={() => {
                   const scene = selectedGameDetail.sceneKey;

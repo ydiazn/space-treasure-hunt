@@ -26,6 +26,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { guardianesAudio } from '../game/guardianes/guardianesAudio';
+import { multiplayerClient, MpActionRelay } from '../services/multiplayerClient';
 import {
   BOSS_DEFS,
   computeHeroBreakdown,
@@ -66,6 +67,7 @@ import {
   updateMissionState,
 } from '../game/guardianes/guardianesEngine';
 import {
+  RemoteGuardianHero,
   renderGuardianesMinimap,
   renderGuardianesWorld,
 } from '../game/guardianes/guardianesRenderer';
@@ -195,6 +197,10 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
   const pausedRef = useRef<boolean>(paused);
   pausedRef.current = paused;
   const missionCommittedRef = useRef<boolean>(false);
+  const remoteHeroesRef = useRef<Map<string, RemoteGuardianHero & { lastSeen: number }>>(new Map());
+  const grPosLastSentRef = useRef<number>(0);
+  const prevCapturedCampIdsRef = useRef<Set<string>>(new Set());
+  const prevBossHpRef = useRef<number | null>(null);
 
   const inputRef = useRef<MissionInputState>({
     up: false,
@@ -227,9 +233,18 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
   const startMission = useCallback(
     (mission: MissionDef) => {
       const currentSave = saveRef.current;
-      const runtime = createMissionState(mission, currentSave.selectedHeroId, currentSave);
+      const roomSeed = multiplayerClient.isInActiveMatch('guardianes_reino')
+        ? multiplayerClient.getRoomSeed()
+        : undefined;
+      const runtime = createMissionState(mission, currentSave.selectedHeroId, currentSave, roomSeed);
       simRef.current = runtime;
       missionCommittedRef.current = false;
+      remoteHeroesRef.current.clear();
+      prevCapturedCampIdsRef.current = new Set(
+        runtime.camps.filter((c) => c.captured).map((c) => c.id)
+      );
+      const bossInit = runtime.enemies.find((e) => e.type === 'boss' && e.hp > 0);
+      prevBossHpRef.current = bossInit ? bossInit.hp : null;
       setMissionLevelSummary(null);
       setPaused(false);
       setScreen('PLAYING');
@@ -237,6 +252,91 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
     },
     []
   );
+
+  // Auto-launch seeded multiplayer mission when entering or starting an online match
+  useEffect(() => {
+    const launchOnlineMission = () => {
+      if (!multiplayerClient.isInActiveMatch('guardianes_reino')) return;
+      const seed = multiplayerClient.getRoomSeed();
+      const idx = Math.abs(seed) % Math.min(4, MISSIONS.length);
+      const mission = MISSIONS[idx] ?? MISSIONS[0];
+      setSelectedMissionId(mission.id);
+      startMission(mission);
+    };
+    launchOnlineMission();
+    const unsubStart = multiplayerClient.onMatchStart((room) => {
+      if (room.gameId === 'guardianes_reino') {
+        launchOnlineMission();
+      }
+    });
+    return () => unsubStart();
+  }, [startMission]);
+
+  // Listen to real-time co-op / competitive action relays
+  useEffect(() => {
+    const unsubRelay = multiplayerClient.onActionRelay((relay: MpActionRelay) => {
+      const st = simRef.current;
+      if (!st) return;
+      const mpMode = multiplayerClient.getActiveMode();
+
+      if (relay.kind === 'gr_pos') {
+        const x = Number(relay.payload.x);
+        const y = Number(relay.payload.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        const rawClass = String(relay.payload.classId || 'knight') as HeroClassId;
+        remoteHeroesRef.current.set(relay.playerId, {
+          id: relay.playerId,
+          name: relay.playerName,
+          color: relay.playerColor || '#38bdf8',
+          classId: rawClass,
+          x,
+          y,
+          facingX: Number(relay.payload.facingX ?? 1),
+          hp: Math.max(0, Number(relay.payload.hp ?? 100)),
+          maxHp: Math.max(1, Number(relay.payload.maxHp ?? 100)),
+          level: Math.max(1, Math.round(Number(relay.payload.level ?? 1))),
+          lastSeen: performance.now(),
+        });
+      } else if (relay.kind === 'gr_camp' && mpMode === 'coop') {
+        const campId = String(relay.payload.campId || '');
+        const camp = st.camps.find((c) => c.id === campId);
+        if (camp && !camp.captured) {
+          camp.captured = true;
+          prevCapturedCampIdsRef.current.add(camp.id);
+          st.gold += 35;
+          st.bannerAlert = {
+            text: `🤝 ${relay.playerName} liberó ${camp.name}`,
+            timer: 2.8,
+            color: '#34d399',
+          };
+        }
+      } else if (relay.kind === 'gr_boss_dmg' && mpMode === 'coop') {
+        const dmg = Math.max(0, Math.min(2500, Number(relay.payload.dmg || 0)));
+        if (dmg <= 0) return;
+        const boss = st.enemies.find((e) => e.type === 'boss' && e.hp > 0);
+        if (boss) {
+          boss.awakened = true;
+          boss.hp = Math.max(0, boss.hp - dmg);
+          prevBossHpRef.current = boss.hp;
+          st.floatingTexts.push({
+            id: `ft_mp_${Date.now()}_${Math.random()}`,
+            x: boss.x + (Math.random() - 0.5) * 32,
+            y: boss.y - 38,
+            text: `-${Math.round(dmg)} (${relay.playerName})`,
+            color: '#38bdf8',
+            life: 0.75,
+            maxLife: 0.75,
+            scale: 1,
+          });
+          if (boss.hp <= 0) {
+            st.status = 'victory';
+            st.starsEarned = 3;
+          }
+        }
+      }
+    });
+    return () => unsubRelay();
+  }, []);
 
   const commitMissionRewards = useCallback(
     (st: MissionRuntimeState) => {
@@ -422,9 +522,79 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
 
         if (!pausedRef.current && st.status === 'playing') {
           updateMissionState(st, inputRef.current, dt, saveRef.current, w, h);
+
+          const isOnline = multiplayerClient.isInActiveMatch('guardianes_reino');
+          const mpMode = multiplayerClient.getActiveMode();
+          if (isOnline && mpMode === 'coop') {
+            for (const c of st.camps) {
+              if (c.captured && !prevCapturedCampIdsRef.current.has(c.id)) {
+                prevCapturedCampIdsRef.current.add(c.id);
+                multiplayerClient.sendAction('gr_camp', { campId: c.id, campName: c.name });
+              }
+            }
+            const boss = st.enemies.find((e) => e.type === 'boss');
+            const curBossHp = boss ? Math.max(0, boss.hp) : 0;
+            if (prevBossHpRef.current !== null && curBossHp < prevBossHpRef.current) {
+              const dmgDealt = Math.round(prevBossHpRef.current - curBossHp);
+              if (dmgDealt > 0) {
+                multiplayerClient.sendAction('gr_boss_dmg', { dmg: dmgDealt });
+              }
+            }
+            prevBossHpRef.current = curBossHp;
+          }
+
           if (st.status !== 'playing') {
             commitMissionRewards(st);
-            setHud(buildHudSnapshot(st));
+            const finalSnap = buildHudSnapshot(st);
+            setHud(finalSnap);
+            const finalScore =
+              finalSnap.enemiesKilled * 55 +
+              finalSnap.campsCaptured * 250 +
+              finalSnap.goldEarned * 2 +
+              (finalSnap.status === 'victory' ? 800 : 0);
+            const progPct =
+              finalSnap.status === 'victory'
+                ? 100
+                : Math.min(
+                    95,
+                    Math.round(
+                      ((finalSnap.campsCaptured + finalSnap.waveNumber) /
+                        Math.max(1, finalSnap.campsTotal + finalSnap.totalWaves)) *
+                        100
+                    )
+                  );
+            multiplayerClient.finishRun({
+              score: finalScore,
+              kills: finalSnap.enemiesKilled,
+              level: finalSnap.waveNumber,
+              hpPct: Math.round((finalSnap.fortressHp / Math.max(1, finalSnap.fortressMaxHp)) * 100),
+              progressPct: progPct,
+              coopSuccess: mpMode === 'coop' ? finalSnap.status === 'victory' : undefined,
+              eliminated: mpMode === 'versus' && finalSnap.status === 'defeat',
+              statusLabel: finalSnap.status === 'victory' ? '¡Victoria!' : 'Derrota',
+            });
+          }
+        }
+
+        // Broadcast local hero state (~15 Hz) & prune stale remote players
+        if (multiplayerClient.isInActiveMatch('guardianes_reino') && now - grPosLastSentRef.current >= 66) {
+          grPosLastSentRef.current = now;
+          multiplayerClient.sendAction('gr_pos', {
+            x: Math.round(st.hero.x),
+            y: Math.round(st.hero.y),
+            facingX: st.hero.facingX,
+            classId: st.hero.classId,
+            hp: Math.round(st.hero.hp),
+            maxHp: Math.round(st.hero.maxHp),
+            level: st.hero.level,
+          });
+        }
+        const activeRemoteHeroes: RemoteGuardianHero[] = [];
+        for (const [rid, rh] of remoteHeroesRef.current.entries()) {
+          if (now - rh.lastSeen > 8000) {
+            remoteHeroesRef.current.delete(rid);
+          } else {
+            activeRemoteHeroes.push(rh);
           }
         }
 
@@ -432,7 +602,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         if (ctx) {
           ctx.save();
           ctx.scale(dpr, dpr);
-          renderGuardianesWorld(ctx, st, w, h);
+          renderGuardianesWorld(ctx, st, w, h, activeRemoteHeroes);
           ctx.restore();
         }
 
@@ -449,7 +619,26 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         hudSyncAccum += dt;
         if (hudSyncAccum >= 0.1) {
           hudSyncAccum = 0;
-          setHud(buildHudSnapshot(st));
+          const nextSnap = buildHudSnapshot(st);
+          setHud(nextSnap);
+          multiplayerClient.sendTelemetry({
+            score:
+              nextSnap.enemiesKilled * 55 +
+              nextSnap.campsCaptured * 250 +
+              nextSnap.goldEarned * 2,
+            kills: nextSnap.enemiesKilled,
+            level: nextSnap.waveNumber,
+            hpPct: Math.round((nextSnap.fortressHp / Math.max(1, nextSnap.fortressMaxHp)) * 100),
+            progressPct: Math.min(
+              99,
+              Math.round(
+                ((nextSnap.campsCaptured + nextSnap.waveNumber) /
+                  Math.max(1, nextSnap.campsTotal + nextSnap.totalWaves)) *
+                  100
+              )
+            ),
+            statusLabel: `Oleada ${nextSnap.waveNumber}/${nextSnap.totalWaves}`,
+          });
         }
       }
 

@@ -5,8 +5,11 @@ import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
+import { multiplayerClient, type MpRoomMode } from '../../services/multiplayerClient';
+import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
 
 interface Brick {
+  key: string;
   x: number;
   y: number;
   width: number;
@@ -131,6 +134,30 @@ export class ArkanoidScene extends Phaser.Scene {
   private powerupBannerText!: Phaser.GameObjects.Text;
   private contrastIndicatorText!: Phaser.GameObjects.Text;
 
+  // Online Multiplayer State
+  private isOnlineMatch = false;
+  private mpMode: MpRoomMode = 'coop';
+  private mpPrng?: () => number;
+  private mpPadAccum = 0;
+  private mpTelAccum = 0;
+  private mpRelayUnsub?: () => void;
+  private curseTimer = 0;
+  private allyPaddleGraphics?: Phaser.GameObjects.Graphics;
+  private allyPaddleLabel?: Phaser.GameObjects.Text;
+  private allyPaddle: {
+    name: string;
+    colorHex: string;
+    x: number;
+    targetX: number;
+    width: number;
+    y: number;
+    active: boolean;
+  } | null = null;
+
+  private nextRand(): number {
+    return this.mpPrng ? this.mpPrng() : Math.random();
+  }
+
   constructor() {
     super({ key: 'ArkanoidScene' });
   }
@@ -173,6 +200,16 @@ export class ArkanoidScene extends Phaser.Scene {
     this.paddleX = this.arenaX + this.arenaWidth / 2;
     this.paddleY = this.arenaY + this.arenaHeight - 24;
 
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('arkanoid');
+    this.mpMode = multiplayerClient.getSnapshot().room?.mode ?? 'coop';
+    this.mpPadAccum = 0;
+    this.mpTelAccum = 0;
+    this.curseTimer = 0;
+    this.allyPaddle = null;
+    if (this.isOnlineMatch && this.mpMode === 'coop') {
+      this.allyPaddleGraphics = this.add.graphics().setDepth(9);
+    }
+
     // Build First Stage
     this.loadStage(this.currentStage);
 
@@ -199,19 +236,103 @@ export class ArkanoidScene extends Phaser.Scene {
       }
     });
 
+    if (this.isOnlineMatch) {
+      this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+        const myId = multiplayerClient.getSnapshot().clientId;
+        if (!myId || relay.playerId === myId) return;
+        const p = relay.payload;
+
+        if (relay.kind === 'ark_paddle' && this.mpMode === 'coop') {
+          const ax = Number(p.x ?? this.arenaX + this.arenaWidth / 2);
+          const aw = Number(p.w ?? this.paddleBaseWidth);
+          const ay = this.paddleY - 26;
+          if (!this.allyPaddle) {
+            this.allyPaddle = {
+              name: relay.playerName,
+              colorHex: relay.playerColor || '#38bdf8',
+              x: ax,
+              targetX: ax,
+              width: aw,
+              y: ay,
+              active: true,
+            };
+            this.allyPaddleLabel = this.add
+              .text(ax, ay - 16, relay.playerName.slice(0, 12), {
+                fontSize: '10px',
+                fontStyle: 'bold',
+                fontFamily: 'monospace',
+                color: relay.playerColor || '#38bdf8',
+                backgroundColor: '#020617cc',
+                padding: { x: 4, y: 1 },
+              })
+              .setOrigin(0.5)
+              .setDepth(12);
+          } else {
+            this.allyPaddle.targetX = ax;
+            this.allyPaddle.width = aw;
+            this.allyPaddle.active = true;
+          }
+        } else if (relay.kind === 'ark_brick' && this.mpMode === 'coop') {
+          const key = typeof p.key === 'string' ? p.key : '';
+          const stage = Number(p.stage ?? this.currentStage);
+          if (stage === this.currentStage && key) {
+            const idx = this.bricks.findIndex((b) => b.key === key);
+            if (idx !== -1) {
+              const b = this.bricks[idx];
+              this.createBrickShatterParticles(b.x, b.y, b.color);
+              b.graphics.destroy();
+              this.bricks.splice(idx, 1);
+            }
+          }
+        } else if (relay.kind === 'ark_curse' && this.mpMode === 'versus') {
+          const effect = p.effect === 'fast' ? 'fast' : 'shrink';
+          if (effect === 'shrink') {
+            this.paddleWidth = Math.max(62, Math.round(this.paddleBaseWidth * 0.68));
+            this.curseTimer = 4.5;
+            this.showBanner(`⚡ ¡${relay.playerName} REDUJO TU PALA!`);
+          } else {
+            this.balls.forEach((b) => {
+              b.speed = Math.min(this.maxBallSpeed, b.speed * 1.2);
+              const ang = Math.atan2(b.vy, b.vx);
+              b.vx = Math.cos(ang) * b.speed;
+              b.vy = Math.sin(ang) * b.speed;
+            });
+            this.showBanner(`🔥 ¡${relay.playerName} ACELERÓ LA BOLA!`);
+          }
+        }
+      });
+    }
+
+    this.events.once('shutdown', () => {
+      if (this.mpRelayUnsub) {
+        this.mpRelayUnsub();
+        this.mpRelayUnsub = undefined;
+      }
+      if (this.allyPaddleLabel) {
+        this.allyPaddleLabel.destroy();
+        this.allyPaddleLabel = undefined;
+      }
+      if (this.allyPaddleGraphics) {
+        this.allyPaddleGraphics.destroy();
+        this.allyPaddleGraphics = undefined;
+      }
+    });
+
     this.telemetry.logEvent('PLANET_STARTED', {
       game: 'Arkanoid90s',
       contrast: GameConfig.clinical.fellowEyeContrast,
       stage: this.currentStage,
     });
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'arkanoid',
-      isFirstLevel: this.currentStage === 1,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
-    });
+    if (!this.isOnlineMatch) {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'arkanoid',
+        isFirstLevel: this.currentStage === 1,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
   }
 
   // Dichoptic color & alpha helpers
@@ -454,6 +575,10 @@ export class ArkanoidScene extends Phaser.Scene {
   }
 
   private loadStage(stageNum: number): void {
+    this.mpPrng = this.isOnlineMatch
+      ? mulberry32(deriveSubSeed(multiplayerClient.getRoomSeed(), stageNum))
+      : undefined;
+
     // Clear old bricks and objects
     this.bricks.forEach((b) => b.graphics.destroy());
     this.bricks = [];
@@ -491,7 +616,7 @@ export class ArkanoidScene extends Phaser.Scene {
       // Sector 1: Classic Prism (5 rows)
       for (let r = 0; r < 5; r++) {
         for (let c = 0; c < cols; c++) {
-          const isPowerup = Math.random() < 0.18;
+          const isPowerup = this.nextRand() < 0.18;
           this.createBrick({
             x: startX + c * (brickW + 4),
             y: startY + r * (brickH + 4),
@@ -537,7 +662,7 @@ export class ArkanoidScene extends Phaser.Scene {
               points: isSilver ? 250 : 120,
               row: r,
               col: c,
-              powerup: Math.random() < 0.22 ? this.getRandomPowerup() : undefined,
+              powerup: this.nextRand() < 0.22 ? this.getRandomPowerup() : undefined,
             });
           }
         }
@@ -562,7 +687,7 @@ export class ArkanoidScene extends Phaser.Scene {
             points: isGold ? 400 : isSilver ? 300 : 150,
             row: r,
             col: c,
-            powerup: Math.random() < 0.25 ? this.getRandomPowerup() : undefined,
+            powerup: this.nextRand() < 0.25 ? this.getRandomPowerup() : undefined,
           });
         }
       }
@@ -585,7 +710,7 @@ export class ArkanoidScene extends Phaser.Scene {
               points: 150,
               row: r,
               col: c,
-              powerup: Math.random() < 0.25 ? this.getRandomPowerup() : undefined,
+              powerup: this.nextRand() < 0.25 ? this.getRandomPowerup() : undefined,
             });
           }
         }
@@ -614,8 +739,20 @@ export class ArkanoidScene extends Phaser.Scene {
               points: 180,
               row: r,
               col: c,
-              powerup: Math.random() < 0.35 ? this.getRandomPowerup() : undefined,
+              powerup: this.nextRand() < 0.35 ? this.getRandomPowerup() : undefined,
             });
+          }
+        }
+      }
+    }
+
+    if (this.isOnlineMatch && this.mpMode === 'coop') {
+      const brokenSet = new Set(multiplayerClient.getSnapshot().room?.sharedState?.bricksBroken ?? []);
+      if (brokenSet.size > 0) {
+        for (let i = this.bricks.length - 1; i >= 0; i--) {
+          if (brokenSet.has(this.bricks[i].key)) {
+            this.bricks[i].graphics.destroy();
+            this.bricks.splice(i, 1);
           }
         }
       }
@@ -631,13 +768,15 @@ export class ArkanoidScene extends Phaser.Scene {
       'catch',
       'shield',
     ];
-    return types[Phaser.Math.Between(0, types.length - 1)];
+    return types[Math.floor(this.nextRand() * types.length)];
   }
 
-  private createBrick(config: Omit<Brick, 'graphics'>): void {
+  private createBrick(config: Omit<Brick, 'graphics' | 'key'>): void {
+    const key = `s${this.currentStage}_r${config.row}_c${config.col}`;
     const g = this.add.graphics();
     const brick: Brick = {
       ...config,
+      key,
       graphics: g,
     };
     this.bricks.push(brick);
@@ -715,8 +854,62 @@ export class ArkanoidScene extends Phaser.Scene {
     this.renderPaddle();
     this.renderBalls();
 
+    if (this.isOnlineMatch) {
+      this.updateMultiplayerState(delta, deltaSec);
+    }
+
     // Check Stage Victory Condition
     this.checkStageProgress();
+  }
+
+  private updateMultiplayerState(deltaMs: number, deltaSec: number): void {
+    if (this.curseTimer > 0) {
+      this.curseTimer -= deltaSec;
+      if (this.curseTimer <= 0 && this.paddleEnlargedTimer <= 0) {
+        this.paddleWidth = this.paddleBaseWidth;
+      }
+    }
+
+    if (this.mpMode === 'coop') {
+      this.mpPadAccum += deltaMs;
+      if (this.mpPadAccum >= 55) {
+        this.mpPadAccum = 0;
+        multiplayerClient.sendAction('ark_paddle', {
+          x: Math.round(this.paddleX),
+          w: Math.round(this.paddleWidth),
+        });
+      }
+
+      if (this.allyPaddle && this.allyPaddleGraphics) {
+        this.allyPaddle.x = Phaser.Math.Linear(
+          this.allyPaddle.x,
+          this.allyPaddle.targetX,
+          Math.min(1, deltaSec * 16)
+        );
+        const ag = this.allyPaddleGraphics;
+        ag.clear();
+        const col = Phaser.Display.Color.HexStringToColor(this.allyPaddle.colorHex || '#38bdf8').color;
+        const hw = this.allyPaddle.width / 2;
+        const hh = this.paddleHeight / 2;
+        ag.fillStyle(col, 0.72);
+        ag.fillRoundedRect(this.allyPaddle.x - hw, this.allyPaddle.y - hh, this.allyPaddle.width, this.paddleHeight, 6);
+        ag.lineStyle(1.5, 0xffffff, 0.75);
+        ag.strokeRoundedRect(this.allyPaddle.x - hw, this.allyPaddle.y - hh, this.allyPaddle.width, this.paddleHeight, 6);
+        this.allyPaddleLabel?.setPosition(this.allyPaddle.x, this.allyPaddle.y - 16);
+      }
+    }
+
+    this.mpTelAccum += deltaMs;
+    if (this.mpTelAccum >= 380) {
+      this.mpTelAccum = 0;
+      multiplayerClient.sendTelemetry({
+        score: this.score,
+        kills: this.bricksDestroyed,
+        level: this.currentStage,
+        hpPct: Math.round((Math.max(0, this.lives) / 3) * 100),
+        statusLabel: `Sector ${this.currentStage}/5 · ${this.score.toLocaleString()} pts`,
+      });
+    }
   }
 
   private handlePaddleMovement(deltaSec: number): void {
@@ -921,6 +1114,28 @@ export class ArkanoidScene extends Phaser.Scene {
           });
         }
 
+        // Ally Vaus Paddle Deflection in Co-op
+        if (this.isOnlineMatch && this.mpMode === 'coop' && this.allyPaddle && ball.vy > 0) {
+          const ap = this.allyPaddle;
+          const aTop = ap.y - this.paddleHeight / 2;
+          const aBot = ap.y + this.paddleHeight / 2;
+          const aLeft = ap.x - ap.width / 2;
+          const aRight = ap.x + ap.width / 2;
+          if (
+            ball.y + ball.radius >= aTop &&
+            ball.y - ball.radius <= aBot &&
+            ball.x >= aLeft &&
+            ball.x <= aRight
+          ) {
+            const hitOffset = Phaser.Math.Clamp((ball.x - ap.x) / (ap.width / 2), -1, 1);
+            const rad = Phaser.Math.DegToRad(hitOffset * 60 - 90);
+            ball.vx = Math.cos(rad) * ball.speed;
+            ball.vy = Math.sin(rad) * ball.speed;
+            ball.y = aTop - ball.radius;
+            this.soundSystem.playArkanoidPaddleHit();
+          }
+        }
+
         // Bottom Shield Collision
         if (this.bottomShieldActive && ball.y + ball.radius >= this.arenaY + this.arenaHeight - 4) {
           ball.y = this.arenaY + this.arenaHeight - 4 - ball.radius;
@@ -1032,6 +1247,22 @@ export class ArkanoidScene extends Phaser.Scene {
         this.triggerExplosiveBrick(brick.row, brick.col);
       }
 
+      if (this.isOnlineMatch) {
+        if (this.mpMode === 'coop') {
+          multiplayerClient.sendAction('ark_brick', {
+            key: brick.key,
+            stage: this.currentStage,
+            destroyed: true,
+          });
+        } else if (this.mpMode === 'versus' && this.combo >= 4 && this.combo % 4 === 0) {
+          multiplayerClient.sendAction(
+            'ark_curse',
+            { effect: this.combo % 8 === 0 ? 'fast' : 'shrink' },
+            `lanzó sobrecarga Combo x${this.combo}`
+          );
+        }
+      }
+
       this.createBrickShatterParticles(brick.x, brick.y, brick.color);
       brick.graphics.destroy();
       this.bricks.splice(index, 1);
@@ -1053,6 +1284,13 @@ export class ArkanoidScene extends Phaser.Scene {
         this.bricksDestroyed += 1;
         AchievementManager.recordStat('arkanoid', 'ark_bricks', 1);
         this.score += b.points;
+        if (this.isOnlineMatch && this.mpMode === 'coop') {
+          multiplayerClient.sendAction('ark_brick', {
+            key: b.key,
+            stage: this.currentStage,
+            destroyed: true,
+          });
+        }
         this.createBrickShatterParticles(b.x, b.y, b.color);
         b.graphics.destroy();
         this.bricks.splice(i, 1);
@@ -1346,6 +1584,18 @@ export class ArkanoidScene extends Phaser.Scene {
     this.isGameOver = true;
     this.soundSystem.playArkanoidGameOver();
 
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.score,
+        kills: this.bricksDestroyed,
+        level: this.currentStage,
+        hpPct: 0,
+        eliminated: true,
+        coopSuccess: this.mpMode === 'coop' ? false : undefined,
+        statusLabel: 'Sin vidas',
+      });
+    }
+
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85);
 
@@ -1399,6 +1649,18 @@ export class ArkanoidScene extends Phaser.Scene {
       bricksDestroyed: this.bricksDestroyed,
       maxCombo: this.maxCombo,
     });
+
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.score,
+        kills: this.bricksDestroyed,
+        level: this.totalStages,
+        hpPct: Math.round((Math.max(0, this.lives) / 3) * 100),
+        progressPct: 100,
+        coopSuccess: this.mpMode === 'coop' ? true : undefined,
+        statusLabel: 'Sectores completados',
+      });
+    }
 
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85);

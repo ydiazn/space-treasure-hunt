@@ -3,6 +3,7 @@ import { GameConfig } from '../config/GameConfig';
 import { SoundSystem } from '../systems/SoundSystem';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
+import { multiplayerClient } from '../../services/multiplayerClient';
 import {
   ARENA_CX,
   ARENA_CY,
@@ -2392,6 +2393,20 @@ export class CoreDefenseBossScene extends Phaser.Scene {
       score: this.score,
       kills: this.killsTotal,
     });
+
+    if (multiplayerClient.isInActiveMatch('core_defense')) {
+      const mpMode = multiplayerClient.getSnapshot().room?.mode ?? 'coop';
+      multiplayerClient.finishRun({
+        score: this.score,
+        kills: this.killsTotal,
+        level: 11,
+        hpPct: victory ? Math.round((this.coreHp / Math.max(1, this.maxCoreHp)) * 100) : 0,
+        progressPct: victory ? 100 : Math.round((this.bossPhase / 3) * 100),
+        eliminated: !victory,
+        coopSuccess: mpMode === 'coop' ? victory : undefined,
+        statusLabel: victory ? 'Arquitecto Derrotado' : 'Núcleo Colapsado',
+      });
+    }
 
     if (victory) {
       AchievementManager.recordStat('core_defense', 'cd_boss_wins', 1);

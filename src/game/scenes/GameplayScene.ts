@@ -22,6 +22,8 @@ import {
 import { AchievementManager } from '../systems/AchievementManager';
 import { PlanetConfig } from '../../types';
 import { TelemetryService } from '../telemetry/TelemetryService';
+import { multiplayerClient } from '../../services/multiplayerClient';
+import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
 
 export interface MissionObjective {
   id: string;
@@ -170,18 +172,50 @@ export class GameplayScene extends Phaser.Scene {
   private hudAchievementText?: Phaser.GameObjects.Text;
   private achievementPanelContainer?: Phaser.GameObjects.Container;
 
+  // Online Co-op Multiplayer State
+  private isOnlineMatch: boolean = false;
+  private mpPosAccum: number = 0;
+  private mpTelAccum: number = 0;
+  private lastPlayerX: number = 300;
+  private localFacingRight: boolean = true;
+  private mpRelayUnsub?: () => void;
+  private localScore: number = 0;
+  private localCrystalsCollected: number = 0;
+  private localEnemiesKilled: number = 0;
+  private allyGraphics?: Phaser.GameObjects.Graphics;
+  private remoteAstronauts: Map<
+    string,
+    {
+      name: string;
+      color: string;
+      x: number;
+      y: number;
+      targetX: number;
+      targetY: number;
+      facingRight: boolean;
+      planetIndex: number;
+      labelObj?: Phaser.GameObjects.Text;
+    }
+  > = new Map();
+
   constructor() {
     super({ key: 'GameplayScene' });
   }
 
   init(data?: { planetIndex?: number; unlockedPlanets?: number }): void {
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('space_treasure');
     if (data) {
       if (typeof data.planetIndex === 'number') this.planetIndex = data.planetIndex;
       if (typeof data.unlockedPlanets === 'number') this.unlockedPlanets = data.unlockedPlanets;
+    } else if (this.isOnlineMatch) {
+      this.planetIndex =
+        Math.abs(multiplayerClient.getRoomSeed()) %
+        Math.min(4, GameConfig.gameplay.planets.length);
     }
   }
 
   create(): void {
+    this.isOnlineMatch = multiplayerClient.isInActiveMatch('space_treasure');
     const { width, height } = this.scale;
     const planets = GameConfig.gameplay.planets;
     this.currentPlanet = planets[this.planetIndex % planets.length];
@@ -190,6 +224,15 @@ export class GameplayScene extends Phaser.Scene {
     this.gateUnlocked = false;
     this.isVictoryActive = false;
     this.isPaused = false;
+    this.localScore = 0;
+    this.localCrystalsCollected = 0;
+    this.localEnemiesKilled = 0;
+    this.mpPosAccum = 0;
+    this.mpTelAccum = 0;
+    this.lastPlayerX = 300;
+    this.localFacingRight = true;
+    this.remoteAstronauts.forEach((a) => a.labelObj?.destroy());
+    this.remoteAstronauts.clear();
     this.consecutiveShots = 0;
     this.isOverheated = false;
     this.overheatEndTime = 0;
@@ -216,6 +259,14 @@ export class GameplayScene extends Phaser.Scene {
         this.dichopticRenderer.destroy();
         this.dichopticRenderer = undefined;
       }
+      if (this.mpRelayUnsub) {
+        this.mpRelayUnsub();
+        this.mpRelayUnsub = undefined;
+      }
+      this.remoteAstronauts.forEach((a) => a.labelObj?.destroy());
+      this.remoteAstronauts.clear();
+      this.allyGraphics?.destroy();
+      this.allyGraphics = undefined;
     });
 
     // 1. Expanded World Bounds & Camera Setup
@@ -310,13 +361,18 @@ export class GameplayScene extends Phaser.Scene {
 
     this.showToast(`🚀 Explorando ${this.currentPlanet.name}`);
 
-    TutorialModeManager.attachFirstLevelOverlay(this, {
-      gameId: 'space_treasure',
-      isFirstLevel: this.planetIndex === 0,
-      onPauseChange: (paused) => {
-        this.isPaused = paused;
-      },
-    });
+    if (this.isOnlineMatch) {
+      this.allyGraphics = this.add.graphics().setDepth(215);
+      this.setupOnlineCoopRelay();
+    } else {
+      TutorialModeManager.attachFirstLevelOverlay(this, {
+        gameId: 'space_treasure',
+        isFirstLevel: this.planetIndex === 0,
+        onPauseChange: (paused) => {
+          this.isPaused = paused;
+        },
+      });
+    }
   }
 
   private createHUDOverlay(width: number, height: number): void {
@@ -736,6 +792,10 @@ export class GameplayScene extends Phaser.Scene {
       this.dichopticObjects.push(target);
     }
 
+    const levelRng = this.isOnlineMatch
+      ? mulberry32(deriveSubSeed(multiplayerClient.getRoomSeed(), this.planetIndex + 101))
+      : null;
+
     // Spawn Enemies according to planet config (All on space grass)
     if (this.currentPlanet.enemyTypes && this.currentPlanet.enemyTypes.length > 0) {
       this.currentPlanet.enemyTypes.forEach((eType, idx) => {
@@ -744,7 +804,10 @@ export class GameplayScene extends Phaser.Scene {
           this.enemies.push(boss);
           this.dichopticObjects.push(boss);
         } else {
-          const ex = 900 + idx * 450 + Phaser.Math.Between(-30, 30);
+          const jitter = levelRng
+            ? Math.round((levelRng() - 0.5) * 60)
+            : Phaser.Math.Between(-30, 30);
+          const ex = 900 + idx * 450 + jitter;
           const ey = groundY;
           const enemyName = eType.toUpperCase().replace('_', ' ');
           const enemy = new EnemyEntity(this, ex, ey, eType as EnemyType, enemyName, 'BOTH');
@@ -756,12 +819,40 @@ export class GameplayScene extends Phaser.Scene {
 
     // Spawn 1 Single Utility Powerup further down the level (x = 1200..1800)
     const utilityTypes: PowerupType[] = ['shield', 'dash', 'magnet', 'double_jump'];
-    const uType = Phaser.Utils.Array.GetRandom(utilityTypes);
-    const px = Phaser.Math.Between(1200, 1800);
+    const uType = levelRng
+      ? utilityTypes[Math.floor(levelRng() * utilityTypes.length)]
+      : Phaser.Utils.Array.GetRandom(utilityTypes);
+    const px = levelRng ? 1200 + Math.round(levelRng() * 600) : Phaser.Math.Between(1200, 1800);
     const py = groundY;
     const pup = new PowerupEntity(this, px, py, uType, 'BOTH');
     this.powerups.push(pup);
     this.dichopticObjects.push(pup);
+
+    // Reconnect Sync: apply shared cells & gates already unlocked in room
+    if (this.isOnlineMatch) {
+      const shared = multiplayerClient.getSnapshot().room?.sharedState;
+      if (shared) {
+        for (const cellKey of shared.cellsCollected) {
+          const cellObj = this.interactiveObjects.find(
+            (o) => o.objectType === 'power_cell' && o.objectId === cellKey
+          );
+          if (cellObj && !cellObj.isActivated) {
+            cellObj.setActivated(true);
+            cellObj.getPhaserGameObject().setActive(false);
+            (cellObj.getPhaserGameObject() as Phaser.GameObjects.Container).setVisible(false);
+            this.powerCellsCollected += 1;
+          }
+        }
+        if (shared.gatesUnlocked) {
+          const socketObj = this.interactiveObjects.find((o) => o.objectType === 'power_socket');
+          const gateObj = this.interactiveObjects.find((o) => o.objectType === 'energy_gate');
+          socketObj?.setActivated(true);
+          gateObj?.setActivated(true);
+          this.gateUnlocked = true;
+          this.completeObjective('collect_cells');
+        }
+      }
+    }
 
     // Spawn Tutorial Signboards on Level 1
     this.buildTutorialSigns();
@@ -1728,6 +1819,7 @@ export class GameplayScene extends Phaser.Scene {
           (io.getPhaserGameObject() as Phaser.GameObjects.Container).setVisible(false);
 
           this.powerCellsCollected++;
+          this.localScore += 100;
           SoundSystem.getInstance().playTargetFound();
           this.spawnParticleBurst(x, y, 0x38bdf8);
 
@@ -1735,6 +1827,13 @@ export class GameplayScene extends Phaser.Scene {
 
           if (this.powerCellsCollected >= this.totalPowerCellsNeeded) {
             this.showToast('🔌 Power Cells Ready! Insert into Power Socket!');
+          }
+          if (this.isOnlineMatch) {
+            multiplayerClient.sendAction(
+              'st_cell',
+              { planet: this.planetIndex, key: io.objectId },
+              'Recogió célula de energía ⚡'
+            );
           }
         }
         break;
@@ -1746,6 +1845,7 @@ export class GameplayScene extends Phaser.Scene {
           SoundSystem.getInstance().playIncorrectClick();
         } else if (!io.isActivated) {
           io.setActivated(true);
+          this.localScore += 150;
           SoundSystem.getInstance().playTargetFound();
 
           // Unlock Gate
@@ -1758,6 +1858,13 @@ export class GameplayScene extends Phaser.Scene {
           this.completeObjective('collect_cells');
           this.showToast('🔓 ENERGY GATE UNLOCKED! Proceed to Cavern!');
           this.spawnParticleBurst(x, y, 0x10b981);
+          if (this.isOnlineMatch) {
+            multiplayerClient.sendAction(
+              'st_gate',
+              { planet: this.planetIndex },
+              'Activó el portal espacial 🔓'
+            );
+          }
         }
         break;
       }
@@ -1806,6 +1913,8 @@ export class GameplayScene extends Phaser.Scene {
     crystal.markSelected();
     SoundSystem.getInstance().playTargetFound();
 
+    this.localCrystalsCollected += 1;
+    this.localScore += 120;
     ShopManager.getInstance().addCrystals(50);
     this.updateCrystalsUI();
 
@@ -1832,6 +1941,14 @@ export class GameplayScene extends Phaser.Scene {
     const found = this.targetCrystals.length - remaining;
 
     this.showToast(`💎 Crystal Collected! (${found}/${this.targetCrystals.length})`);
+
+    if (this.isOnlineMatch) {
+      multiplayerClient.sendAction(
+        'st_crystal',
+        { planet: this.planetIndex, id: crystal.targetId },
+        'Recogió cristal estelar 💎'
+      );
+    }
 
     // Track cumulative treasures & trigger discreet platform achievements
     const newlyUnlocked = TreasureAchievementManager.getInstance().recordTreasureCollected();
@@ -2166,6 +2283,7 @@ export class GameplayScene extends Phaser.Scene {
     SoundSystem.getInstance().playTrialComplete();
     AchievementManager.recordStat('space_treasure', 'sth_planets_cleared', 1);
 
+    this.localScore += 500;
     ShopManager.getInstance().addCrystals(150);
     this.updateCrystalsUI();
 
@@ -2181,6 +2299,18 @@ export class GameplayScene extends Phaser.Scene {
       durationMs,
       timestamp: Date.now(),
     });
+
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.localScore,
+        kills: this.localEnemiesKilled,
+        level: this.planetIndex + 1,
+        hpPct: Math.round((this.playerHp / Math.max(1, this.playerMaxHp)) * 100),
+        progressPct: 100,
+        coopSuccess: true,
+        statusLabel: 'Planeta completado',
+      });
+    }
 
     const nextPlanetIndex = this.planetIndex + 1;
     this.unlockedPlanets = Math.max(this.unlockedPlanets, nextPlanetIndex + 1);
@@ -2537,6 +2667,11 @@ export class GameplayScene extends Phaser.Scene {
             // Phase 3: Smooth Screen Fade Out
             this.cameras.main.fadeOut(800, 9, 13, 22);
             this.cameras.main.once('camerafadeoutcomplete', () => {
+              if (this.isOnlineMatch) {
+                this.cameras.main.fadeIn(300, 9, 13, 22);
+                this.showToast('🚀 ¡Misión completada! Esperando resultados del equipo...');
+                return;
+              }
               if (targetScene === 'EndingCinematicScene') {
                 this.scene.start('EndingCinematicScene');
               } else if (targetScene === 'GameplayScene') {
@@ -2938,6 +3073,8 @@ export class GameplayScene extends Phaser.Scene {
   }
 
   private disintegrateEnemy(enemy: EnemyEntity): void {
+    this.localEnemiesKilled += 1;
+    this.localScore += enemy.enemyType === 'boss_crystal_lord' ? 400 : 80;
     const ePos = enemy.getPosition();
     const enemyX = ePos.x;
     const enemyY = ePos.y;
@@ -3160,6 +3297,18 @@ export class GameplayScene extends Phaser.Scene {
   }
 
   private showGameOverOverlay(killerName: string): void {
+    if (this.isOnlineMatch) {
+      multiplayerClient.finishRun({
+        score: this.localScore,
+        kills: this.localEnemiesKilled,
+        level: this.planetIndex + 1,
+        hpPct: 0,
+        eliminated: true,
+        coopSuccess: false,
+        statusLabel: 'Eliminado',
+      });
+    }
+
     const { width, height } = this.scale;
 
     // Overlay Container on HUD layer (depth 850)
@@ -3191,7 +3340,9 @@ export class GameplayScene extends Phaser.Scene {
     const descText = this.add.text(
       0,
       -20,
-      `Tu explorador fue eliminado por ${killerName.toUpperCase()} en ${currentPlanet.name}.\n¡Misión fallida! Tu progreso se reiniciará al Nivel 1.`,
+      this.isOnlineMatch
+        ? `Tu explorador fue eliminado por ${killerName.toUpperCase()} en ${currentPlanet.name}.\nTu equipo continúa la expedición online.`
+        : `Tu explorador fue eliminado por ${killerName.toUpperCase()} en ${currentPlanet.name}.\n¡Misión fallida! Tu progreso se reiniciará al Nivel 1.`,
       {
         fontSize: '14px',
         color: '#e2e8f0',
@@ -3202,11 +3353,18 @@ export class GameplayScene extends Phaser.Scene {
 
     // Countdown Text
     let secondsLeft = 5;
-    const timerText = this.add.text(0, 32, `⏱️ Volviendo a selección de niveles en: ${secondsLeft}s`, {
-      fontSize: '15px',
-      fontStyle: 'bold',
-      color: '#fde047',
-    }).setOrigin(0.5);
+    const timerText = this.add.text(
+      0,
+      32,
+      this.isOnlineMatch
+        ? '🛰️ Esperando resultado del escuadrón...'
+        : `⏱️ Volviendo a selección de niveles en: ${secondsLeft}s`,
+      {
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#fde047',
+      }
+    ).setOrigin(0.5);
 
     // Glowing Button to Go to Level Select Immediately
     const btnContainer = this.add.container(0, 100);
@@ -3214,11 +3372,16 @@ export class GameplayScene extends Phaser.Scene {
     btnBg.setStrokeStyle(2, 0xfde047);
     btnBg.setInteractive({ useHandCursor: true });
 
-    const btnText = this.add.text(0, 0, '🚀 IR A NIVELES AHORA (NIVEL 1)', {
-      fontSize: '14px',
-      fontStyle: 'bold',
-      color: '#ffffff',
-    }).setOrigin(0.5);
+    const btnText = this.add.text(
+      0,
+      0,
+      this.isOnlineMatch ? '✖ OCULTAR AVISO Y VER EQUIPO' : '🚀 IR A NIVELES AHORA (NIVEL 1)',
+      {
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+      }
+    ).setOrigin(0.5);
 
     btnContainer.add([btnBg, btnText]);
 
@@ -3236,6 +3399,10 @@ export class GameplayScene extends Phaser.Scene {
     const goToLevelSelect = () => {
       if (hasRedirected) return;
       hasRedirected = true;
+      if (this.isOnlineMatch) {
+        container.destroy();
+        return;
+      }
 
       SoundSystem.getInstance().playIncorrectClick();
       this.cameras.main.fadeOut(500, 0, 0, 0);
@@ -3249,21 +3416,23 @@ export class GameplayScene extends Phaser.Scene {
 
     btnBg.on('pointerdown', goToLevelSelect);
 
-    // 5-Second Countdown Timer
-    this.time.addEvent({
-      delay: 1000,
-      repeat: 4,
-      callback: () => {
-        if (hasRedirected) return;
-        secondsLeft--;
-        if (secondsLeft > 0) {
-          timerText.setText(`⏱️ Volviendo a selección de niveles en: ${secondsLeft}s`);
-        } else {
-          timerText.setText('⏱️ Volviendo a selección de niveles...');
-          goToLevelSelect();
-        }
-      },
-    });
+    if (!this.isOnlineMatch) {
+      // 5-Second Countdown Timer
+      this.time.addEvent({
+        delay: 1000,
+        repeat: 4,
+        callback: () => {
+          if (hasRedirected) return;
+          secondsLeft--;
+          if (secondsLeft > 0) {
+            timerText.setText(`⏱️ Volviendo a selección de niveles en: ${secondsLeft}s`);
+          } else {
+            timerText.setText('⏱️ Volviendo a selección de niveles...');
+            goToLevelSelect();
+          }
+        },
+      });
+    }
 
     container.add([bg, cardBg, skullIcon, titleText, descText, timerText, btnContainer]);
     container.setScale(0.8);
@@ -3627,5 +3796,176 @@ export class GameplayScene extends Phaser.Scene {
         this.cameras.main.scrollY
       );
     }
+
+    // 3. Online Co-op Teammate Synchronization & Rendering
+    if (this.isOnlineMatch) {
+      this.updateOnlineCoop(delta);
+    }
+  }
+
+  private setupOnlineCoopRelay(): void {
+    if (this.mpRelayUnsub) {
+      this.mpRelayUnsub();
+    }
+    this.mpRelayUnsub = multiplayerClient.onActionRelay((relay) => {
+      if (relay.kind === 'st_pos') {
+        const rx = Number(relay.payload?.x ?? 300);
+        const ry = Number(relay.payload?.y ?? 530);
+        const planet = Number(relay.payload?.planet ?? this.planetIndex);
+        const facingRight = relay.payload?.facingRight !== false;
+        let entry = this.remoteAstronauts.get(relay.playerId);
+        if (!entry) {
+          const labelObj = this.add
+            .text(rx, ry - 52, relay.playerName, {
+              fontSize: '11px',
+              fontStyle: 'bold',
+              color: relay.playerColor || '#38bdf8',
+              backgroundColor: '#020617cc',
+              padding: { x: 4, y: 1 },
+            })
+            .setOrigin(0.5)
+            .setDepth(216);
+          entry = {
+            name: relay.playerName,
+            color: relay.playerColor || '#38bdf8',
+            x: rx,
+            y: ry,
+            targetX: rx,
+            targetY: ry,
+            facingRight,
+            planetIndex: planet,
+            labelObj,
+          };
+          this.remoteAstronauts.set(relay.playerId, entry);
+        } else {
+          entry.targetX = rx;
+          entry.targetY = ry;
+          entry.facingRight = facingRight;
+          entry.planetIndex = planet;
+        }
+      } else if (relay.kind === 'st_cell') {
+        if (Number(relay.payload?.planet) !== this.planetIndex) return;
+        const key = typeof relay.payload?.key === 'string' ? relay.payload.key : '';
+        const io = this.interactiveObjects.find(
+          (o) => o.objectType === 'power_cell' && o.objectId === key
+        );
+        if (io && !io.isActivated) {
+          io.setActivated(true);
+          io.getPhaserGameObject().setActive(false);
+          (io.getPhaserGameObject() as Phaser.GameObjects.Container).setVisible(false);
+          this.powerCellsCollected += 1;
+          const pos = io.getPosition();
+          this.spawnParticleBurst(pos.x, pos.y, 0x38bdf8);
+          this.showToast(
+            `⚡ ${relay.playerName} recogió célula (${this.powerCellsCollected}/${this.totalPowerCellsNeeded})`
+          );
+        }
+      } else if (relay.kind === 'st_gate') {
+        if (Number(relay.payload?.planet) !== this.planetIndex) return;
+        if (!this.gateUnlocked) {
+          const socketObj = this.interactiveObjects.find((o) => o.objectType === 'power_socket');
+          const gateObj = this.interactiveObjects.find((o) => o.objectType === 'energy_gate');
+          socketObj?.setActivated(true);
+          gateObj?.setActivated(true);
+          this.gateUnlocked = true;
+          this.completeObjective('collect_cells');
+          this.showToast(`🔓 ${relay.playerName} desbloqueó el Portal de Energía!`);
+        }
+      } else if (relay.kind === 'st_crystal') {
+        if (Number(relay.payload?.planet) !== this.planetIndex) return;
+        const cid = typeof relay.payload?.id === 'string' ? relay.payload.id : '';
+        const crystal = this.targetCrystals.find((c) => c.targetId === cid);
+        if (crystal && !crystal.isSelected) {
+          crystal.markSelected();
+          const cPos = crystal.getPosition();
+          this.spawnParticleBurst(cPos.x, cPos.y, 0x38bdf8);
+          const remaining = this.targetCrystals.filter((c) => !c.isSelected).length;
+          this.showToast(
+            `💎 ${relay.playerName} recogió un cristal (${this.targetCrystals.length - remaining}/${this.targetCrystals.length})`
+          );
+          if (remaining === 0) {
+            this.completeObjective('find_crystals');
+          }
+        }
+      }
+    });
+  }
+
+  private updateOnlineCoop(delta: number): void {
+    if (this.player) {
+      const pPos = this.player.getPosition();
+      if (Math.abs(pPos.x - this.lastPlayerX) > 0.3) {
+        this.localFacingRight = pPos.x >= this.lastPlayerX;
+        this.lastPlayerX = pPos.x;
+      }
+
+      this.mpPosAccum += delta;
+      if (this.mpPosAccum >= 66) {
+        this.mpPosAccum = 0;
+        multiplayerClient.sendAction('st_pos', {
+          x: Math.round(pPos.x),
+          y: Math.round(pPos.y),
+          planet: this.planetIndex,
+          facingRight: this.localFacingRight,
+        });
+      }
+
+      this.mpTelAccum += delta;
+      if (this.mpTelAccum >= 320) {
+        this.mpTelAccum = 0;
+        const completedCount = this.objectives.filter((o) => o.completed).length;
+        const pct = Math.min(
+          99,
+          Math.round((completedCount / Math.max(1, this.objectives.length)) * 100)
+        );
+        multiplayerClient.sendTelemetry({
+          score: this.localScore,
+          kills: this.localEnemiesKilled,
+          level: this.planetIndex + 1,
+          hpPct: Math.round((this.playerHp / Math.max(1, this.playerMaxHp)) * 100),
+          progressPct: pct,
+          statusLabel: this.currentZoneName,
+        });
+      }
+    }
+
+    if (!this.allyGraphics) return;
+    this.allyGraphics.clear();
+
+    const lerp = Math.min(1, delta / 110);
+    this.remoteAstronauts.forEach((ally) => {
+      ally.x += (ally.targetX - ally.x) * lerp;
+      ally.y += (ally.targetY - ally.y) * lerp;
+
+      if (ally.planetIndex !== this.planetIndex) {
+        ally.labelObj?.setVisible(false);
+        return;
+      }
+      ally.labelObj?.setVisible(true);
+      ally.labelObj?.setPosition(ally.x, ally.y - 54);
+
+      const suitCol = parseInt((ally.color || '#38bdf8').replace('#', ''), 16) || 0x38bdf8;
+      // Jetpack
+      const packX = ally.facingRight ? ally.x - 14 : ally.x + 8;
+      this.allyGraphics!.fillStyle(0x334155, 0.9);
+      this.allyGraphics!.fillRoundedRect(packX, ally.y - 22, 7, 18, 2);
+      // Suit body
+      this.allyGraphics!.fillStyle(0xe2e8f0, 0.88);
+      this.allyGraphics!.fillRoundedRect(ally.x - 11, ally.y - 24, 22, 22, 6);
+      this.allyGraphics!.lineStyle(2, suitCol, 0.95);
+      this.allyGraphics!.strokeRoundedRect(ally.x - 11, ally.y - 24, 22, 22, 6);
+      // Helmet + visor
+      this.allyGraphics!.fillStyle(0xf8fafc, 0.94);
+      this.allyGraphics!.fillCircle(ally.x, ally.y - 32, 13);
+      this.allyGraphics!.lineStyle(2, suitCol, 1);
+      this.allyGraphics!.strokeCircle(ally.x, ally.y - 32, 13);
+      const visorOffset = ally.facingRight ? 3 : -3;
+      this.allyGraphics!.fillStyle(suitCol, 0.9);
+      this.allyGraphics!.fillEllipse(ally.x + visorOffset, ally.y - 32, 14, 9);
+      // Feet
+      this.allyGraphics!.fillStyle(suitCol, 0.9);
+      this.allyGraphics!.fillRoundedRect(ally.x - 10, ally.y - 2, 7, 7, 2);
+      this.allyGraphics!.fillRoundedRect(ally.x + 3, ally.y - 2, 7, 7, 2);
+    });
   }
 }

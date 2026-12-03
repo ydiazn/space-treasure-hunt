@@ -18,6 +18,8 @@ import {
   WC_CAMPAIGNS,
   WC_GENERALS,
   WC_GENERAL_UNLOCK_RULES,
+  WC_STARTING_MEDALS,
+  getGeneralPurchasePrice,
   getGeneralUnlockLabel,
   getUnlockedGenerals,
   type WcCampaignRecord,
@@ -26,7 +28,7 @@ import {
   type WcGeneralSpecialty,
   type WcTheaterRegion,
 } from '../game/worldConqueror/worldConquerorData';
-import { CommanderPortraitSvg } from './WorldConquerorUnitArt';
+import { CommanderPortraitSvg, WcCurrencyMedalIcon } from './WorldConquerorUnitArt';
 
 type StarFilter = 'all' | '5' | '4' | '3' | '2' | '1' | '1-3';
 type StatusFilter = 'all' | 'unlocked' | 'locked';
@@ -38,6 +40,7 @@ interface WorldConquerorGeneralStatsPanelProps {
   onClose: () => void;
   record: WcCampaignRecord;
   onSelectTheaterRegion?: (region: WcTheaterRegion) => void;
+  onBuyGeneral?: (generalId: WcGeneralId) => void;
 }
 
 interface GeneralMetrics {
@@ -132,7 +135,9 @@ export const WorldConquerorGeneralStatsPanel: React.FC<WorldConquerorGeneralStat
   onClose,
   record,
   onSelectTheaterRegion,
+  onBuyGeneral,
 }) => {
+  const medalBalance = record.medals ?? WC_STARTING_MEDALS;
   const [activeView, setActiveView] = useState<PanelView>('leaderboard');
   const [starFilter, setStarFilter] = useState<StarFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -415,7 +420,12 @@ export const WorldConquerorGeneralStatsPanel: React.FC<WorldConquerorGeneralStat
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <div className="px-3 py-1.5 rounded-xl bg-[#040b17] border border-amber-400/45 flex items-center gap-1.5 text-xs font-black text-amber-300 tabular-nums">
+              <WcCurrencyMedalIcon className="w-4 h-4" />
+              <span>{medalBalance.toLocaleString()}</span>
+              <span className="text-[10.5px] font-bold text-amber-200/80">Medallas</span>
+            </div>
             {/* Primary View Switcher */}
             <div className="flex items-center gap-1 p-1 rounded-xl bg-[#040b17] border border-sky-400/25">
               <button
@@ -901,13 +911,38 @@ export const WorldConquerorGeneralStatsPanel: React.FC<WorldConquerorGeneralStat
                                 </div>
                               </td>
 
-                              {/* Status / Theater Action */}
+                              {/* Status / Purchase / Theater Action */}
                               <td className="py-3 pl-3 pr-4 align-middle text-right whitespace-nowrap">
                                 {m.unlocked ? (
                                   <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold text-[11px]">
                                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                     <span>Desbloqueado</span>
                                   </span>
+                                ) : onBuyGeneral ? (
+                                  (() => {
+                                    const price = getGeneralPurchasePrice(m.id);
+                                    const canAfford = medalBalance >= price;
+                                    return (
+                                      <button
+                                        type="button"
+                                        disabled={!canAfford}
+                                        onClick={() => onBuyGeneral(m.id)}
+                                        title={
+                                          canAfford
+                                            ? `Comprar ahora por ${price} Medallas (${unlockLabel})`
+                                            : `Necesitas ${price} Medallas (${unlockLabel})`
+                                        }
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                                          canAfford
+                                            ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow'
+                                            : 'bg-slate-800/90 border border-slate-700 text-slate-400 cursor-not-allowed'
+                                        }`}
+                                      >
+                                        <WcCurrencyMedalIcon className="w-3.5 h-3.5" />
+                                        <span>{price.toLocaleString()}</span>
+                                      </button>
+                                    );
+                                  })()
                                 ) : onSelectTheaterRegion && region ? (
                                   <button
                                     type="button"
@@ -1208,19 +1243,40 @@ export const WorldConquerorGeneralStatsPanel: React.FC<WorldConquerorGeneralStat
                                   {unlockLabel}
                                 </span>
                               </span>
-                              {onSelectTheaterRegion && region && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onSelectTheaterRegion(region);
-                                    onClose();
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/45 text-amber-200 font-semibold text-[11px] flex items-center gap-0.5 shrink-0 transition"
-                                >
-                                  <span>Ver Teatro</span>
-                                  <ChevronRight className="w-3 h-3" />
-                                </button>
-                              )}
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {onBuyGeneral && (() => {
+                                  const price = getGeneralPurchasePrice(gid);
+                                  const canAfford = medalBalance >= price;
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={!canAfford}
+                                      onClick={() => onBuyGeneral(gid)}
+                                      className={`px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 shrink-0 transition ${
+                                        canAfford
+                                          ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow'
+                                          : 'bg-slate-800/90 border border-slate-700 text-slate-400 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <WcCurrencyMedalIcon className="w-3.5 h-3.5" />
+                                      <span>{price.toLocaleString()}</span>
+                                    </button>
+                                  );
+                                })()}
+                                {onSelectTheaterRegion && region && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectTheaterRegion(region);
+                                      onClose();
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/45 text-amber-200 font-semibold text-[11px] flex items-center gap-0.5 shrink-0 transition"
+                                  >
+                                    <span>Teatro</span>
+                                    <ChevronRight className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
                             </>
                           )}
                         </div>

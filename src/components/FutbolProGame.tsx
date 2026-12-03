@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   Award,
+  BarChart3,
   BookOpen,
   Briefcase,
   Calendar,
@@ -10,6 +11,7 @@ import {
   ChevronRight,
   CloudRain,
   Dumbbell,
+  Eye,
   FastForward,
   Flame,
   Gamepad2,
@@ -35,6 +37,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { futbolAudio } from '../game/futbol/futbolAudio';
+import { deriveSubSeed } from '../game/multiplayer/gameRules';
+import { multiplayerClient } from '../services/multiplayerClient';
 import {
   applyMatchToStandings,
   BASE_CLUBS_LIST,
@@ -49,6 +53,9 @@ import {
   FutbolSaveRoot,
   getClubAverageOvr,
   getInitialClubsMap,
+  getPlayerAvgRating,
+  getPlayerPassAccuracy,
+  getPlayerSeasonStats,
   LeagueFixture,
   loadFutbolSave,
   ManagerSaveState,
@@ -74,6 +81,8 @@ import {
   PendingForcedSub,
   PITCH_H,
   PITCH_W,
+  PlayerLiveMatchStats,
+  refreshLivePlayerRatings,
   resumeFromHalftime,
   SetPieceKind,
   startExtraTime,
@@ -342,6 +351,289 @@ const SprintActionSvg: React.FC = () => (
   </svg>
 );
 
+const PlayerRadarChartSvg: React.FC<{
+  stats: PlayerAttributes;
+  accentColor?: string;
+  size?: number;
+}> = ({ stats, accentColor = '#10b981', size = 188 }) => {
+  const cx = 100;
+  const cy = 100;
+  const maxR = 68;
+  const axes: Array<{ key: keyof PlayerAttributes; label: string }> = [
+    { key: 'pac', label: 'RIT' },
+    { key: 'sho', label: 'TIR' },
+    { key: 'pas', label: 'PAS' },
+    { key: 'dri', label: 'REG' },
+    { key: 'def', label: 'DEF' },
+    { key: 'phy', label: 'FÍS' },
+  ];
+
+  const getPoint = (idx: number, val: number) => {
+    const angle = -Math.PI / 2 + (idx * Math.PI * 2) / axes.length;
+    const r = (Math.max(15, Math.min(99, val)) / 100) * maxR;
+    return {
+      x: cx + Math.cos(angle) * r,
+      y: cy + Math.sin(angle) * r,
+    };
+  };
+
+  const dataPts = axes.map((a, i) => getPoint(i, stats[a.key]));
+  const dataPath = dataPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 200 200"
+      className="shrink-0 mx-auto select-none"
+      aria-label="Gráfico radar de atributos"
+    >
+      {[40, 60, 80, 100].map((lvl) => {
+        const ringPts = axes
+          .map((_, i) => getPoint(i, lvl))
+          .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+          .join(' ');
+        return (
+          <polygon
+            key={lvl}
+            points={ringPts}
+            fill={lvl === 100 ? 'rgba(15, 23, 42, 0.55)' : 'none'}
+            stroke="rgba(148, 163, 184, 0.24)"
+            strokeWidth={lvl === 100 ? 1.2 : 0.8}
+          />
+        );
+      })}
+      {axes.map((a, i) => {
+        const edge = getPoint(i, 100);
+        const labelPt = getPoint(i, 122);
+        return (
+          <g key={a.key}>
+            <line
+              x1={cx}
+              y1={cy}
+              x2={edge.x}
+              y2={edge.y}
+              stroke="rgba(148, 163, 184, 0.22)"
+              strokeWidth="0.9"
+            />
+            <text
+              x={labelPt.x}
+              y={labelPt.y - 4}
+              textAnchor="middle"
+              dominantBaseline="middle"
+              fill="#94a3b8"
+              fontSize="9.5"
+              fontWeight="800"
+              fontFamily="sans-serif"
+            >
+              {a.label}
+            </text>
+            <text
+              x={labelPt.x}
+              y={labelPt.y + 7}
+              textAnchor="middle"
+              dominantBaseline="middle"
+              fill="#f8fafc"
+              fontSize="10"
+              fontWeight="900"
+              fontFamily="sans-serif"
+            >
+              {stats[a.key]}
+            </text>
+          </g>
+        );
+      })}
+      <polygon
+        points={dataPath}
+        fill={accentColor}
+        fillOpacity="0.28"
+        stroke={accentColor}
+        strokeWidth="2.2"
+        strokeLinejoin="round"
+      />
+      {dataPts.map((pt, i) => (
+        <circle
+          key={i}
+          cx={pt.x}
+          cy={pt.y}
+          r="3.2"
+          fill="#f8fafc"
+          stroke={accentColor}
+          strokeWidth="1.8"
+        />
+      ))}
+    </svg>
+  );
+};
+
+function getRatingBadgeClass(rating: number): string {
+  if (rating >= 8.2) return 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40';
+  if (rating >= 7.1) return 'bg-sky-500/20 text-sky-300 border-sky-400/40';
+  if (rating >= 6.2) return 'bg-amber-500/20 text-amber-300 border-amber-400/40';
+  return 'bg-rose-500/20 text-rose-300 border-rose-400/40';
+}
+
+const MatchPlayerStatsTable: React.FC<{
+  statsList: PlayerLiveMatchStats[];
+  mvpPlayerId: string | null;
+  club: Club;
+}> = ({ statsList, mvpPlayerId, club }) => {
+  const sorted = useMemo(
+    () =>
+      [...statsList].sort((a, b) => {
+        if (b.rating !== a.rating) return b.rating - a.rating;
+        return b.goals - a.goals;
+      }),
+    [statsList]
+  );
+
+  return (
+    <div className="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
+      <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <ClubCrestSvg club={club} size={20} />
+          <span className="text-xs font-black text-white">{club.name}</span>
+        </div>
+        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+          Rendimiento Individual
+        </span>
+      </div>
+      <div className="overflow-x-auto max-h-56 overflow-y-auto">
+        <table className="w-full text-[11px] text-left tabular-nums">
+          <thead className="bg-slate-900/90 text-slate-400 sticky top-0">
+            <tr>
+              <th className="py-1.5 px-2.5">Jugador</th>
+              <th className="py-1.5 px-1.5 text-center">Min</th>
+              <th className="py-1.5 px-1.5 text-center">G</th>
+              <th className="py-1.5 px-1.5 text-center">A</th>
+              <th className="py-1.5 px-1.5 text-center">Rem</th>
+              <th className="py-1.5 px-1.5 text-center">Pas%</th>
+              <th className="py-1.5 px-1.5 text-center">Rob</th>
+              <th className="py-1.5 px-1.5 text-center">Par</th>
+              <th className="py-1.5 px-1.5 text-center">Tarj</th>
+              <th className="py-1.5 px-2.5 text-right">Nota</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((p) => {
+              const passPct =
+                p.passesAttempted > 0
+                  ? Math.round((p.passesCompleted / p.passesAttempted) * 100)
+                  : 0;
+              const isMvp = p.playerId === mvpPlayerId;
+              return (
+                <tr
+                  key={p.playerId}
+                  className={`border-t border-slate-800/70 ${
+                    isMvp ? 'bg-amber-950/25' : ''
+                  }`}
+                >
+                  <td className="py-1.5 px-2.5">
+                    <div className="flex items-center gap-1.5 min-w-[120px]">
+                      <span className="text-[10px] font-black text-slate-500 w-5">
+                        #{p.number}
+                      </span>
+                      <span className="font-bold text-white truncate max-w-[105px]">
+                        {p.name}
+                      </span>
+                      <span className="text-[10px] text-sky-400 font-bold">{p.pos}</span>
+                      {isMvp && (
+                        <span className="text-[9.5px] font-black text-amber-400">★MVP</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center text-slate-300">
+                    {Math.max(1, Math.round(p.minutesPlayed))}&apos;
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center font-black text-emerald-400">
+                    {p.goals > 0 ? p.goals : '-'}
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center font-bold text-sky-400">
+                    {p.assists > 0 ? p.assists : '-'}
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center text-slate-300">
+                    {p.shots > 0 ? `${p.shots}` : '-'}
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center text-slate-300">
+                    {p.passesAttempted > 0 ? `${passPct}%` : '-'}
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center text-slate-300">
+                    {p.tackles + p.interceptions > 0 ? p.tackles + p.interceptions : '-'}
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center text-amber-300">
+                    {p.saves > 0 ? p.saves : '-'}
+                  </td>
+                  <td className="py-1.5 px-1.5 text-center">
+                    {p.redCards > 0 ? '🟥' : p.yellowCards > 0 ? '🟨' : '-'}
+                  </td>
+                  <td className="py-1.5 px-2.5 text-right">
+                    <span
+                      className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-black ${getRatingBadgeClass(
+                        p.rating
+                      )}`}
+                    >
+                      {p.rating.toFixed(1)}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
+function commitLivePlayerStatsToClubs(
+  clubsMap: Record<string, Club>,
+  state: MatchRuntimeState
+): Record<string, Club> {
+  refreshLivePlayerRatings(state);
+  const nextClubs = { ...clubsMap };
+  const commitClub = (clubId: string, oppGoals: number) => {
+    const club = nextClubs[clubId];
+    if (!club) return;
+    const nextRoster = club.roster.map((p) => {
+      const live = state.playerStats[p.id];
+      if (!live) return p;
+      const prev = getPlayerSeasonStats(p);
+      const mins = Math.max(1, Math.round(live.minutesPlayed));
+      const cleanSheetInc =
+        (p.pos === 'POR' || p.pos === 'DEF') && oppGoals === 0 && mins >= 20 ? 1 : 0;
+      const isMvp = state.mvpPlayerId === p.id ? 1 : 0;
+      return {
+        ...p,
+        goals: p.goals + live.goals,
+        assists: p.assists + live.assists,
+        seasonStats: {
+          matchesPlayed: prev.matchesPlayed + 1,
+          minutesPlayed: prev.minutesPlayed + mins,
+          goals: prev.goals + live.goals,
+          assists: prev.assists + live.assists,
+          shots: prev.shots + live.shots,
+          shotsOnTarget: prev.shotsOnTarget + live.shotsOnTarget,
+          passesAttempted: prev.passesAttempted + live.passesAttempted,
+          passesCompleted: prev.passesCompleted + live.passesCompleted,
+          tackles: prev.tackles + live.tackles,
+          interceptions: prev.interceptions + live.interceptions,
+          saves: prev.saves + live.saves,
+          cleanSheets: prev.cleanSheets + cleanSheetInc,
+          yellowCards: prev.yellowCards + live.yellowCards,
+          redCards: prev.redCards + live.redCards,
+          mvpCount: prev.mvpCount + isMvp,
+          ratingSum: Number((prev.ratingSum + live.rating).toFixed(2)),
+          ratingCount: prev.ratingCount + 1,
+        },
+      };
+    });
+    nextClubs[clubId] = { ...club, roster: nextRoster };
+  };
+  commitClub(state.homeClub.id, state.awayScore);
+  commitClub(state.awayClub.id, state.homeScore);
+  return nextClubs;
+}
+
 export const FutbolProGame: React.FC<FutbolProGameProps> = ({
   deviceType = 'desktop',
   isLandscape = true,
@@ -388,6 +680,16 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
   const [swapStarterIdx, setSwapStarterIdx] = useState<number | null>(null);
   const [marketFilter, setMarketFilter] = useState<'ALL' | PlayerPosition>('ALL');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [inspectedPlayer, setInspectedPlayer] = useState<{
+    player: FootballPlayer;
+    club?: Club;
+  } | null>(null);
+  const [showQuickRostersModal, setShowQuickRostersModal] = useState(false);
+  const [quickRosterClubTab, setQuickRosterClubTab] = useState<'home' | 'away'>('home');
+  const [managerSquadView, setManagerSquadView] = useState<'campo' | 'tabla'>('campo');
+  const [summaryModalTab, setSummaryModalTab] = useState<'resumen' | 'jugadores'>('resumen');
+  const [summaryTeamTab, setSummaryTeamTab] = useState<'home' | 'away'>('home');
+  const [halftimeStatsOpen, setHalftimeStatsOpen] = useState(false);
 
   // Live Match Refs & HUD State
   const matchCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -395,8 +697,22 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
   const matchStateRef = useRef<MatchRuntimeState | null>(null);
   const futbolSceneRef = useRef<FutbolProScene | null>(null);
   const prevHomeScoreRef = useRef<number>(0);
+  const prevAwayScoreRef = useRef<number>(0);
   const hatTrickCheckedRef = useRef<boolean>(false);
   const fulltimeAchCheckedRef = useRef<boolean>(false);
+  const onlineFinishSentRef = useRef<boolean>(false);
+  const lastFutbolRelayAtRef = useRef<number>(0);
+  const lastGuestInputSentAtRef = useRef<number>(0);
+  const lastOnlineSeedLaunchedRef = useRef<number | null>(null);
+  const remoteAwayInputRef = useRef<MatchInput>({
+    moveX: 0,
+    moveY: 0,
+    sprint: false,
+    passPressed: false,
+    shootHeld: false,
+    shootReleased: false,
+    tacklePressed: false,
+  });
   const setPieceSeqRef = useRef<number>(0);
   const lastSetPieceRef = useRef<MatchRuntimeState['setPiece']>(null);
   const keysRef = useRef<Set<string>>(new Set());
@@ -571,8 +887,19 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       matchStateRef.current = mState;
       futbolSceneRef.current = new FutbolProScene(mState);
       prevHomeScoreRef.current = 0;
+      prevAwayScoreRef.current = 0;
       hatTrickCheckedRef.current = false;
       fulltimeAchCheckedRef.current = false;
+      onlineFinishSentRef.current = false;
+      remoteAwayInputRef.current = {
+        moveX: 0,
+        moveY: 0,
+        sprint: false,
+        passPressed: false,
+        shootHeld: false,
+        shootReleased: false,
+        tacklePressed: false,
+      };
       setPieceSeqRef.current = 0;
       lastSetPieceRef.current = null;
       setMatchUnlockedAchievements([]);
@@ -584,6 +911,9 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       setLiveWeatherUi(chosenWeather);
       setLiveSubStarterIdx(null);
       setShowMatchSettings(false);
+      setSummaryModalTab('resumen');
+      setSummaryTeamTab('home');
+      setHalftimeStatsOpen(false);
       setHudSnapshot({
         homeScore: 0,
         awayScore: 0,
@@ -636,6 +966,142 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
     [selectedWeather]
   );
 
+  // Online 1v1 Multiplayer Launch & Realtime Sync Listeners
+  useEffect(() => {
+    const startOnlineMatchForRoom = (roomSeed: number) => {
+      if (lastOnlineSeedLaunchedRef.current === roomSeed && matchStateRef.current?.isOnlineMatch) {
+        return;
+      }
+      lastOnlineSeedLaunchedRef.current = roomSeed;
+      const clubs = BASE_CLUBS_LIST;
+      const homeIdx = deriveSubSeed(roomSeed, 3) % clubs.length;
+      let awayIdx = deriveSubSeed(roomSeed, 11) % clubs.length;
+      if (awayIdx === homeIdx) awayIdx = (homeIdx + 1) % clubs.length;
+      const weathers: MatchWeather[] = ['soleado', 'noche', 'lluvia'];
+      const weather = weathers[deriveSubSeed(roomSeed, 19) % weathers.length];
+
+      launchLiveMatch({
+        context: 'quick',
+        homeClub: clubs[homeIdx],
+        awayClub: clubs[awayIdx],
+        difficulty: 'profesional',
+        durationSec: 180,
+        weather,
+        knockoutTiebreaker: false,
+      });
+      if (matchStateRef.current) {
+        matchStateRef.current.isOnlineMatch = true;
+      }
+    };
+
+    if (multiplayerClient.isInActiveMatch('futbol_pro')) {
+      startOnlineMatchForRoom(multiplayerClient.getRoomSeed());
+    }
+
+    const unsubStart = multiplayerClient.onMatchStart((room) => {
+      if (room.gameId === 'futbol-pro' || room.sceneKey === 'FutbolProScene') {
+        startOnlineMatchForRoom(room.matchSeed);
+      }
+    });
+
+    const unsubRelay = multiplayerClient.onActionRelay((msg) => {
+      const mState = matchStateRef.current;
+      if (!mState || !multiplayerClient.isInActiveMatch('futbol_pro')) return;
+
+      if (msg.kind === 'futbol_input' && multiplayerClient.isHost()) {
+        const p = msg.payload as Partial<MatchInput>;
+        const cur = remoteAwayInputRef.current;
+        remoteAwayInputRef.current = {
+          moveX: typeof p.moveX === 'number' ? p.moveX : 0,
+          moveY: typeof p.moveY === 'number' ? p.moveY : 0,
+          sprint: Boolean(p.sprint),
+          passPressed: cur.passPressed || Boolean(p.passPressed),
+          shootHeld: Boolean(p.shootHeld),
+          shootReleased: cur.shootReleased || Boolean(p.shootReleased),
+          tacklePressed: cur.tacklePressed || Boolean(p.tacklePressed),
+        };
+      } else if (msg.kind === 'futbol_state' && !multiplayerClient.isHost()) {
+        const p = msg.payload as {
+          elapsedRealSec?: number;
+          matchMinute?: number;
+          matchSecond?: number;
+          period?: 1 | 2 | 3 | 4 | 5;
+          phase?: MatchRuntimeState['phase'];
+          homeScore?: number;
+          awayScore?: number;
+          controlledId?: string;
+          awayControlledId?: string | null;
+          shootCharge?: number;
+          ball?: { x: number; y: number; z: number; vx: number; vy: number; ownerId: string | null };
+          actors?: Array<[string, number, number, number, number, number, number, number, number]>;
+          commentary?: string;
+          eventCallout?: string;
+          homePossFrames?: number;
+          awayPossFrames?: number;
+          homeShots?: number;
+          awayShots?: number;
+        };
+        if (typeof p.elapsedRealSec === 'number') mState.elapsedRealSec = p.elapsedRealSec;
+        if (typeof p.matchMinute === 'number') mState.matchMinute = p.matchMinute;
+        if (typeof p.matchSecond === 'number') mState.matchSecond = p.matchSecond;
+        if (p.period) mState.period = p.period;
+        if (p.phase) mState.phase = p.phase;
+        if (typeof p.homeScore === 'number') mState.homeScore = p.homeScore;
+        if (typeof p.awayScore === 'number') mState.awayScore = p.awayScore;
+        if (typeof p.awayControlledId === 'string') {
+          mState.awayControlledId = p.awayControlledId;
+          mState.controlledId = p.awayControlledId;
+        } else if (typeof p.controlledId === 'string') {
+          mState.controlledId = p.controlledId;
+        }
+        if (typeof p.shootCharge === 'number') mState.shootCharge = p.shootCharge;
+        if (typeof p.homePossFrames === 'number') mState.stats.homePossessionFrames = p.homePossFrames;
+        if (typeof p.awayPossFrames === 'number') mState.stats.awayPossessionFrames = p.awayPossFrames;
+        if (typeof p.homeShots === 'number') mState.stats.homeShots = p.homeShots;
+        if (typeof p.awayShots === 'number') mState.stats.awayShots = p.awayShots;
+        if (p.ball) {
+          mState.ball.x = p.ball.x;
+          mState.ball.y = p.ball.y;
+          mState.ball.z = p.ball.z;
+          mState.ball.vx = p.ball.vx;
+          mState.ball.vy = p.ball.vy;
+          mState.ball.ownerId = p.ball.ownerId;
+        }
+        if (Array.isArray(p.actors)) {
+          for (const row of p.actors) {
+            const actor = mState.actors.find((a) => a.id === row[0]);
+            if (!actor) continue;
+            actor.x = row[1];
+            actor.y = row[2];
+            actor.vx = row[3];
+            actor.vy = row[4];
+            actor.facing = row[5];
+            actor.stamina = row[6];
+            actor.slideTimer = row[7] ? 0.15 : 0;
+            actor.kickTimer = row[8] ? 0.15 : 0;
+          }
+        }
+        if (p.commentary && mState.commentaryLog[0]?.text !== p.commentary) {
+          mState.commentaryLog.unshift({
+            minute: Math.max(1, mState.matchMinute),
+            text: p.commentary,
+            type: 'info',
+          });
+          if (mState.commentaryLog.length > 20) mState.commentaryLog.length = 20;
+        }
+        if (p.eventCallout) {
+          mState.eventCalloutText = p.eventCallout;
+          mState.eventCalloutTimer = 1.2;
+        }
+      }
+    });
+
+    return () => {
+      unsubStart();
+      unsubRelay();
+    };
+  }, [launchLiveMatch]);
+
   // Keyboard Listeners for Match
   useEffect(() => {
     if (screen !== 'MATCH') return;
@@ -669,7 +1135,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             virtualInputRef.current.diveChoiceQueued = 1;
           }
         }
-        if (code === 'KeyP' || code === 'Escape') {
+        if ((code === 'KeyP' || code === 'Escape') && !multiplayerClient.isInActiveMatch('futbol_pro')) {
           setMatchPaused((p) => !p);
         }
       }
@@ -724,7 +1190,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           }
         }
 
-        if (!matchPaused) {
+        const isOnlineMatch = multiplayerClient.isInActiveMatch('futbol_pro');
+        const isOnlineHost = isOnlineMatch && multiplayerClient.isHost();
+
+        if (!matchPaused || isOnlineMatch) {
           const keys = keysRef.current;
           let kx = 0;
           let ky = 0;
@@ -768,22 +1237,108 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           vIn.tackleQueued = false;
           vIn.diveChoiceQueued = null;
 
-          const steps = matchSpeed === 2 ? 2 : 1;
-          for (let s = 0; s < steps; s++) {
-            const stepInput =
-              s === 0
-                ? input
-                : {
-                    ...input,
-                    passPressed: false,
-                    shootReleased: false,
-                    tacklePressed: false,
-                    diveInput: null,
-                  };
-            if (scene) {
-              scene.step(stepInput, rawDt, stepMatchSimulation);
-            } else {
-              stepMatchSimulation(state, stepInput, rawDt);
+          if (isOnlineMatch && !isOnlineHost) {
+            // Guest sends inputs to authoritative Host and smoothly interpolates camera & actors
+            const hasEdge = input.passPressed || input.shootReleased || input.tacklePressed;
+            if (hasEdge || now - lastGuestInputSentAtRef.current >= 54) {
+              lastGuestInputSentAtRef.current = now;
+              multiplayerClient.sendAction('futbol_input', {
+                moveX: Math.round(input.moveX * 100) / 100,
+                moveY: Math.round(input.moveY * 100) / 100,
+                sprint: input.sprint,
+                passPressed: input.passPressed,
+                shootHeld: input.shootHeld,
+                shootReleased: input.shootReleased,
+                tacklePressed: input.tacklePressed,
+              });
+            }
+            if (state.phase !== 'fulltime') {
+              state.ball.x = Math.max(0, Math.min(PITCH_W, state.ball.x + state.ball.vx * rawDt * 0.45));
+              state.ball.y = Math.max(0, Math.min(PITCH_H, state.ball.y + state.ball.vy * rawDt * 0.45));
+              for (const act of state.actors) {
+                if (act.sentOff) continue;
+                act.x = Math.max(1, Math.min(PITCH_W - 1, act.x + act.vx * rawDt * 0.45));
+                act.y = Math.max(1, Math.min(PITCH_H - 1, act.y + act.vy * rawDt * 0.45));
+                const spd = Math.hypot(act.vx, act.vy);
+                if (spd > 0.3) act.animPhase += rawDt * spd * 1.4;
+              }
+            }
+            state.cameraX += (state.ball.x - state.cameraX) * Math.min(1, rawDt * 6);
+            state.cameraY += (state.ball.y - state.cameraY) * Math.min(1, rawDt * 6);
+            if (state.eventCalloutTimer > 0) state.eventCalloutTimer = Math.max(0, state.eventCalloutTimer - rawDt);
+          } else {
+            if (isOnlineHost) {
+              state.isOnlineMatch = true;
+              state.remoteAwayInput = remoteAwayInputRef.current;
+              if (state.pendingForcedSub) {
+                confirmForcedHomeSub(state, state.pendingForcedSub.recommendedBenchIdx);
+              }
+              if (state.phase === 'halftime') {
+                resumeFromHalftime(state, 'control');
+              } else if (state.phase === 'extratime_break') {
+                startExtraTime(state);
+              }
+            }
+            const steps = !isOnlineMatch && matchSpeed === 2 ? 2 : 1;
+            for (let s = 0; s < steps; s++) {
+              const stepInput =
+                s === 0
+                  ? input
+                  : {
+                      ...input,
+                      passPressed: false,
+                      shootReleased: false,
+                      tacklePressed: false,
+                      diveInput: null,
+                    };
+              if (scene) {
+                scene.step(stepInput, rawDt, stepMatchSimulation);
+              } else {
+                stepMatchSimulation(state, stepInput, rawDt);
+              }
+            }
+
+            if (isOnlineHost && now - lastFutbolRelayAtRef.current >= 55) {
+              lastFutbolRelayAtRef.current = now;
+              multiplayerClient.sendAction('futbol_state', {
+                elapsedRealSec: Math.round(state.elapsedRealSec * 10) / 10,
+                matchMinute: state.matchMinute,
+                matchSecond: state.matchSecond,
+                period: state.period,
+                phase: state.phase,
+                homeScore: state.homeScore,
+                awayScore: state.awayScore,
+                controlledId: state.controlledId,
+                awayControlledId: state.awayControlledId,
+                shootCharge: Math.round(state.shootCharge * 100) / 100,
+                homePossFrames: state.stats.homePossessionFrames,
+                awayPossFrames: state.stats.awayPossessionFrames,
+                homeShots: state.stats.homeShots,
+                awayShots: state.stats.awayShots,
+                commentary: state.commentaryLog[0]?.text ?? '',
+                eventCallout: state.eventCalloutTimer > 0 ? state.eventCalloutText : '',
+                ball: {
+                  x: Math.round(state.ball.x * 20) / 20,
+                  y: Math.round(state.ball.y * 20) / 20,
+                  z: Math.round(state.ball.z * 20) / 20,
+                  vx: Math.round(state.ball.vx * 10) / 10,
+                  vy: Math.round(state.ball.vy * 10) / 10,
+                  ownerId: state.ball.ownerId,
+                },
+                actors: state.actors
+                  .filter((a) => !a.sentOff)
+                  .map((a) => [
+                    a.id,
+                    Math.round(a.x * 20) / 20,
+                    Math.round(a.y * 20) / 20,
+                    Math.round(a.vx * 10) / 10,
+                    Math.round(a.vy * 10) / 10,
+                    Math.round(a.facing * 100) / 100,
+                    Math.round(a.stamina),
+                    a.slideTimer > 0 ? 1 : 0,
+                    a.kickTimer > 0 ? 1 : 0,
+                  ]),
+              });
             }
           }
         }
@@ -906,9 +1461,52 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             pendingForcedSub: state.pendingForcedSub ? { ...state.pendingForcedSub } : null,
           });
 
-          // Track live match achievements
+          const myGoals = isOnlineMatch && !isOnlineHost ? state.awayScore : state.homeScore;
+          const myShots = isOnlineMatch && !isOnlineHost ? state.stats.awayShots : state.stats.homeShots;
+          multiplayerClient.sendTelemetry({
+            score: myGoals * 500 + myShots * 25,
+            goals: myGoals,
+            level: state.period === 'fulltime' ? 2 : 1,
+            hpPct: ctrl ? Math.round(ctrl.stamina) : 100,
+            statusLabel: `${state.homeClub.shortName} ${state.homeScore}-${state.awayScore} ${state.awayClub.shortName} (${state.matchMinute}')`,
+            finished: state.phase === 'fulltime',
+          });
+
+          if (isOnlineHost) {
+            if (state.homeScore > prevHomeScoreRef.current) {
+              prevHomeScoreRef.current = state.homeScore;
+              multiplayerClient.sendAction(
+                'futbol_score',
+                { team: 'home', homeScore: state.homeScore, awayScore: state.awayScore },
+                `⚽ ¡Gol de ${state.homeClub.shortName}! (${state.homeScore}-${state.awayScore})`,
+                `fg_h_${state.homeScore}`
+              );
+            }
+            if (state.awayScore > prevAwayScoreRef.current) {
+              prevAwayScoreRef.current = state.awayScore;
+              multiplayerClient.sendAction(
+                'futbol_score',
+                { team: 'away', homeScore: state.homeScore, awayScore: state.awayScore },
+                `⚽ ¡Gol de ${state.awayClub.shortName}! (${state.homeScore}-${state.awayScore})`,
+                `fg_a_${state.awayScore}`
+              );
+            }
+          }
+
+          if (isOnlineMatch && state.phase === 'fulltime' && !onlineFinishSentRef.current) {
+            onlineFinishSentRef.current = true;
+            multiplayerClient.finishRun({
+              score: myGoals * 500 + myShots * 25,
+              goals: myGoals,
+              level: 2,
+              hpPct: 100,
+              statusLabel: `${state.homeClub.shortName} ${state.homeScore}-${state.awayScore} ${state.awayClub.shortName} • FINAL`,
+            });
+          }
+
+          // Track live match achievements (Single-player / Host home goals)
           const newlyEarnedThisFrame: PlatformAchievement[] = [];
-          if (state.homeScore > prevHomeScoreRef.current) {
+          if (!isOnlineMatch && state.homeScore > prevHomeScoreRef.current) {
             const goalDelta = state.homeScore - prevHomeScoreRef.current;
             prevHomeScoreRef.current = state.homeScore;
             newlyEarnedThisFrame.push(
@@ -1032,7 +1630,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
     if (matchContext === 'manager' && saveRoot.manager) {
       const mgr = { ...saveRoot.manager };
-      const clubs = { ...mgr.clubs };
+      let clubs = commitLivePlayerStatsToClubs({ ...mgr.clubs }, state);
       const round = mgr.currentRound;
       let nextStandings = applyMatchToStandings(
         mgr.standings,
@@ -1085,7 +1683,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       const rewardM = won ? 8 : drew ? 4 : 2;
       const myClub = { ...clubs[mgr.clubId] };
       myClub.budgetM += rewardM;
-      clubs[mgr.clubId] = myClub;
+      clubs = { ...clubs, [mgr.clubId]: myClub };
 
       const maxRound = Math.max(...nextFixtures.map((f) => f.round));
       const seasonComplete = round >= maxRound;
@@ -1124,7 +1722,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
     if (matchContext === 'career' && saveRoot.career) {
       const car = { ...saveRoot.career };
-      const clubs = { ...car.clubs };
+      const clubs = commitLivePlayerStatsToClubs({ ...car.clubs }, state);
       const round = car.currentRound;
       let nextStandings = applyMatchToStandings(
         car.standings,
@@ -1170,13 +1768,18 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
         };
       });
 
+      const liveCarStat = state.playerStats[car.player.id];
+      const liveGoals = liveCarStat?.goals ?? state.careerPlayerGoals;
+      const liveAssists = liveCarStat?.assists ?? state.careerPlayerAssists;
+      const livePasses = liveCarStat?.passesCompleted ?? state.careerPlayerPasses;
+
       // Compute Career XP & Objectives
       const xpEarned =
         45 +
         (won ? 40 : drew ? 20 : 10) +
-        state.careerPlayerGoals * 45 +
-        state.careerPlayerAssists * 25 +
-        Math.min(30, state.careerPlayerPasses * 4);
+        liveGoals * 45 +
+        liveAssists * 25 +
+        Math.min(30, livePasses * 4);
 
       let xp = car.xp + xpEarned;
       let level = car.level;
@@ -1189,27 +1792,34 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
         xpNext = Math.round(xpNext * 1.25);
       }
 
-      const matchRating = Math.min(
-        10,
-        Number(
-          (
-            6.3 +
-            (won ? 0.8 : 0.2) +
-            state.careerPlayerGoals * 1.1 +
-            state.careerPlayerAssists * 0.6 +
-            Math.min(0.6, state.careerPlayerPasses * 0.1)
-          ).toFixed(1)
-        )
-      );
+      const matchRating =
+        liveCarStat?.rating ??
+        Math.min(
+          10,
+          Number(
+            (
+              6.3 +
+              (won ? 0.8 : 0.2) +
+              liveGoals * 1.1 +
+              liveAssists * 0.6 +
+              Math.min(0.6, livePasses * 0.1)
+            ).toFixed(1)
+          )
+        );
 
-      const updatedPlayer: FootballPlayer = {
-        ...car.player,
-        goals: car.player.goals + state.careerPlayerGoals,
-        assists: car.player.assists + state.careerPlayerAssists,
-        valueM: Math.round(car.player.valueM + state.careerPlayerGoals * 2 + (won ? 1 : 0)),
-      };
+      const syncedRosterPlayer = clubs[car.clubId]?.roster.find((p) => p.id === car.player.id);
+      const updatedPlayer: FootballPlayer = syncedRosterPlayer
+        ? {
+            ...syncedRosterPlayer,
+            valueM: Math.round(car.player.valueM + liveGoals * 2 + (won ? 1 : 0)),
+          }
+        : {
+            ...car.player,
+            goals: car.player.goals + liveGoals,
+            assists: car.player.assists + liveAssists,
+            valueM: Math.round(car.player.valueM + liveGoals * 2 + (won ? 1 : 0)),
+          };
 
-      // Update player in club roster
       const clubCopy = { ...clubs[car.clubId] };
       clubCopy.roster = clubCopy.roster.map((p) =>
         p.id === updatedPlayer.id ? updatedPlayer : p
@@ -1218,7 +1828,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
       const nextRep = Math.min(
         100,
-        car.reputation + (won ? 4 : 1) + state.careerPlayerGoals * 3
+        car.reputation + (won ? 4 : 1) + liveGoals * 3
       );
 
       // Generate transfer offer if high reputation or every few rounds
@@ -1273,7 +1883,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       if (finishedFirst) {
         AchievementManager.recordStat('futbol_pro', 'fp_league_titles', 1);
       }
-      showToast(`+${xpEarned} XP ganados • Nota del partido: ${matchRating}`);
+      showToast(`+${xpEarned} XP ganados • Nota del partido: ${matchRating.toFixed(1)}`);
       setScreen('CAREER_HUB');
     }
   };
@@ -1839,7 +2449,20 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                 </div>
               </div>
             </div>
-            <div className="text-xl font-black text-amber-400">VS</div>
+            <div className="flex flex-col items-center gap-2">
+              <div className="text-xl font-black text-amber-400">VS</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickRosterClubTab('home');
+                  setShowQuickRostersModal(true);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-sky-300 flex items-center gap-1.5 cursor-pointer"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Ver Plantillas y Estadísticas</span>
+              </button>
+            </div>
             <div className="flex items-center gap-3">
               <div className="text-right">
                 <div className="text-sm font-black text-white">{previewClubs[quickAwayId].name}</div>
@@ -2303,67 +2926,93 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
             return (
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                {/* Player Attributes & Skill Points */}
+                {/* Player Attributes, Radar & Season Stats */}
                 <div className="lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-black text-white uppercase tracking-wide">
-                      Atributos del Jugador
+                      Atributos y Radar Técnico
                     </h3>
                     <span className="text-xs font-bold text-amber-400 tabular-nums">
                       Puntos disponibles: {car.skillPoints}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {statList.map(({ key, label }) => {
-                      const val = car.player.stats[key];
-                      return (
-                        <div
-                          key={key}
-                          className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3"
-                        >
-                          <div className="flex-1 space-y-1">
-                            <div className="flex justify-between text-xs font-bold">
-                              <span className="text-slate-300">{label}</span>
-                              <span className="text-amber-400 tabular-nums">{val}</span>
-                            </div>
-                            <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                              <div
-                                className="h-full bg-amber-400"
-                                style={{ width: `${val}%` }}
-                              />
-                            </div>
-                          </div>
-                          <button
-                            disabled={car.skillPoints <= 0 || val >= 99}
-                            onClick={() => handleCareerUpgradeAttr(key)}
-                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 text-xs font-black cursor-pointer"
+                  <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-center">
+                    <div className="md:col-span-2 rounded-xl bg-slate-950 border border-slate-800 p-3 flex flex-col items-center">
+                      <PlayerRadarChartSvg
+                        stats={car.player.stats}
+                        accentColor={careerClub.accentColor || '#f59e0b'}
+                        size={176}
+                      />
+                      <div className="text-[11px] text-slate-400 font-semibold mt-1 tabular-nums">
+                        {car.player.heightCm ?? 180} cm · {car.player.weightKg ?? 75} kg · Pie {car.player.preferredFoot ?? 'Der'}
+                      </div>
+                    </div>
+                    <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {statList.map(({ key, label }) => {
+                        const val = car.player.stats[key];
+                        return (
+                          <div
+                            key={key}
+                            className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2.5"
                           >
-                            +1
-                          </button>
-                        </div>
-                      );
-                    })}
+                            <div className="flex-1 space-y-1">
+                              <div className="flex justify-between text-xs font-bold">
+                                <span className="text-slate-300">{label}</span>
+                                <span className="text-amber-400 tabular-nums">{val}</span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full bg-amber-400"
+                                  style={{ width: `${val}%` }}
+                                />
+                              </div>
+                            </div>
+                            <button
+                              disabled={car.skillPoints <= 0 || val >= 99}
+                              onClick={() => handleCareerUpgradeAttr(key)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-500 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 text-xs font-black cursor-pointer"
+                            >
+                              +1
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-3 pt-2 border-t border-slate-800 text-center">
-                    <div className="p-2.5 rounded-xl bg-slate-950">
-                      <div className="text-[10px] text-slate-400">Partidos</div>
-                      <div className="text-base font-black text-white tabular-nums">{car.matchesPlayed}</div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-slate-950">
-                      <div className="text-[10px] text-slate-400">Goles</div>
-                      <div className="text-base font-black text-emerald-400 tabular-nums">{car.player.goals}</div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-slate-950">
-                      <div className="text-[10px] text-slate-400">Asistencias</div>
-                      <div className="text-base font-black text-sky-400 tabular-nums">{car.player.assists}</div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-slate-950">
-                      <div className="text-[10px] text-slate-400">Valor €M</div>
-                      <div className="text-base font-black text-amber-400 tabular-nums">€{car.player.valueM}M</div>
-                    </div>
-                  </div>
+                  {(() => {
+                    const cs = getPlayerSeasonStats(car.player);
+                    const passAcc = getPlayerPassAccuracy(car.player);
+                    return (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800 text-center">
+                        <div className="p-2.5 rounded-xl bg-slate-950">
+                          <div className="text-[10px] text-slate-400">Partidos · Min</div>
+                          <div className="text-sm font-black text-white tabular-nums">
+                            {Math.max(car.matchesPlayed, cs.matchesPlayed)} · {cs.minutesPlayed}&apos;
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950">
+                          <div className="text-[10px] text-slate-400">Goles · Asist.</div>
+                          <div className="text-sm font-black text-emerald-400 tabular-nums">
+                            {cs.goals}G · {cs.assists}A
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950">
+                          <div className="text-[10px] text-slate-400">Remates · % Pases</div>
+                          <div className="text-sm font-black text-sky-400 tabular-nums">
+                            {cs.shots} ({cs.shotsOnTarget}) · {passAcc}%
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950">
+                          <div className="text-[10px] text-slate-400">Nota Media · MVP</div>
+                          <div className="text-sm font-black text-amber-400 tabular-nums">
+                            {car.matchRatingAvg.toFixed(1)} · ★{cs.mvpCount}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Next Match Card */}
@@ -2901,157 +3550,291 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             };
 
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
-                {/* Tactical Pitch Visualizer */}
-                <div className="lg:col-span-3 rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex gap-1.5">
-                      {(['4-3-3', '4-4-2', '3-5-2', '4-2-3-1'] as FormationId[]).map((f) => (
-                        <button
-                          key={f}
-                          onClick={() => updateClub((c) => ({ ...c, formation: f }))}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer ${
-                            managerClub.formation === f
-                              ? 'bg-emerald-500 text-slate-950'
-                              : 'bg-slate-950 text-slate-400 border border-slate-800'
-                          }`}
-                        >
-                          {f}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex gap-1.5">
-                      {(Object.keys(TACTIC_META) as TacticStyle[]).map((tac) => (
-                        <button
-                          key={tac}
-                          onClick={() => updateClub((c) => ({ ...c, tactic: tac }))}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
-                            managerClub.tactic === tac
-                              ? 'bg-sky-600 text-white'
-                              : 'bg-slate-950 text-slate-400 border border-slate-800'
-                          }`}
-                        >
-                          {TACTIC_META[tac].label}
-                        </button>
-                      ))}
-                    </div>
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={() => setManagerSquadView('campo')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        managerSquadView === 'campo'
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-slate-900 text-slate-300 border border-slate-800'
+                      }`}
+                    >
+                      Pizarra Táctica
+                    </button>
+                    <button
+                      onClick={() => setManagerSquadView('tabla')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                        managerSquadView === 'tabla'
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-900 text-slate-300 border border-slate-800'
+                      }`}
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Estadísticas de Plantilla (18)</span>
+                    </button>
                   </div>
+                  <span className="text-[11px] text-slate-400">
+                    Haz clic en cualquier jugador para inspeccionar su radar y estadísticas completas
+                  </span>
+                </div>
 
-                  {/* Visual Green Pitch with mowed stripes, penalty boxes & 11 Starter Pins */}
-                  <div className="relative w-full h-80 rounded-xl bg-[repeating-linear-gradient(90deg,#166534_0px,#166534_40px,#15803d_40px,#15803d_80px)] border-2 border-emerald-300/60 overflow-hidden shadow-inner">
-                    <div className="absolute inset-x-0 top-1/2 h-px bg-white/40" />
-                    <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-24 h-24 rounded-full border border-white/40" />
-                    <div className="absolute left-0 top-1/2 -translate-y-1/2 w-14 h-36 border border-l-0 border-white/40" />
-                    <div className="absolute right-0 top-1/2 -translate-y-1/2 w-14 h-36 border border-r-0 border-white/40" />
-                    {slots.map((slot, idx) => {
-                      const p = starters[idx];
-                      if (!p) return null;
-                      const isSelected = swapStarterIdx === idx;
-                      return (
-                        <button
-                          key={`${p.id}-${idx}`}
-                          onClick={() => handleSwapSlot(idx)}
-                          style={{
-                            left: `${slot.xNorm * 100}%`,
-                            top: `${slot.yNorm * 100}%`,
-                          }}
-                          className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-pointer transition ${
-                            isSelected ? 'scale-115 z-20' : 'hover:scale-110 z-10'
-                          }`}
-                        >
-                          <div
-                            className={`w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-black border-2 shadow ${
-                              isSelected
-                                ? 'bg-amber-400 text-slate-950 border-white'
-                                : idx === 0
-                                ? 'bg-emerald-400 text-slate-950 border-slate-900'
-                                : 'bg-slate-950 text-white border-emerald-300'
-                            }`}
-                          >
-                            {p.number}
-                          </div>
-                          <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-950/85 text-[9.5px] font-bold text-white whitespace-nowrap">
-                            {p.name.split(' ')[0]} · {p.ovr}
-                          </span>
-                        </button>
-                      );
-                    })}
+                {managerSquadView === 'tabla' ? (
+                  <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 overflow-x-auto">
+                    <table className="w-full text-xs text-left tabular-nums">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-2 pr-2">Rol</th>
+                          <th className="py-2">Jugador</th>
+                          <th className="py-2 text-center">OVR</th>
+                          <th className="py-2 text-center">PJ</th>
+                          <th className="py-2 text-center">Min</th>
+                          <th className="py-2 text-center">G</th>
+                          <th className="py-2 text-center">A</th>
+                          <th className="py-2 text-center">Rem</th>
+                          <th className="py-2 text-center">Pas%</th>
+                          <th className="py-2 text-center">Rob</th>
+                          <th className="py-2 text-center">Par</th>
+                          <th className="py-2 text-center">Tarj</th>
+                          <th className="py-2 text-right">Nota</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {managerClub.roster.map((p, idx) => {
+                          const s = getPlayerSeasonStats(p);
+                          const passAcc = getPlayerPassAccuracy(p);
+                          const avgRat = getPlayerAvgRating(p);
+                          return (
+                            <tr
+                              key={p.id}
+                              onClick={() => setInspectedPlayer({ player: p, club: managerClub })}
+                              className="border-b border-slate-800/60 hover:bg-slate-800/50 cursor-pointer"
+                            >
+                              <td className="py-2 pr-2">
+                                <span
+                                  className={`text-[10px] font-black ${
+                                    idx < 11 ? 'text-emerald-400' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {idx < 11 ? 'TIT' : 'SUP'}
+                                </span>
+                              </td>
+                              <td className="py-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-amber-400 font-black w-5">#{p.number}</span>
+                                  <span className="font-bold text-white">{p.name}</span>
+                                  <span className="text-[10px] text-sky-400 font-bold">{p.pos}</span>
+                                </div>
+                              </td>
+                              <td className="py-2 text-center font-black text-emerald-400">{p.ovr}</td>
+                              <td className="py-2 text-center text-slate-300">{s.matchesPlayed}</td>
+                              <td className="py-2 text-center text-slate-400">{s.minutesPlayed}&apos;</td>
+                              <td className="py-2 text-center font-bold text-emerald-400">{s.goals}</td>
+                              <td className="py-2 text-center font-bold text-sky-400">{s.assists}</td>
+                              <td className="py-2 text-center text-slate-300">{s.shots}</td>
+                              <td className="py-2 text-center text-slate-300">
+                                {s.passesAttempted > 0 ? `${passAcc}%` : '-'}
+                              </td>
+                              <td className="py-2 text-center text-slate-300">
+                                {s.tackles + s.interceptions}
+                              </td>
+                              <td className="py-2 text-center text-amber-300">{s.saves}</td>
+                              <td className="py-2 text-center text-slate-300">
+                                {s.yellowCards}🟨 {s.redCards > 0 ? `${s.redCards}🟥` : ''}
+                              </td>
+                              <td className="py-2 text-right font-black text-amber-400">
+                                {avgRat > 0 ? avgRat.toFixed(1) : '-'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
-                  <p className="text-[11px] text-slate-400">
-                    Haz clic en dos jugadores (titular o suplente) para intercambiar sus puestos en la alineación.
-                  </p>
-
-                  {swapStarterIdx !== null && managerClub.roster[swapStarterIdx] && (() => {
-                    const sel = managerClub.roster[swapStarterIdx];
-                    return (
-                      <div className="rounded-xl bg-slate-950 border border-amber-500/40 p-3 flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <div className="text-xs font-black text-white">
-                            #{sel.number} {sel.name}{' '}
-                            <span className="text-amber-400">({sel.pos} · OVR {sel.ovr})</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 tabular-nums">
-                            {sel.age} años · {sel.heightCm ?? 180} cm{sel.weightKg ? ` · ${sel.weightKg} kg` : ''} · Pie {sel.preferredFoot ?? 'Der'}
-                            {sel.trait ? ` · ${sel.trait}` : ''} · €{sel.valueM}M · Energía {sel.stamina}%
-                          </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+                    {/* Tactical Pitch Visualizer */}
+                    <div className="lg:col-span-3 rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex gap-1.5">
+                          {(['4-3-3', '4-4-2', '3-5-2', '4-2-3-1'] as FormationId[]).map((f) => (
+                            <button
+                              key={f}
+                              onClick={() => updateClub((c) => ({ ...c, formation: f }))}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer ${
+                                managerClub.formation === f
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-slate-950 text-slate-400 border border-slate-800'
+                              }`}
+                            >
+                              {f}
+                            </button>
+                          ))}
                         </div>
-                        <div className="flex flex-wrap gap-2 text-[10.5px] font-bold text-slate-300 tabular-nums">
-                          <span>RIT {sel.stats.pac}</span>
-                          <span>TIR {sel.stats.sho}</span>
-                          <span>PAS {sel.stats.pas}</span>
-                          <span>REG {sel.stats.dri}</span>
-                          <span>DEF {sel.stats.def}</span>
-                          <span>FÍS {sel.stats.phy}</span>
+
+                        <div className="flex gap-1.5">
+                          {(Object.keys(TACTIC_META) as TacticStyle[]).map((tac) => (
+                            <button
+                              key={tac}
+                              onClick={() => updateClub((c) => ({ ...c, tactic: tac }))}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                                managerClub.tactic === tac
+                                  ? 'bg-sky-600 text-white'
+                                  : 'bg-slate-950 text-slate-400 border border-slate-800'
+                              }`}
+                            >
+                              {TACTIC_META[tac].label}
+                            </button>
+                          ))}
                         </div>
                       </div>
-                    );
-                  })()}
-                </div>
 
-                {/* Bench & Roster List */}
-                <div className="lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3 max-h-[470px] overflow-y-auto">
-                  <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                    Suplentes y Reservas ({bench.length})
-                  </div>
-                  <div className="space-y-2">
-                    {bench.map((p, bIdx) => {
-                      const rosterIdx = 11 + bIdx;
-                      const isSel = swapStarterIdx === rosterIdx;
-                      return (
-                        <button
-                          key={`${p.id}-${bIdx}`}
-                          onClick={() => handleSwapSlot(rosterIdx)}
-                          className={`w-full p-2.5 rounded-xl border flex items-center justify-between text-left cursor-pointer ${
-                            isSel
-                              ? 'bg-amber-950/50 border-amber-400'
-                              : 'bg-slate-950 border-slate-800 hover:border-slate-600'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <span className="w-8 text-center text-[11px] font-black text-sky-400">
-                              {p.pos}
-                            </span>
-                            <div>
-                              <div className="text-xs font-bold text-white">
-                                #{p.number} {p.name}
+                      {/* Visual Green Pitch with mowed stripes, penalty boxes & 11 Starter Pins */}
+                      <div className="relative w-full h-80 rounded-xl bg-[repeating-linear-gradient(90deg,#166534_0px,#166534_40px,#15803d_40px,#15803d_80px)] border-2 border-emerald-300/60 overflow-hidden shadow-inner">
+                        <div className="absolute inset-x-0 top-1/2 h-px bg-white/40" />
+                        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-24 h-24 rounded-full border border-white/40" />
+                        <div className="absolute left-0 top-1/2 -translate-y-1/2 w-14 h-36 border border-l-0 border-white/40" />
+                        <div className="absolute right-0 top-1/2 -translate-y-1/2 w-14 h-36 border border-r-0 border-white/40" />
+                        {slots.map((slot, idx) => {
+                          const p = starters[idx];
+                          if (!p) return null;
+                          const isSelected = swapStarterIdx === idx;
+                          return (
+                            <button
+                              key={`${p.id}-${idx}`}
+                              onClick={() => handleSwapSlot(idx)}
+                              style={{
+                                left: `${slot.xNorm * 100}%`,
+                                top: `${slot.yNorm * 100}%`,
+                              }}
+                              className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-pointer transition ${
+                                isSelected ? 'scale-115 z-20' : 'hover:scale-110 z-10'
+                              }`}
+                            >
+                              <div
+                                className={`w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-black border-2 shadow ${
+                                  isSelected
+                                    ? 'bg-amber-400 text-slate-950 border-white'
+                                    : idx === 0
+                                    ? 'bg-emerald-400 text-slate-950 border-slate-900'
+                                    : 'bg-slate-950 text-white border-emerald-300'
+                                }`}
+                              >
+                                {p.number}
                               </div>
-                              <div className="text-[10px] text-slate-400 tabular-nums">
-                                Rit {p.stats.pac} · Tir {p.stats.sho} · Pas {p.stats.pas} · Energía {p.stamina}%
+                              <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-950/85 text-[9.5px] font-bold text-white whitespace-nowrap">
+                                {p.name.split(' ')[0]} · {p.ovr}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Haz clic en dos jugadores (titular o suplente) para intercambiar sus puestos en la alineación.
+                      </p>
+
+                      {swapStarterIdx !== null && managerClub.roster[swapStarterIdx] && (() => {
+                        const sel = managerClub.roster[swapStarterIdx];
+                        const ss = getPlayerSeasonStats(sel);
+                        const avgR = getPlayerAvgRating(sel);
+                        return (
+                          <div className="rounded-xl bg-slate-950 border border-amber-500/40 p-3 flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="text-xs font-black text-white">
+                                #{sel.number} {sel.name}{' '}
+                                <span className="text-amber-400">({sel.pos} · OVR {sel.ovr})</span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 tabular-nums">
+                                {sel.age} años · {sel.heightCm ?? 180} cm{sel.weightKg ? ` · ${sel.weightKg} kg` : ''} · Pie {sel.preferredFoot ?? 'Der'}
+                                {sel.trait ? ` · ${sel.trait}` : ''} · {ss.matchesPlayed} PJ · {ss.goals}G {ss.assists}A
+                                {avgR > 0 ? ` · Nota ${avgR.toFixed(1)}` : ''}
                               </div>
                             </div>
+                            <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-bold text-slate-300 tabular-nums">
+                              <span>RIT {sel.stats.pac}</span>
+                              <span>TIR {sel.stats.sho}</span>
+                              <span>PAS {sel.stats.pas}</span>
+                              <span>REG {sel.stats.dri}</span>
+                              <span>DEF {sel.stats.def}</span>
+                              <span>FÍS {sel.stats.phy}</span>
+                              <button
+                                type="button"
+                                onClick={() => setInspectedPlayer({ player: sel, club: managerClub })}
+                                className="ml-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>Ficha y Radar</span>
+                              </button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-black text-emerald-400 tabular-nums">
-                              {p.ovr}
-                            </span>
-                            <ArrowLeftRight className="w-3.5 h-3.5 text-slate-500" />
-                          </div>
-                        </button>
-                      );
-                    })}
+                        );
+                      })()}
+                    </div>
+
+                    {/* Bench & Roster List */}
+                    <div className="lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3 max-h-[470px] overflow-y-auto">
+                      <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                        Suplentes y Reservas ({bench.length})
+                      </div>
+                      <div className="space-y-2">
+                        {bench.map((p, bIdx) => {
+                          const rosterIdx = 11 + bIdx;
+                          const isSel = swapStarterIdx === rosterIdx;
+                          const bs = getPlayerSeasonStats(p);
+                          return (
+                            <div
+                              key={`${p.id}-${bIdx}`}
+                              className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                                isSel
+                                  ? 'bg-amber-950/50 border-amber-400'
+                                  : 'bg-slate-950 border-slate-800 hover:border-slate-600'
+                              }`}
+                            >
+                              <button
+                                onClick={() => handleSwapSlot(rosterIdx)}
+                                className="flex-1 flex items-center gap-2.5 text-left cursor-pointer"
+                              >
+                                <span className="w-8 text-center text-[11px] font-black text-sky-400">
+                                  {p.pos}
+                                </span>
+                                <div>
+                                  <div className="text-xs font-bold text-white">
+                                    #{p.number} {p.name}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 tabular-nums">
+                                    {bs.matchesPlayed} PJ · {bs.goals}G {bs.assists}A · Rit {p.stats.pac} · Tir {p.stats.sho} · Energía {p.stamina}%
+                                  </div>
+                                </div>
+                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="text-xs font-black text-emerald-400 tabular-nums">
+                                  {p.ovr}
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Ver estadísticas y radar"
+                                  onClick={() => setInspectedPlayer({ player: p, club: managerClub })}
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-400 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Intercambiar puesto"
+                                  onClick={() => handleSwapSlot(rosterIdx)}
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-400 cursor-pointer"
+                                >
+                                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             );
           })()}
@@ -3159,22 +3942,32 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                         key={`${p.id}-${idx}`}
                         className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
                       >
-                        <div>
-                          <div className="text-xs font-bold text-white">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
                             <span className="text-sky-400 mr-1.5">{p.pos}</span>
                             {p.name}
                           </div>
                           <div className="text-[10px] text-slate-400 tabular-nums">
                             OVR {p.ovr} · {p.age} años · {p.heightCm ?? 180} cm{p.weightKg ? ` · ${p.weightKg} kg` : ''} · Pie {p.preferredFoot ?? 'Der'}
-                            {p.trait ? ` · ${p.trait}` : ''} · Rit {p.stats.pac} · Tir {p.stats.sho}
+                            {p.trait ? ` · ${p.trait}` : ''}
                           </div>
                         </div>
-                        <button
-                          onClick={() => handleBuyPlayer(p)}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black tabular-nums cursor-pointer shrink-0"
-                        >
-                          €{p.valueM}M
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            title="Ver ficha y radar"
+                            onClick={() => setInspectedPlayer({ player: p })}
+                            className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-400 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleBuyPlayer(p)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black tabular-nums cursor-pointer"
+                          >
+                            €{p.valueM}M
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -4391,7 +5184,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           })()}
 
           {/* HALFTIME LOCKER-ROOM MODAL */}
-          {hudSnapshot.phase === 'halftime' && !showMatchSettings && (() => {
+          {hudSnapshot.phase === 'halftime' && !showMatchSettings && !multiplayerClient.isInActiveMatch('futbol_pro') && (() => {
             const mState = matchStateRef.current!;
             const st = mState.stats;
             const totalPoss = Math.max(1, st.homePossessionFrames + st.awayPossessionFrames);
@@ -4431,29 +5224,79 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                     </div>
                   </div>
 
-                  {/* 1st Half Quick Stats */}
-                  <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1.5 text-xs tabular-nums">
-                    <div className="flex justify-between">
-                      <span className="font-bold text-emerald-400">{homePossPct}%</span>
-                      <span className="text-slate-400">Posesión (1ª Parte)</span>
-                      <span className="font-bold text-rose-400">{100 - homePossPct}%</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeShots} ({st.homeShotsOnTarget})</span>
-                      <span className="text-slate-400">Remates (A Puerta)</span>
-                      <span className="font-bold text-white">{st.awayShots} ({st.awayShotsOnTarget})</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeCorners}</span>
-                      <span className="text-slate-400">Córneres</span>
-                      <span className="font-bold text-white">{st.awayCorners}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeSaves}</span>
-                      <span className="text-slate-400">Paradas del Portero</span>
-                      <span className="font-bold text-white">{st.awaySaves}</span>
-                    </div>
+                  {/* 1st Half Quick Stats + Toggleable Player Ratings */}
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Estadísticas del 1er Tiempo
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setHalftimeStatsOpen((v) => !v)}
+                      className="text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>{halftimeStatsOpen ? 'Ver Resumen' : 'Ver Notas por Jugador'}</span>
+                    </button>
                   </div>
+
+                  {halftimeStatsOpen ? (
+                    <div className="space-y-2">
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSummaryTeamTab('home')}
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                            summaryTeamTab === 'home'
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-950 text-slate-300 border border-slate-800'
+                          }`}
+                        >
+                          {mState.homeClub.shortName}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSummaryTeamTab('away')}
+                          className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                            summaryTeamTab === 'away'
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-slate-950 text-slate-300 border border-slate-800'
+                          }`}
+                        >
+                          {mState.awayClub.shortName}
+                        </button>
+                      </div>
+                      <MatchPlayerStatsTable
+                        statsList={(Object.values(mState.playerStats) as PlayerLiveMatchStats[]).filter(
+                          (s) => s.team === summaryTeamTab
+                        )}
+                        mvpPlayerId={mState.mvpPlayerId}
+                        club={summaryTeamTab === 'home' ? mState.homeClub : mState.awayClub}
+                      />
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1.5 text-xs tabular-nums">
+                      <div className="flex justify-between">
+                        <span className="font-bold text-emerald-400">{homePossPct}%</span>
+                        <span className="text-slate-400">Posesión (1ª Parte)</span>
+                        <span className="font-bold text-rose-400">{100 - homePossPct}%</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="font-bold text-white">{st.homeShots} ({st.homeShotsOnTarget})</span>
+                        <span className="text-slate-400">Remates (A Puerta)</span>
+                        <span className="font-bold text-white">{st.awayShots} ({st.awayShotsOnTarget})</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="font-bold text-white">{st.homeCorners}</span>
+                        <span className="text-slate-400">Córneres</span>
+                        <span className="font-bold text-white">{st.awayCorners}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="font-bold text-white">{st.homeSaves}</span>
+                        <span className="text-slate-400">Paradas del Portero</span>
+                        <span className="font-bold text-white">{st.awaySaves}</span>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Locker Room Team Talk */}
                   <div className="space-y-2">
@@ -4621,32 +5464,22 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           })()}
 
           {/* FULL-TIME MATCH SUMMARY MODAL */}
-          {hudSnapshot.phase === 'fulltime' && (() => {
+          {hudSnapshot.phase === 'fulltime' && !matchStateRef.current?.isOnlineMatch && (() => {
             const mState = matchStateRef.current!;
             const st = mState.stats;
             const totalPoss = Math.max(1, st.homePossessionFrames + st.awayPossessionFrames);
             const homePossPct = Math.round((st.homePossessionFrames / totalPoss) * 100);
 
-            const scoreMap = new Map<string, { name: string; pts: number }>();
-            mState.goals.forEach((g) => {
-              const prev = scoreMap.get(g.scorerId) ?? { name: g.scorerName, pts: 0 };
-              scoreMap.set(g.scorerId, { name: g.scorerName, pts: prev.pts + 3 });
-              if (g.assisterName) {
-                const aKey = `ast-${g.assisterName}`;
-                const aPrev = scoreMap.get(aKey) ?? { name: g.assisterName, pts: 0 };
-                scoreMap.set(aKey, { name: g.assisterName, pts: aPrev.pts + 1.5 });
-              }
-            });
-            const mvpEntry = Array.from(scoreMap.values()).sort((a, b) => b.pts - a.pts)[0];
+            const mvpStat = mState.mvpPlayerId ? mState.playerStats[mState.mvpPlayerId] : null;
             const fallbackMvp =
               mState.homeScore >= mState.awayScore
                 ? mState.homeClub.roster[9]?.name ?? mState.homeClub.roster[0].name
                 : mState.awayClub.roster[9]?.name ?? mState.awayClub.roster[0].name;
-            const mvpName = mvpEntry?.name ?? fallbackMvp;
+            const mvpName = mvpStat?.name ?? fallbackMvp;
 
             return (
               <div className="absolute inset-0 z-40 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <div className="bg-slate-900 border border-amber-500/50 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+                <div className="bg-slate-900 border border-amber-500/50 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
                   <div className="text-center space-y-1">
                     <div className="text-xs font-bold uppercase tracking-widest text-amber-400">
                       {mState.forfeitedBy
@@ -4682,94 +5515,164 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       </div>
                     )}
 
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-xs font-bold text-amber-300">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-xs font-bold text-amber-300 tabular-nums">
                       <Award className="w-3.5 h-3.5" />
-                      <span>MVP del Partido: {mvpName}</span>
+                      <span>
+                        MVP del Partido: {mvpName}
+                        {mvpStat ? ` (Nota ${mvpStat.rating.toFixed(1)})` : ''}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Goal Timeline */}
-                  <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-1.5">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Cronología de Goles
-                    </div>
-                    {mState.goals.length === 0 ? (
-                      <div className="text-xs text-slate-500 text-center py-1">
-                        Sin goles — Duelo táctico cerrado
+                  {/* Summary Tabs */}
+                  <div className="flex gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setSummaryModalTab('resumen')}
+                      className={`flex-1 py-2 rounded-lg text-xs font-black cursor-pointer transition ${
+                        summaryModalTab === 'resumen'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Resumen del Partido
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSummaryModalTab('jugadores')}
+                      className={`flex-1 py-2 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                        summaryModalTab === 'jugadores'
+                          ? 'bg-sky-600 text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Estadísticas por Jugador</span>
+                    </button>
+                  </div>
+
+                  {summaryModalTab === 'jugadores' ? (
+                    <div className="space-y-3">
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSummaryTeamTab('home')}
+                          className={`flex-1 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-2 cursor-pointer border ${
+                            summaryTeamTab === 'home'
+                              ? 'bg-emerald-950/60 border-emerald-400 text-emerald-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          <ClubCrestSvg club={mState.homeClub} size={18} />
+                          <span>{mState.homeClub.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSummaryTeamTab('away')}
+                          className={`flex-1 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-2 cursor-pointer border ${
+                            summaryTeamTab === 'away'
+                              ? 'bg-rose-950/60 border-rose-400 text-rose-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          <ClubCrestSvg club={mState.awayClub} size={18} />
+                          <span>{mState.awayClub.name}</span>
+                        </button>
                       </div>
-                    ) : (
-                      <div className="space-y-1 max-h-24 overflow-y-auto text-xs">
-                        {mState.goals.map((g, i) => (
-                          <div
-                            key={`${g.minute}-${g.scorerId}-${i}`}
-                            className={`flex items-center justify-between gap-2 ${
-                              g.team === 'home' ? 'text-emerald-300' : 'text-rose-300'
-                            }`}
-                          >
-                            <span className="font-bold">
-                              ⚽ {g.minute}&apos; {g.scorerName}
-                              {g.isPenalty ? ' (P)' : ''}
-                              {g.assisterName ? (
-                                <span className="text-slate-400 font-normal">
-                                  {' '}
-                                  (Asist. {g.assisterName.split(' ')[0]})
-                                </span>
-                              ) : null}
-                            </span>
-                            <span className="text-[10px] font-black text-slate-400">
-                              {g.team === 'home'
-                                ? mState.homeClub.shortName
-                                : mState.awayClub.shortName}
-                            </span>
+                      <MatchPlayerStatsTable
+                        statsList={(Object.values(mState.playerStats) as PlayerLiveMatchStats[]).filter(
+                          (s) => s.team === summaryTeamTab
+                        )}
+                        mvpPlayerId={mState.mvpPlayerId}
+                        club={summaryTeamTab === 'home' ? mState.homeClub : mState.awayClub}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      {/* Goal Timeline */}
+                      <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Cronología de Goles
+                        </div>
+                        {mState.goals.length === 0 ? (
+                          <div className="text-xs text-slate-500 text-center py-1">
+                            Sin goles — Duelo táctico cerrado
                           </div>
-                        ))}
+                        ) : (
+                          <div className="space-y-1 max-h-24 overflow-y-auto text-xs">
+                            {mState.goals.map((g, i) => (
+                              <div
+                                key={`${g.minute}-${g.scorerId}-${i}`}
+                                className={`flex items-center justify-between gap-2 ${
+                                  g.team === 'home' ? 'text-emerald-300' : 'text-rose-300'
+                                }`}
+                              >
+                                <span className="font-bold">
+                                  ⚽ {g.minute}&apos; {g.scorerName}
+                                  {g.isPenalty ? ' (P)' : ''}
+                                  {g.assisterName ? (
+                                    <span className="text-slate-400 font-normal">
+                                      {' '}
+                                      (Asist. {g.assisterName.split(' ')[0]})
+                                    </span>
+                                  ) : null}
+                                </span>
+                                <span className="text-[10px] font-black text-slate-400">
+                                  {g.team === 'home'
+                                    ? mState.homeClub.shortName
+                                    : mState.awayClub.shortName}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
 
-                  {/* Stats Summary */}
-                  <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-1.5 text-xs tabular-nums">
-                    <div className="flex justify-between">
-                      <span className="font-bold text-emerald-400">{homePossPct}%</span>
-                      <span className="text-slate-400">Posesión</span>
-                      <span className="font-bold text-rose-400">{100 - homePossPct}%</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeShots} ({st.homeShotsOnTarget})</span>
-                      <span className="text-slate-400">Remates (A Puerta)</span>
-                      <span className="font-bold text-white">{st.awayShots} ({st.awayShotsOnTarget})</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeCorners}</span>
-                      <span className="text-slate-400">Córneres</span>
-                      <span className="font-bold text-white">{st.awayCorners}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeOffsides}</span>
-                      <span className="text-slate-400">Fueras de Juego</span>
-                      <span className="font-bold text-white">{st.awayOffsides}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeFreeKicks} / {st.homePenalties}</span>
-                      <span className="text-slate-400">Tiros Libres / Penaltis</span>
-                      <span className="font-bold text-white">{st.awayFreeKicks} / {st.awayPenalties}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeSaves}</span>
-                      <span className="text-slate-400">Paradas del Portero</span>
-                      <span className="font-bold text-white">{st.awaySaves}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-white">{st.homeFouls} / {st.homeYellowCards}🟨 {st.homeRedCards}🟥</span>
-                      <span className="text-slate-400">Faltas / Tarjetas</span>
-                      <span className="font-bold text-white">{st.awayFouls} / {st.awayYellowCards}🟨 {st.awayRedCards}🟥</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-bold text-rose-300">{st.homeInjuries}</span>
-                      <span className="text-slate-400">Lesiones</span>
-                      <span className="font-bold text-rose-300">{st.awayInjuries}</span>
-                    </div>
-                  </div>
+                      {/* Stats Summary */}
+                      <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-1.5 text-xs tabular-nums">
+                        <div className="flex justify-between">
+                          <span className="font-bold text-emerald-400">{homePossPct}%</span>
+                          <span className="text-slate-400">Posesión</span>
+                          <span className="font-bold text-rose-400">{100 - homePossPct}%</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-bold text-white">{st.homeShots} ({st.homeShotsOnTarget})</span>
+                          <span className="text-slate-400">Remates (A Puerta)</span>
+                          <span className="font-bold text-white">{st.awayShots} ({st.awayShotsOnTarget})</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-bold text-white">{st.homeCorners}</span>
+                          <span className="text-slate-400">Córneres</span>
+                          <span className="font-bold text-white">{st.awayCorners}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-bold text-white">{st.homeOffsides}</span>
+                          <span className="text-slate-400">Fueras de Juego</span>
+                          <span className="font-bold text-white">{st.awayOffsides}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-bold text-white">{st.homeFreeKicks} / {st.homePenalties}</span>
+                          <span className="text-slate-400">Tiros Libres / Penaltis</span>
+                          <span className="font-bold text-white">{st.awayFreeKicks} / {st.awayPenalties}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-bold text-white">{st.homeSaves}</span>
+                          <span className="text-slate-400">Paradas del Portero</span>
+                          <span className="font-bold text-white">{st.awaySaves}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-bold text-white">{st.homeFouls} / {st.homeYellowCards}🟨 {st.homeRedCards}🟥</span>
+                          <span className="text-slate-400">Faltas / Tarjetas</span>
+                          <span className="font-bold text-white">{st.awayFouls} / {st.awayYellowCards}🟨 {st.awayRedCards}🟥</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-bold text-rose-300">{st.homeInjuries}</span>
+                          <span className="text-slate-400">Lesiones</span>
+                          <span className="font-bold text-rose-300">{st.awayInjuries}</span>
+                        </div>
+                      </div>
+                    </>
+                  )}
 
                   {matchUnlockedAchievements.length > 0 && (
                     <div className="rounded-xl bg-amber-950/35 border border-amber-400/50 p-3 space-y-2">
@@ -5008,6 +5911,217 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           </div>
         );
       })()}
+
+      {/* QUICK MATCH ROSTER & PLAYER STATS INSPECTOR MODAL */}
+      {showQuickRostersModal && (() => {
+        const activeClub =
+          quickRosterClubTab === 'home' ? previewClubs[quickHomeId] : previewClubs[quickAwayId];
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/88 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-sky-500/50 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-2xl max-h-[88dvh] flex flex-col">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <BarChart3 className="w-5 h-5 text-sky-400" />
+                  <div>
+                    <h3 className="text-base font-black text-white">Plantillas y Estadísticas</h3>
+                    <p className="text-[11px] text-slate-400">
+                      Selecciona cualquier jugador para ver su ficha física, atributos y gráfico radar
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowQuickRostersModal(false)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickRosterClubTab('home')}
+                  className={`flex-1 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-2 cursor-pointer border ${
+                    quickRosterClubTab === 'home'
+                      ? 'bg-emerald-950/60 border-emerald-400 text-emerald-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <ClubCrestSvg club={previewClubs[quickHomeId]} size={20} />
+                  <span>{previewClubs[quickHomeId].name} (Local)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickRosterClubTab('away')}
+                  className={`flex-1 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-2 cursor-pointer border ${
+                    quickRosterClubTab === 'away'
+                      ? 'bg-rose-950/60 border-rose-400 text-rose-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <ClubCrestSvg club={previewClubs[quickAwayId]} size={20} />
+                  <span>{previewClubs[quickAwayId].name} (Visitante)</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 overflow-y-auto pr-1">
+                {activeClub.roster.map((p, idx) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setInspectedPlayer({ player: p, club: activeClub })}
+                    className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-sky-400 flex items-center justify-between gap-2 text-left cursor-pointer transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">
+                        <span className="text-amber-400 mr-1.5 tabular-nums">#{p.number}</span>
+                        {p.name}
+                      </div>
+                      <div className="text-[10px] text-slate-400 tabular-nums">
+                        {idx < 11 ? 'Titular' : 'Suplente'} · {p.pos} · {p.heightCm ?? 180} cm · RIT {p.stats.pac} · TIR {p.stats.sho} · PAS {p.stats.pas}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs font-black text-emerald-400 tabular-nums">
+                        {p.ovr}
+                      </span>
+                      <Eye className="w-3.5 h-3.5 text-sky-400" />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* PLAYER FULL STATS & HEXAGONAL RADAR MODAL */}
+      {inspectedPlayer && (() => {
+        const p = inspectedPlayer.player;
+        const club = inspectedPlayer.club;
+        const ps = getPlayerSeasonStats(p);
+        const avgRat = getPlayerAvgRating(p);
+        const passAcc = getPlayerPassAccuracy(p);
+        const attrRows: Array<{ key: keyof PlayerAttributes; label: string; color: string }> = [
+          { key: 'pac', label: 'Ritmo', color: 'bg-emerald-400' },
+          { key: 'sho', label: 'Tiro', color: 'bg-amber-400' },
+          { key: 'pas', label: 'Pase', color: 'bg-sky-400' },
+          { key: 'dri', label: 'Regate', color: 'bg-violet-400' },
+          { key: 'def', label: 'Defensa', color: 'bg-cyan-400' },
+          { key: 'phy', label: 'Físico', color: 'bg-rose-400' },
+        ];
+        return (
+          <div className="fixed inset-0 z-[60] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-amber-500/50 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-3">
+                  {club ? (
+                    <JerseyPreviewSvg club={club} number={p.number} size={56} />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-slate-950 border border-slate-700 flex items-center justify-center font-black text-amber-400 text-lg tabular-nums">
+                      #{p.number}
+                    </div>
+                  )}
+                  <div>
+                    <div className="flex items-center gap-2">
+                      {club && <ClubCrestSvg club={club} size={22} />}
+                      <h3 className="text-base sm:text-lg font-black text-white">
+                        #{p.number} {p.name}
+                      </h3>
+                      <span className="text-xs font-black text-emerald-400 tabular-nums">
+                        OVR {p.ovr}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 tabular-nums mt-0.5">
+                      {p.pos} · {p.age} años · {p.heightCm ?? 180} cm
+                      {p.weightKg ? ` · ${p.weightKg} kg` : ''} · Pie {p.preferredFoot ?? 'Der'}
+                      {p.trait ? ` · ${p.trait}` : ''} · €{p.valueM}M
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setInspectedPlayer(null)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+                <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 flex flex-col items-center">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                    Radar Técnico
+                  </div>
+                  <PlayerRadarChartSvg
+                    stats={p.stats}
+                    accentColor={club?.accentColor && club.accentColor !== '#0f172a' ? club.accentColor : '#10b981'}
+                    size={196}
+                  />
+                </div>
+
+                <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Desglose de Atributos
+                  </div>
+                  {attrRows.map((ar) => (
+                    <div key={ar.key} className="space-y-1">
+                      <div className="flex justify-between text-xs font-bold tabular-nums">
+                        <span className="text-slate-300">{ar.label}</span>
+                        <span className="text-white">{p.stats[ar.key]}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full ${ar.color}`}
+                          style={{ width: `${p.stats[ar.key]}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-amber-400">
+                    Estadísticas Acumuladas en Liga
+                  </span>
+                  <span className="text-xs font-black text-emerald-400 tabular-nums">
+                    Nota Media: {avgRat > 0 ? avgRat.toFixed(1) : 'Sin datos'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center tabular-nums">
+                  {[
+                    ['Partidos', `${ps.matchesPlayed}`],
+                    ['Minutos', `${ps.minutesPlayed}'`],
+                    ['Goles', `${ps.goals}`],
+                    ['Asistencias', `${ps.assists}`],
+                    ['Remates', `${ps.shots} (${ps.shotsOnTarget})`],
+                    ['% Pases', ps.passesAttempted > 0 ? `${passAcc}%` : '-'],
+                    ['Robos', `${ps.tackles}`],
+                    ['Intercep.', `${ps.interceptions}`],
+                    ['Paradas', `${ps.saves}`],
+                    ['Imbatido', `${ps.cleanSheets}`],
+                    ['Tarjetas', `${ps.yellowCards}🟨 ${ps.redCards}🟥`],
+                    ['Premios MVP', `★${ps.mvpCount}`],
+                  ].map(([lbl, val]) => (
+                    <div key={lbl} className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                      <div className="text-[10px] text-slate-400">{lbl}</div>
+                      <div className="text-xs font-black text-white mt-0.5">{val}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                onClick={() => setInspectedPlayer(null)}
+                className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs cursor-pointer"
+              >
+                Cerrar Ficha
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
@@ -5024,22 +6138,95 @@ const StandingsTable: React.FC<{
   const maxRound = fixtures.length > 0 ? Math.max(...fixtures.map((f) => f.round)) : 14;
   const defaultRound = Math.max(1, Math.min(maxRound, currentRound > 1 ? currentRound - 1 : 1));
   const [viewRound, setViewRound] = useState(defaultRound);
+  const [leaderCategory, setLeaderCategory] = useState<'goles' | 'asist' | 'nota' | 'porteros'>('goles');
 
-  // Aggregate top goalscorers across played fixtures
-  const topScorers = useMemo(() => {
-    const counts = new Map<string, { name: string; clubId: string; goals: number }>();
-    fixtures.forEach((f) => {
-      if (!f.played || !f.scorers) return;
-      f.scorers.forEach((sc) => {
-        const key = `${sc.clubId}-${sc.playerName}`;
-        const prev = counts.get(key) ?? { name: sc.playerName, clubId: sc.clubId, goals: 0 };
-        counts.set(key, { ...prev, goals: prev.goals + 1 });
+  const leaguePlayers = useMemo(() => {
+    const all: Array<{ player: FootballPlayer; club: Club }> = [];
+    (Object.values(clubs) as Club[]).forEach((club) => {
+      club.roster.forEach((player) => {
+        all.push({ player, club });
       });
     });
-    return Array.from(counts.values())
-      .sort((a, b) => b.goals - a.goals)
-      .slice(0, 6);
-  }, [fixtures]);
+    return all;
+  }, [clubs]);
+
+  const leaderboard = useMemo(() => {
+    if (leaderCategory === 'goles') {
+      const fromRoster = leaguePlayers
+        .map((item) => ({
+          ...item,
+          val: getPlayerSeasonStats(item.player).goals,
+        }))
+        .filter((x) => x.val > 0)
+        .sort((a, b) => b.val - a.val);
+      if (fromRoster.length > 0) {
+        return fromRoster.slice(0, 6).map((x) => ({
+          name: x.player.name,
+          club: x.club,
+          label: `${x.val} ${x.val === 1 ? 'gol' : 'goles'}`,
+        }));
+      }
+      const counts = new Map<string, { name: string; clubId: string; goals: number }>();
+      fixtures.forEach((f) => {
+        if (!f.played || !f.scorers) return;
+        f.scorers.forEach((sc) => {
+          const key = `${sc.clubId}-${sc.playerName}`;
+          const prev = counts.get(key) ?? { name: sc.playerName, clubId: sc.clubId, goals: 0 };
+          counts.set(key, { ...prev, goals: prev.goals + 1 });
+        });
+      });
+      return Array.from(counts.values())
+        .sort((a, b) => b.goals - a.goals)
+        .slice(0, 6)
+        .map((sc) => ({
+          name: sc.name,
+          club: clubs[sc.clubId],
+          label: `${sc.goals} ${sc.goals === 1 ? 'gol' : 'goles'}`,
+        }));
+    }
+    if (leaderCategory === 'asist') {
+      return leaguePlayers
+        .map((item) => ({ ...item, val: getPlayerSeasonStats(item.player).assists }))
+        .filter((x) => x.val > 0)
+        .sort((a, b) => b.val - a.val)
+        .slice(0, 6)
+        .map((x) => ({
+          name: x.player.name,
+          club: x.club,
+          label: `${x.val} asist.`,
+        }));
+    }
+    if (leaderCategory === 'porteros') {
+      return leaguePlayers
+        .filter((item) => item.player.pos === 'POR')
+        .map((item) => {
+          const st = getPlayerSeasonStats(item.player);
+          return { ...item, saves: st.saves, cs: st.cleanSheets, played: st.matchesPlayed };
+        })
+        .filter((x) => x.played > 0)
+        .sort((a, b) => b.saves + b.cs * 3 - (a.saves + a.cs * 3))
+        .slice(0, 6)
+        .map((x) => ({
+          name: x.player.name,
+          club: x.club,
+          label: `${x.saves} par · ${x.cs} imbat.`,
+        }));
+    }
+    return leaguePlayers
+      .map((item) => ({
+        ...item,
+        avg: getPlayerAvgRating(item.player),
+        mvp: getPlayerSeasonStats(item.player).mvpCount,
+      }))
+      .filter((x) => x.avg > 0)
+      .sort((a, b) => b.avg - a.avg || b.mvp - a.mvp)
+      .slice(0, 6)
+      .map((x) => ({
+        name: x.player.name,
+        club: x.club,
+        label: `Nota ${x.avg.toFixed(1)} · ★${x.mvp}`,
+      }));
+  }, [leaderCategory, leaguePlayers, fixtures, clubs]);
 
   const roundFixtures = useMemo(
     () => fixtures.filter((f) => f.round === viewRound),
@@ -5135,41 +6322,63 @@ const StandingsTable: React.FC<{
         </table>
       </div>
 
-      {/* Right Column: Top Scorers + Round Fixtures */}
+      {/* Right Column: League Player Leaders + Round Fixtures */}
       <div className="space-y-4">
         <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <Award className="w-4 h-4 text-amber-400" />
-            <h3 className="text-xs font-black text-white uppercase tracking-wide">
-              Tabla de Goleadores
-            </h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-amber-400" />
+              <h3 className="text-xs font-black text-white uppercase tracking-wide">
+                Líderes Estadísticos
+              </h3>
+            </div>
           </div>
-          {topScorers.length === 0 ? (
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                ['goles', 'Goles'],
+                ['asist', 'Asist.'],
+                ['nota', 'Notas'],
+                ['porteros', 'Porteros'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setLeaderCategory(id)}
+                className={`py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ${
+                  leaderCategory === id
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-950 text-slate-400 border border-slate-800'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {leaderboard.length === 0 ? (
             <p className="text-xs text-slate-400">
-              Disputa la primera jornada para inaugurar la carrera por el Pichichi.
+              Disputa una jornada para inaugurar las estadísticas individuales de la Liga Mundial.
             </p>
           ) : (
             <div className="space-y-2">
-              {topScorers.map((sc, idx) => {
-                const club = clubs[sc.clubId];
-                return (
-                  <div
-                    key={`${sc.clubId}-${sc.name}`}
-                    className="flex items-center justify-between text-xs bg-slate-950 border border-slate-800 rounded-xl px-3 py-2"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="font-black text-amber-400 tabular-nums w-4">
-                        {idx + 1}.
-                      </span>
-                      {club && <ClubCrestSvg club={club} size={18} />}
-                      <span className="font-bold text-white">{sc.name}</span>
-                    </div>
-                    <span className="font-black text-emerald-400 tabular-nums">
-                      {sc.goals} {sc.goals === 1 ? 'gol' : 'goles'}
+              {leaderboard.map((sc, idx) => (
+                <div
+                  key={`${sc.club?.id ?? 'x'}-${sc.name}-${idx}`}
+                  className="flex items-center justify-between text-xs bg-slate-950 border border-slate-800 rounded-xl px-3 py-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-black text-amber-400 tabular-nums w-4">
+                      {idx + 1}.
                     </span>
+                    {sc.club && <ClubCrestSvg club={sc.club} size={18} />}
+                    <span className="font-bold text-white truncate">{sc.name}</span>
                   </div>
-                );
-              })}
+                  <span className="font-black text-emerald-400 tabular-nums shrink-0">
+                    {sc.label}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>
