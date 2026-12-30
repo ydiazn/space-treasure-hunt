@@ -29,7 +29,9 @@ import { GameConfig } from '../game/config/GameConfig';
 import { SoundSystem } from '../game/systems/SoundSystem';
 import { TelemetryService } from '../game/telemetry/TelemetryService';
 import { AchievementManager } from '../game/systems/AchievementManager';
+import { PerformanceManager } from '../game/performance/PerformanceManager';
 import { MpActionRelay, multiplayerClient } from '../services/multiplayerClient';
+import { useResponsiveDevice } from '../hooks/useResponsiveDevice';
 import {
   TOOL_STATS,
   VOXEL_BLOCKS,
@@ -177,6 +179,9 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
   onToggleFullscreen,
   onExitToMenu,
 }) => {
+  const { isPhone, isShortLandscape } = useResponsiveDevice();
+  const isCompactVoxel = isPhone || isShortLandscape;
+
   const mountRef = useRef<HTMLDivElement>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -305,11 +310,17 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    const pixelRatioPx = isLowEndDevice ? 0.88 : 0.94;
-    const pixelRatioHd = isLowEndDevice ? 1 : Math.min(window.devicePixelRatio, 1.75);
+    const qProfile = PerformanceManager.getProfile();
+    const pixelRatioPx = qProfile.tier === 'LOW' ? 0.72 : isLowEndDevice ? 0.78 : 0.94;
+    const pixelRatioHd = qProfile.webglPixelRatio;
     renderer.setPixelRatio(pixelRatioHd);
-    renderer.shadowMap.enabled = castShadows;
+    renderer.shadowMap.enabled = castShadows && qProfile.enableShadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const unsubQuality = PerformanceManager.subscribe((next) => {
+      renderer.setPixelRatio(next.webglPixelRatio);
+      renderer.shadowMap.enabled = castShadows && next.enableShadows;
+      sunLight.castShadow = castShadows && next.enableShadows;
+    });
 
     const initW = Math.max(container.clientWidth, 640);
     const initH = Math.max(container.clientHeight, 480);
@@ -321,17 +332,20 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // 2. Scene, Studio Environment Map (RoomEnvironment), Atmospheric Fog
+    // 2. Scene, Studio Environment Map (desktop only), Atmospheric Fog
     const scene = new THREE.Scene();
     _skyDay.setHex(biome.skyDayTop);
     _skyCurrent.copy(_skyDay);
     scene.background = new THREE.Color(biome.skyDayTop);
     scene.fog = new THREE.FogExp2(biome.skyDayTop, 0.018);
 
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    pmremGenerator.dispose();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isLowEndDevice) {
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envTarget.texture;
+      pmremGenerator.dispose();
+    }
 
     // 3. Camera (attached to scene so first-person held arm/pickaxe renders properly)
     const camera = new THREE.PerspectiveCamera(58, initW / initH, 0.1, 160);
@@ -2269,7 +2283,8 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
       world.dispose();
       materialSet.dispose();
       charTextures.dispose();
-      envTarget.dispose();
+      unsubQuality();
+      envTarget?.dispose();
       renderer.dispose();
       apiRef.current = null;
     };
@@ -2306,207 +2321,290 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
       )}
 
       {/* TOP BAR HUD — Minecraft Stone-Bevel Style (zero backdrop-filter over WebGL) */}
-      <div className="absolute top-0 inset-x-0 h-14 px-3 bg-[#141416]/94 border-b-2 border-[#3f3f46] flex items-center justify-between gap-2 z-10">
-        {/* Left: Miner Portrait + 10 Minecraft Hearts + Lime-Green XP Bar */}
-        <div className="flex items-center gap-2">
-          {/* Miner Pixel Avatar */}
-          <div className="w-10 h-10 rounded-none bg-[#27272a] border-2 border-[#71717a] flex items-center justify-center shrink-0">
-            <div className="relative w-7 h-7 flex flex-col items-center justify-center">
-              <div className="w-6 h-2.5 bg-yellow-400 border border-yellow-600 flex justify-end pr-0.5 pt-0.5">
-                <div className="w-1.5 h-1.5 bg-white" />
-              </div>
-              <div className="w-5 h-2.5 bg-[#e6a87c] flex items-center justify-center gap-1.5">
-                <span className="w-1 h-1 bg-zinc-900" />
-                <span className="w-1 h-1 bg-zinc-900" />
-              </div>
-              <div className="w-6 h-2 bg-red-500" />
-            </div>
+      {isCompactVoxel ? (
+        <div className="absolute top-0 inset-x-0 min-h-[46px] px-2 pt-[max(0.25rem,env(safe-area-inset-top))] pb-1 bg-[#141416]/94 border-b-2 border-[#3f3f46] flex items-center justify-between gap-1.5 z-10">
+          {/* Compact Left: Heart + HP + Level */}
+          <div className="flex items-center gap-1.5 px-2 py-1 bg-[#1c1c20] border-2 border-[#3f3f46] font-mono text-[11px] font-bold tabular-nums shrink-0">
+            <svg viewBox="0 0 9 9" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
+              <path d="M1 1h2v1h1v1h1V2h1V1h2v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1z" fill="#18181b" />
+              <path d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1z" fill="#dc2626" />
+              <rect x="2" y="2" width="1" height="1" fill="#fca5a5" />
+            </svg>
+            <span className="text-rose-300">{Math.round(hpRatio * 100)}%</span>
+            <span className="text-[#80ff20] border-l border-[#3f3f46] pl-1.5">N{hud.pickaxeLevel}</span>
           </div>
 
-          {/* 10 Minecraft Pixel Hearts */}
-          <div className="px-2 py-1.5 rounded-none bg-[#1c1c20] border-2 border-t-[#0e0e11] border-l-[#0e0e11] border-b-[#52525b] border-r-[#52525b] flex items-center gap-0.5">
-            {Array.from({ length: 10 }).map((_, i) => {
-              const fill = Math.max(0, Math.min(1, hpRatio * 10 - i));
-              return (
-                <svg
-                  key={i}
-                  viewBox="0 0 9 9"
-                  className="w-3 h-3 sm:w-3.5 sm:h-3.5"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M1 1h2v1h1v1h1V2h1V1h2v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1z"
-                    fill="#18181b"
-                  />
-                  {fill >= 0.75 ? (
-                    <path
-                      d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1z"
-                      fill="#dc2626"
-                    />
-                  ) : fill >= 0.25 ? (
-                    <path d="M1 2h2v1h1v1h0.5v4H4V7H3V6H2V5H1z" fill="#dc2626" />
-                  ) : (
-                    <path
-                      d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1z"
-                      fill="#3f3f46"
-                    />
-                  )}
-                  {fill >= 0.25 && <rect x="2" y="2" width="1" height="1" fill="#fca5a5" />}
-                </svg>
-              );
-            })}
-          </div>
-
-          {/* Pickaxe Level + Segmented Minecraft Lime-Green XP Bar */}
-          <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-none bg-[#1c1c20] border-2 border-t-[#0e0e11] border-l-[#0e0e11] border-b-[#52525b] border-r-[#52525b]">
-            <Pickaxe className="w-4 h-4 text-[#80ff20]" />
-            <div className="flex flex-col">
-              <span className="text-[11px] font-bold font-mono text-[#80ff20] leading-none">
-                NV. {hud.pickaxeLevel} <span className="text-zinc-300">3D</span>
-              </span>
-              <div className="w-24 h-2 mt-1 rounded-none bg-[#18181b] border border-[#52525b] overflow-hidden">
-                <div
-                  className="h-full bg-[#80ff20] transition-all duration-200"
-                  style={{ width: `${Math.round(hud.xpProgress * 100)}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Live Infinite World Coordinates */}
-          <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-none bg-[#1c1c20] border-2 border-[#3f3f46] font-mono text-[10px] font-bold text-zinc-200">
-            <Compass className="w-3.5 h-3.5 text-amber-400" />
-            <span>
-              {hud.posX}, {hud.posY}, {hud.posZ}
+          {/* Compact Center: Ore Counter */}
+          <div className="px-2 py-1 bg-[#1c1c20] border-2 border-[#3f3f46] flex items-center gap-2 font-mono text-[11px] font-bold text-zinc-100 tabular-nums overflow-x-auto no-scrollbar">
+            <span className="flex items-center gap-1" title="Carbón">
+              <span className="w-2.5 h-2.5 bg-zinc-600 border border-zinc-400 inline-block" />
+              {hud.coal}
+            </span>
+            <span className="flex items-center gap-1" title="Hierro">
+              <span className="w-2.5 h-2 bg-zinc-200 border border-zinc-400 inline-block" />
+              {hud.iron}
+            </span>
+            <span className="flex items-center gap-1 text-yellow-300" title="Oro">
+              <span className="w-2.5 h-2 bg-yellow-400 border border-amber-600 inline-block" />
+              {hud.gold}
+            </span>
+            <span className="flex items-center gap-1 text-cyan-300" title="Diamante">
+              <span className="w-2.5 h-2.5 rotate-45 bg-cyan-400 border border-cyan-100 inline-block" />
+              {hud.diamond}
             </span>
           </div>
 
-          {/* Clickable Dynamic Weather Toggle [K] */}
-          <button
-            onClick={() => apiRef.current?.cycleWeather()}
-            title="Cambiar Clima [K]"
-            className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-none bg-[#27272a] border-2 font-mono text-[10px] font-bold hover:bg-[#3f3f46] transition ${
-              WEATHER_META[hud.weather].colorClass
-            }`}
-          >
-            {hud.weather === 'clear' && <Sun className="w-3.5 h-3.5" />}
-            {hud.weather === 'rain' && <CloudRain className="w-3.5 h-3.5" />}
-            {hud.weather === 'storm' && <CloudLightning className="w-3.5 h-3.5" />}
-            {hud.weather === 'snow' && <Snowflake className="w-3.5 h-3.5" />}
-            {hud.weather === 'ash' && <Flame className="w-3.5 h-3.5" />}
-            <span>{WEATHER_META[hud.weather].label}</span>
-          </button>
-        </div>
-
-        {/* Center: Ore Counter Stone Strip */}
-        <div className="px-3 py-1.5 rounded-none bg-[#1c1c20] border-2 border-t-[#0e0e11] border-l-[#0e0e11] border-b-[#52525b] border-r-[#52525b] flex items-center gap-3.5 font-mono text-xs font-bold text-zinc-100">
-          <span className="flex items-center gap-1.5" title="Carbón">
-            <span className="w-3 h-3 rounded-none bg-zinc-600 border border-zinc-400 inline-block" />
-            {hud.coal}
-          </span>
-          <span className="flex items-center gap-1.5" title="Hierro">
-            <span className="w-3.5 h-2.5 rounded-none bg-zinc-200 border border-zinc-400 inline-block" />
-            {hud.iron}
-          </span>
-          <span className="flex items-center gap-1.5 text-yellow-300" title="Oro">
-            <span className="w-3.5 h-2.5 rounded-none bg-yellow-400 border border-amber-600 inline-block" />
-            {hud.gold}
-          </span>
-          <span className="flex items-center gap-1.5 text-cyan-300" title="Diamante">
-            <span className="w-3 h-3 rotate-45 bg-cyan-400 border border-cyan-100 inline-block" />
-            {hud.diamond}
-          </span>
-        </div>
-
-        {/* Right: Square Minecraft Action Buttons */}
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => {
-              SoundSystem.getInstance().playButtonClick();
-              setPauseOpen(false);
-              setCraftOpen((v) => !v);
-            }}
-            title="Cofre de Crafteo [C]"
-            className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
-              craftOpen
-                ? 'bg-amber-700/60 border-amber-300 text-amber-200'
-                : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-amber-300 hover:bg-[#3f3f46]'
-            }`}
-          >
-            <Package className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={() => {
-              SoundSystem.getInstance().playButtonClick();
-              setMinimapOpen((v) => !v);
-            }}
-            title="Radar Subterráneo [M]"
-            className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
-              minimapOpen
-                ? 'bg-emerald-800/60 border-emerald-400 text-emerald-200'
-                : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-emerald-300 hover:bg-[#3f3f46]'
-            }`}
-          >
-            <MapIcon className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={() => {
-              SoundSystem.getInstance().playButtonClick();
-              window.dispatchEvent(new CustomEvent('open-clinical-settings'));
-            }}
-            title="Ajustes Clínicos Dicópticos"
-            className="w-9 h-9 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-zinc-200 hover:bg-[#3f3f46] flex items-center justify-center transition"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-
-          {onToggleFullscreen && (
+          {/* Compact Right: Craft, Map, Pause (Settings & Fullscreen inside Pause modal) */}
+          <div className="flex items-center gap-1 shrink-0">
             <button
               onClick={() => {
                 SoundSystem.getInstance().playButtonClick();
-                onToggleFullscreen();
+                setPauseOpen(false);
+                setCraftOpen((v) => !v);
               }}
-              title={isFullscreen ? 'Salir de Pantalla Completa' : 'Pantalla Completa'}
-              className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
-                isFullscreen
-                  ? 'bg-sky-800/60 border-sky-400 text-sky-200'
-                  : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-sky-300 hover:bg-[#3f3f46]'
+              title="Cofre de Crafteo [C]"
+              className={`touch-btn w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
+                craftOpen
+                  ? 'bg-amber-700/60 border-amber-300 text-amber-200'
+                  : 'bg-[#27272a] border-[#52525b] text-amber-300'
               }`}
             >
-              {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+              <Package className="w-4 h-4" />
             </button>
-          )}
-
-          <button
-            onClick={() => {
-              SoundSystem.getInstance().playButtonClick();
-              setCraftOpen(false);
-              setPauseOpen((v) => !v);
-            }}
-            title="Pausa [P]"
-            className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
-              pauseOpen
-                ? 'bg-zinc-600 border-white text-white'
-                : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-white hover:bg-[#3f3f46]'
-            }`}
-          >
-            <Pause className="w-4 h-4" />
-          </button>
+            <button
+              onClick={() => {
+                SoundSystem.getInstance().playButtonClick();
+                setMinimapOpen((v) => !v);
+              }}
+              title="Radar Subterráneo [M]"
+              className={`touch-btn w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
+                minimapOpen
+                  ? 'bg-emerald-800/60 border-emerald-400 text-emerald-200'
+                  : 'bg-[#27272a] border-[#52525b] text-emerald-300'
+              }`}
+            >
+              <MapIcon className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => {
+                SoundSystem.getInstance().playButtonClick();
+                setCraftOpen(false);
+                setPauseOpen((v) => !v);
+              }}
+              title="Pausa y Ajustes [P]"
+              className={`touch-btn w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
+                pauseOpen
+                  ? 'bg-zinc-600 border-white text-white'
+                  : 'bg-[#27272a] border-[#52525b] text-white'
+              }`}
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="absolute top-0 inset-x-0 h-14 px-3 bg-[#141416]/94 border-b-2 border-[#3f3f46] flex items-center justify-between gap-2 z-10">
+          {/* Left: Miner Portrait + 10 Minecraft Hearts + Lime-Green XP Bar */}
+          <div className="flex items-center gap-2">
+            {/* Miner Pixel Avatar */}
+            <div className="w-10 h-10 rounded-none bg-[#27272a] border-2 border-[#71717a] flex items-center justify-center shrink-0">
+              <div className="relative w-7 h-7 flex flex-col items-center justify-center">
+                <div className="w-6 h-2.5 bg-yellow-400 border border-yellow-600 flex justify-end pr-0.5 pt-0.5">
+                  <div className="w-1.5 h-1.5 bg-white" />
+                </div>
+                <div className="w-5 h-2.5 bg-[#e6a87c] flex items-center justify-center gap-1.5">
+                  <span className="w-1 h-1 bg-zinc-900" />
+                  <span className="w-1 h-1 bg-zinc-900" />
+                </div>
+                <div className="w-6 h-2 bg-red-500" />
+              </div>
+            </div>
+
+            {/* 10 Minecraft Pixel Hearts */}
+            <div className="px-2 py-1.5 rounded-none bg-[#1c1c20] border-2 border-t-[#0e0e11] border-l-[#0e0e11] border-b-[#52525b] border-r-[#52525b] flex items-center gap-0.5">
+              {Array.from({ length: 10 }).map((_, i) => {
+                const fill = Math.max(0, Math.min(1, hpRatio * 10 - i));
+                return (
+                  <svg
+                    key={i}
+                    viewBox="0 0 9 9"
+                    className="w-3 h-3 sm:w-3.5 sm:h-3.5"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M1 1h2v1h1v1h1V2h1V1h2v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1z"
+                      fill="#18181b"
+                    />
+                    {fill >= 0.75 ? (
+                      <path
+                        d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1z"
+                        fill="#dc2626"
+                      />
+                    ) : fill >= 0.25 ? (
+                      <path d="M1 2h2v1h1v1h0.5v4H4V7H3V6H2V5H1z" fill="#dc2626" />
+                    ) : (
+                      <path
+                        d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1z"
+                        fill="#3f3f46"
+                      />
+                    )}
+                    {fill >= 0.25 && <rect x="2" y="2" width="1" height="1" fill="#fca5a5" />}
+                  </svg>
+                );
+              })}
+            </div>
+
+            {/* Pickaxe Level + Segmented Minecraft Lime-Green XP Bar */}
+            <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-none bg-[#1c1c20] border-2 border-t-[#0e0e11] border-l-[#0e0e11] border-b-[#52525b] border-r-[#52525b]">
+              <Pickaxe className="w-4 h-4 text-[#80ff20]" />
+              <div className="flex flex-col">
+                <span className="text-[11px] font-bold font-mono text-[#80ff20] leading-none">
+                  NV. {hud.pickaxeLevel} <span className="text-zinc-300">3D</span>
+                </span>
+                <div className="w-24 h-2 mt-1 rounded-none bg-[#18181b] border border-[#52525b] overflow-hidden">
+                  <div
+                    className="h-full bg-[#80ff20] transition-all duration-200"
+                    style={{ width: `${Math.round(hud.xpProgress * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live Infinite World Coordinates */}
+            <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-none bg-[#1c1c20] border-2 border-[#3f3f46] font-mono text-[10px] font-bold text-zinc-200">
+              <Compass className="w-3.5 h-3.5 text-amber-400" />
+              <span>
+                {hud.posX}, {hud.posY}, {hud.posZ}
+              </span>
+            </div>
+
+            {/* Clickable Dynamic Weather Toggle [K] */}
+            <button
+              onClick={() => apiRef.current?.cycleWeather()}
+              title="Cambiar Clima [K]"
+              className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-none bg-[#27272a] border-2 font-mono text-[10px] font-bold hover:bg-[#3f3f46] transition ${
+                WEATHER_META[hud.weather].colorClass
+              }`}
+            >
+              {hud.weather === 'clear' && <Sun className="w-3.5 h-3.5" />}
+              {hud.weather === 'rain' && <CloudRain className="w-3.5 h-3.5" />}
+              {hud.weather === 'storm' && <CloudLightning className="w-3.5 h-3.5" />}
+              {hud.weather === 'snow' && <Snowflake className="w-3.5 h-3.5" />}
+              {hud.weather === 'ash' && <Flame className="w-3.5 h-3.5" />}
+              <span>{WEATHER_META[hud.weather].label}</span>
+            </button>
+          </div>
+
+          {/* Center: Ore Counter Stone Strip */}
+          <div className="px-3 py-1.5 rounded-none bg-[#1c1c20] border-2 border-t-[#0e0e11] border-l-[#0e0e11] border-b-[#52525b] border-r-[#52525b] flex items-center gap-3.5 font-mono text-xs font-bold text-zinc-100">
+            <span className="flex items-center gap-1.5" title="Carbón">
+              <span className="w-3 h-3 rounded-none bg-zinc-600 border border-zinc-400 inline-block" />
+              {hud.coal}
+            </span>
+            <span className="flex items-center gap-1.5" title="Hierro">
+              <span className="w-3.5 h-2.5 rounded-none bg-zinc-200 border border-zinc-400 inline-block" />
+              {hud.iron}
+            </span>
+            <span className="flex items-center gap-1.5 text-yellow-300" title="Oro">
+              <span className="w-3.5 h-2.5 rounded-none bg-yellow-400 border border-amber-600 inline-block" />
+              {hud.gold}
+            </span>
+            <span className="flex items-center gap-1.5 text-cyan-300" title="Diamante">
+              <span className="w-3 h-3 rotate-45 bg-cyan-400 border border-cyan-100 inline-block" />
+              {hud.diamond}
+            </span>
+          </div>
+
+          {/* Right: Square Minecraft Action Buttons */}
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                SoundSystem.getInstance().playButtonClick();
+                setPauseOpen(false);
+                setCraftOpen((v) => !v);
+              }}
+              title="Cofre de Crafteo [C]"
+              className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
+                craftOpen
+                  ? 'bg-amber-700/60 border-amber-300 text-amber-200'
+                  : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-amber-300 hover:bg-[#3f3f46]'
+              }`}
+            >
+              <Package className="w-4 h-4" />
+            </button>
+
+            <button
+              onClick={() => {
+                SoundSystem.getInstance().playButtonClick();
+                setMinimapOpen((v) => !v);
+              }}
+              title="Radar Subterráneo [M]"
+              className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
+                minimapOpen
+                  ? 'bg-emerald-800/60 border-emerald-400 text-emerald-200'
+                  : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-emerald-300 hover:bg-[#3f3f46]'
+              }`}
+            >
+              <MapIcon className="w-4 h-4" />
+            </button>
+
+            <button
+              onClick={() => {
+                SoundSystem.getInstance().playButtonClick();
+                window.dispatchEvent(new CustomEvent('open-clinical-settings'));
+              }}
+              title="Ajustes Clínicos Dicópticos"
+              className="w-9 h-9 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-zinc-200 hover:bg-[#3f3f46] flex items-center justify-center transition"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+
+            {onToggleFullscreen && (
+              <button
+                onClick={() => {
+                  SoundSystem.getInstance().playButtonClick();
+                  onToggleFullscreen();
+                }}
+                title={isFullscreen ? 'Salir de Pantalla Completa' : 'Pantalla Completa'}
+                className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
+                  isFullscreen
+                    ? 'bg-sky-800/60 border-sky-400 text-sky-200'
+                    : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-sky-300 hover:bg-[#3f3f46]'
+                }`}
+              >
+                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                SoundSystem.getInstance().playButtonClick();
+                setCraftOpen(false);
+                setPauseOpen((v) => !v);
+              }}
+              title="Pausa [P]"
+              className={`w-9 h-9 rounded-none border-2 flex items-center justify-center transition ${
+                pauseOpen
+                  ? 'bg-zinc-600 border-white text-white'
+                  : 'bg-[#27272a] border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] text-white hover:bg-[#3f3f46]'
+              }`}
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Subtle Floating Toast Notification */}
       {toastMsg && (
-        <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-none bg-[#18181b]/95 border-2 border-[#71717a] text-white font-mono text-xs font-bold z-20 shadow-lg">
+        <div className="pointer-events-none absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-none bg-[#18181b]/95 border-2 border-[#71717a] text-white font-mono text-xs font-bold z-20 shadow-lg max-w-[92vw] text-center">
           {toastMsg}
         </div>
       )}
 
       {/* Optional Floating Infinite Underground Minimap Radar [M] */}
       {minimapOpen && (
-        <div className="absolute top-16 right-3 p-2 rounded-none bg-[#18181b]/95 border-2 border-[#71717a] shadow-xl z-20">
+        <div className="absolute top-14 sm:top-16 right-2 sm:right-3 p-2 rounded-none bg-[#18181b]/95 border-2 border-[#71717a] shadow-xl z-20">
           <div className="flex items-center justify-between text-[10px] font-mono font-bold text-[#80ff20] mb-1 px-0.5">
             <span className="flex items-center gap-1">
               <Compass className="w-3 h-3" /> MAPA [M]
@@ -2520,152 +2618,256 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
             ref={minimapCanvasRef}
             width={168}
             height={168}
-            className="border-2 border-[#3f3f46] block"
+            className={`border-2 border-[#3f3f46] block ${isCompactVoxel ? 'w-32 h-32' : ''}`}
           />
         </div>
       )}
 
       {/* COLLAPSIBLE UNIFIED BOTTOM CONTROL DOCK + VISUAL HOTBAR */}
       <div
-        className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center transition-transform duration-200 max-w-[98%] ${
-          dockCollapsed ? 'translate-y-[94px]' : 'translate-y-0'
+        className={`absolute left-1/2 -translate-x-1/2 z-10 flex flex-col items-center transition-transform duration-200 ${
+          isCompactVoxel
+            ? 'bottom-[max(0.35rem,env(safe-area-inset-bottom))] w-[calc(100%-0.75rem)] max-w-xl'
+            : 'bottom-2.5 max-w-[98%]'
+        } ${
+          dockCollapsed
+            ? isCompactVoxel
+              ? 'translate-y-[118px]'
+              : 'translate-y-[94px]'
+            : 'translate-y-0'
         }`}
       >
         <button
           onClick={() => setDockCollapsed((v) => !v)}
-          className="mb-1 px-3 py-0.5 rounded-none bg-[#18181b]/95 border-2 border-b-0 border-[#52525b] text-[10px] font-mono font-bold text-zinc-300 hover:text-white flex items-center gap-1"
+          className="touch-btn mb-1 px-3 py-1 rounded-none bg-[#18181b]/95 border-2 border-b-0 border-[#52525b] text-[10px] font-mono font-bold text-zinc-300 hover:text-white flex items-center gap-1"
           title="Ocultar / Mostrar Controles [H]"
         >
           {dockCollapsed ? (
             <>
-              <ChevronUp className="w-3 h-3" /> Controles 3D [H]
+              <ChevronUp className="w-3 h-3" /> Controles 3D {isCompactVoxel ? '' : '[H]'}
             </>
           ) : (
             <>
-              <ChevronDown className="w-3 h-3" /> Ocultar HUD [H]
+              <ChevronDown className="w-3 h-3" /> Ocultar HUD {isCompactVoxel ? '' : '[H]'}
             </>
           )}
         </button>
 
-        <div className="px-3 py-2 rounded-none bg-[#18181b]/94 border-2 border-[#4a4a52] shadow-2xl flex items-center gap-2.5 flex-wrap justify-center">
-          {/* Tactile Arrow Movement (← ↑ ↓ →) + WASD Camera & Perspective Mode */}
-          <div className="flex items-center gap-1">
-            <button
-              onPointerDown={() => apiRef.current?.setMoveLeft(true)}
-              onPointerUp={() => apiRef.current?.setMoveLeft(false)}
-              onPointerLeave={() => apiRef.current?.setMoveLeft(false)}
-              className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
-              title="Mover Izquierda [Flecha ←]"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              onPointerDown={() => apiRef.current?.setMoveForward(true)}
-              onPointerUp={() => apiRef.current?.setMoveForward(false)}
-              onPointerLeave={() => apiRef.current?.setMoveForward(false)}
-              className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
-              title="Avanzar [Flecha ↑]"
-            >
-              <ChevronUp className="w-4 h-4" />
-            </button>
-            <button
-              onPointerDown={() => apiRef.current?.setMoveBackward(true)}
-              onPointerUp={() => apiRef.current?.setMoveBackward(false)}
-              onPointerLeave={() => apiRef.current?.setMoveBackward(false)}
-              className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
-              title="Retroceder [Flecha ↓]"
-            >
-              <ChevronDown className="w-4 h-4" />
-            </button>
-            <button
-              onPointerDown={() => apiRef.current?.setMoveRight(true)}
-              onPointerUp={() => apiRef.current?.setMoveRight(false)}
-              onPointerLeave={() => apiRef.current?.setMoveRight(false)}
-              className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
-              title="Mover Derecha [Flecha →]"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => apiRef.current?.nudgeOrbit(0.45)}
-              className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-300 flex items-center justify-center"
-              title="Girar Cámara Izquierda [A] (WASD mueve la cámara)"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => apiRef.current?.nudgeOrbit(-0.45)}
-              className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-300 flex items-center justify-center"
-              title="Girar Cámara Derecha [D] (WASD mueve la cámara)"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => apiRef.current?.toggleCameraMode()}
-              className="h-10 px-2.5 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:bg-[#3f3f46] text-white font-mono text-[11px] font-bold flex items-center gap-1"
-              title="Alternar Cámara 3ª / 1ª Persona [F5 o V]"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>{hud.cameraMode === 'third' ? '3P' : '1P'}</span>
-            </button>
-            <button
-              onClick={() => apiRef.current?.togglePixelMode()}
-              className={`h-10 px-2 rounded-none border-2 font-mono text-[11px] font-bold flex items-center gap-1 ${
-                hud.pixelMode
-                  ? 'bg-[#2a4a24] border-[#80ff20] text-[#80ff20] hover:bg-[#345c2c]'
-                  : 'bg-[#27272a] border-[#52525b] text-zinc-300 hover:border-white'
-              }`}
-              title="Alternar Modo Píxeles / HD [X]"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{hud.pixelMode ? 'PX' : 'HD'}</span>
-            </button>
+        {isCompactVoxel ? (
+          <div className="w-full px-2 py-1.5 rounded-none bg-[#18181b]/95 border-2 border-[#4a4a52] shadow-2xl flex flex-col gap-1.5">
+            {/* Row 1: Scrollable Visual Hotbar */}
+            <div className="w-full overflow-x-auto no-scrollbar flex justify-center">
+              <VoxelHotbar
+                activeBlockId={hud.activeBuild}
+                inventory={hud.inventory}
+                mode={mode}
+                onSelectSlot={(idx) => apiRef.current?.selectHotbarSlot(idx)}
+              />
+            </div>
+
+            {/* Row 2: Movement + Camera + Pickaxe/Torch */}
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  onPointerDown={() => apiRef.current?.setMoveLeft(true)}
+                  onPointerUp={() => apiRef.current?.setMoveLeft(false)}
+                  onPointerLeave={() => apiRef.current?.setMoveLeft(false)}
+                  onPointerCancel={() => apiRef.current?.setMoveLeft(false)}
+                  className="touch-btn w-10 h-10 rounded-none bg-[#27272a] border-2 border-[#52525b] text-zinc-100 flex items-center justify-center active:bg-zinc-600"
+                  aria-label="Mover Izquierda"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  onPointerDown={() => apiRef.current?.setMoveForward(true)}
+                  onPointerUp={() => apiRef.current?.setMoveForward(false)}
+                  onPointerLeave={() => apiRef.current?.setMoveForward(false)}
+                  onPointerCancel={() => apiRef.current?.setMoveForward(false)}
+                  className="touch-btn w-10 h-10 rounded-none bg-[#27272a] border-2 border-[#52525b] text-zinc-100 flex items-center justify-center active:bg-zinc-600"
+                  aria-label="Avanzar"
+                >
+                  <ChevronUp className="w-4 h-4" />
+                </button>
+                <button
+                  onPointerDown={() => apiRef.current?.setMoveBackward(true)}
+                  onPointerUp={() => apiRef.current?.setMoveBackward(false)}
+                  onPointerLeave={() => apiRef.current?.setMoveBackward(false)}
+                  onPointerCancel={() => apiRef.current?.setMoveBackward(false)}
+                  className="touch-btn w-10 h-10 rounded-none bg-[#27272a] border-2 border-[#52525b] text-zinc-100 flex items-center justify-center active:bg-zinc-600"
+                  aria-label="Retroceder"
+                >
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+                <button
+                  onPointerDown={() => apiRef.current?.setMoveRight(true)}
+                  onPointerUp={() => apiRef.current?.setMoveRight(false)}
+                  onPointerLeave={() => apiRef.current?.setMoveRight(false)}
+                  onPointerCancel={() => apiRef.current?.setMoveRight(false)}
+                  className="touch-btn w-10 h-10 rounded-none bg-[#27272a] border-2 border-[#52525b] text-zinc-100 flex items-center justify-center active:bg-zinc-600"
+                  aria-label="Mover Derecha"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => apiRef.current?.toggleCameraMode()}
+                  className="touch-btn h-10 px-2 rounded-none bg-[#27272a] border-2 border-[#52525b] text-white font-mono text-[10px] font-bold flex items-center gap-1"
+                  title="Cámara 3P/1P"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{hud.cameraMode === 'third' ? '3P' : '1P'}</span>
+                </button>
+                <button
+                  onClick={() => apiRef.current?.triggerQuickPickaxe()}
+                  className={`touch-btn relative w-11 h-10 rounded-none border-2 flex items-center justify-center transition ${
+                    hud.activeAction === 'pickaxe'
+                      ? 'bg-[#3f3f46] border-white text-cyan-300'
+                      : 'bg-[#27272a] border-[#52525b] text-zinc-300'
+                  }`}
+                  title="Picar Bloque"
+                >
+                  <Pickaxe className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => apiRef.current?.triggerQuickTorch()}
+                  className={`touch-btn relative w-11 h-10 rounded-none border-2 flex items-center justify-center transition ${
+                    hud.activeAction === 'torch'
+                      ? 'bg-[#3c2714] border-amber-400 text-amber-300'
+                      : 'bg-[#27272a] border-[#52525b] text-amber-400'
+                  }`}
+                  title="Antorcha"
+                >
+                  <Flame className="w-4 h-4" />
+                  <span className="absolute -top-1 -right-1 px-1 bg-amber-600 text-[9px] font-mono font-bold text-white">
+                    {mode === 'creative' ? '∞' : hud.torches}
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
+        ) : (
+          <div className="px-3 py-2 rounded-none bg-[#18181b]/94 border-2 border-[#4a4a52] shadow-2xl flex items-center gap-2.5 flex-wrap justify-center">
+            {/* Tactile Arrow Movement (← ↑ ↓ →) + WASD Camera & Perspective Mode */}
+            <div className="flex items-center gap-1">
+              <button
+                onPointerDown={() => apiRef.current?.setMoveLeft(true)}
+                onPointerUp={() => apiRef.current?.setMoveLeft(false)}
+                onPointerLeave={() => apiRef.current?.setMoveLeft(false)}
+                className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
+                title="Mover Izquierda [Flecha ←]"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                onPointerDown={() => apiRef.current?.setMoveForward(true)}
+                onPointerUp={() => apiRef.current?.setMoveForward(false)}
+                onPointerLeave={() => apiRef.current?.setMoveForward(false)}
+                className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
+                title="Avanzar [Flecha ↑]"
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
+              <button
+                onPointerDown={() => apiRef.current?.setMoveBackward(true)}
+                onPointerUp={() => apiRef.current?.setMoveBackward(false)}
+                onPointerLeave={() => apiRef.current?.setMoveBackward(false)}
+                className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
+                title="Retroceder [Flecha ↓]"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+              <button
+                onPointerDown={() => apiRef.current?.setMoveRight(true)}
+                onPointerUp={() => apiRef.current?.setMoveRight(false)}
+                onPointerLeave={() => apiRef.current?.setMoveRight(false)}
+                className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-200 flex items-center justify-center active:bg-zinc-700"
+                title="Mover Derecha [Flecha →]"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => apiRef.current?.nudgeOrbit(0.45)}
+                className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-300 flex items-center justify-center"
+                title="Girar Cámara Izquierda [A] (WASD mueve la cámara)"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => apiRef.current?.nudgeOrbit(-0.45)}
+                className="w-8 h-10 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:border-white text-zinc-300 flex items-center justify-center"
+                title="Girar Cámara Derecha [D] (WASD mueve la cámara)"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => apiRef.current?.toggleCameraMode()}
+                className="h-10 px-2.5 rounded-none bg-[#27272a] border-2 border-t-[#52525b] border-l-[#52525b] border-b-[#18181b] border-r-[#18181b] hover:bg-[#3f3f46] text-white font-mono text-[11px] font-bold flex items-center gap-1"
+                title="Alternar Cámara 3ª / 1ª Persona [F5 o V]"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{hud.cameraMode === 'third' ? '3P' : '1P'}</span>
+              </button>
+              <button
+                onClick={() => apiRef.current?.togglePixelMode()}
+                className={`h-10 px-2 rounded-none border-2 font-mono text-[11px] font-bold flex items-center gap-1 ${
+                  hud.pixelMode
+                    ? 'bg-[#2a4a24] border-[#80ff20] text-[#80ff20] hover:bg-[#345c2c]'
+                    : 'bg-[#27272a] border-[#52525b] text-zinc-300 hover:border-white'
+                }`}
+                title="Alternar Modo Píxeles / HD [X]"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{hud.pixelMode ? 'PX' : 'HD'}</span>
+              </button>
+            </div>
 
-          {/* Center Visual Quick-Access Block Inventory Hotbar */}
-          <VoxelHotbar
-            activeBlockId={hud.activeBuild}
-            inventory={hud.inventory}
-            mode={mode}
-            onSelectSlot={(idx) => apiRef.current?.selectHotbarSlot(idx)}
-          />
+            {/* Center Visual Quick-Access Block Inventory Hotbar */}
+            <VoxelHotbar
+              activeBlockId={hud.activeBuild}
+              inventory={hud.inventory}
+              mode={mode}
+              onSelectSlot={(idx) => apiRef.current?.selectHotbarSlot(idx)}
+            />
 
-          {/* Right Action Buttons: Pickaxe [E] & Torch [F] */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => apiRef.current?.triggerQuickPickaxe()}
-              className={`relative w-12 h-11 rounded-none border-2 flex items-center justify-center transition ${
-                hud.activeAction === 'pickaxe'
-                  ? 'bg-[#3f3f46] border-white text-cyan-300'
-                  : 'bg-[#27272a] border-[#52525b] text-zinc-300 hover:border-white'
-              }`}
-              title="Picar Bloque / Atacar [Clic Izq o E]"
-            >
-              <Pickaxe className="w-5 h-5" />
-              <span className="absolute -bottom-1.5 right-1 px-1 bg-[#18181b] border border-[#52525b] text-[9px] font-mono font-bold text-zinc-100">
-                E
-              </span>
-            </button>
+            {/* Right Action Buttons: Pickaxe [E] & Torch [F] */}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => apiRef.current?.triggerQuickPickaxe()}
+                className={`relative w-12 h-11 rounded-none border-2 flex items-center justify-center transition ${
+                  hud.activeAction === 'pickaxe'
+                    ? 'bg-[#3f3f46] border-white text-cyan-300'
+                    : 'bg-[#27272a] border-[#52525b] text-zinc-300 hover:border-white'
+                }`}
+                title="Picar Bloque / Atacar [Clic Izq o E]"
+              >
+                <Pickaxe className="w-5 h-5" />
+                <span className="absolute -bottom-1.5 right-1 px-1 bg-[#18181b] border border-[#52525b] text-[9px] font-mono font-bold text-zinc-100">
+                  E
+                </span>
+              </button>
 
-            <button
-              onClick={() => apiRef.current?.triggerQuickTorch()}
-              className={`relative w-12 h-11 rounded-none border-2 flex items-center justify-center transition ${
-                hud.activeAction === 'torch'
-                  ? 'bg-[#3c2714] border-amber-400 text-amber-300'
-                  : 'bg-[#27272a] border-[#52525b] text-amber-400 hover:border-amber-400'
-              }`}
-              title="Colocar Antorcha 3D [F]"
-            >
-              <Flame className="w-5 h-5" />
-              <span className="absolute -top-1.5 -right-1.5 px-1.5 bg-amber-600 text-[10px] font-mono font-bold text-white">
-                {mode === 'creative' ? '∞' : hud.torches}
-              </span>
-              <span className="absolute -bottom-1.5 right-1 px-1 bg-[#18181b] border border-[#52525b] text-[9px] font-mono font-bold text-zinc-100">
-                F
-              </span>
-            </button>
+              <button
+                onClick={() => apiRef.current?.triggerQuickTorch()}
+                className={`relative w-12 h-11 rounded-none border-2 flex items-center justify-center transition ${
+                  hud.activeAction === 'torch'
+                    ? 'bg-[#3c2714] border-amber-400 text-amber-300'
+                    : 'bg-[#27272a] border-[#52525b] text-amber-400 hover:border-amber-400'
+                }`}
+                title="Colocar Antorcha 3D [F]"
+              >
+                <Flame className="w-5 h-5" />
+                <span className="absolute -top-1.5 -right-1.5 px-1.5 bg-amber-600 text-[10px] font-mono font-bold text-white">
+                  {mode === 'creative' ? '∞' : hud.torches}
+                </span>
+                <span className="absolute -bottom-1.5 right-1 px-1 bg-[#18181b] border border-[#52525b] text-[9px] font-mono font-bold text-zinc-100">
+                  F
+                </span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* CRAFTING CHEST MODAL [C] */}
@@ -2750,6 +2952,31 @@ export const VoxelCraft3DGame: React.FC<VoxelCraft3DGameProps> = ({
             <div className="font-mono text-xs text-[#80ff20] bg-[#18181b] py-2 px-3 border-2 border-[#3f3f46]">
               Pico NV.{hud.pickaxeLevel} • Bloques: {hud.blocksMined} • 💎 {hud.diamondsFound} • {hud.score} PTS
             </div>
+            {isCompactVoxel && (
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  onClick={() => apiRef.current?.cycleWeather()}
+                  className="touch-btn py-2 px-2 rounded-none bg-[#1c1c20] border-2 border-[#52525b] font-mono text-[10px] font-bold text-sky-300"
+                >
+                  Clima: {WEATHER_META[hud.weather].label}
+                </button>
+                <button
+                  onClick={() => apiRef.current?.togglePixelMode()}
+                  className="touch-btn py-2 px-2 rounded-none bg-[#1c1c20] border-2 border-[#52525b] font-mono text-[10px] font-bold text-[#80ff20]"
+                >
+                  Estilo: {hud.pixelMode ? 'PX' : 'HD'}
+                </button>
+                <button
+                  onClick={() => {
+                    setPauseOpen(false);
+                    window.dispatchEvent(new CustomEvent('open-clinical-settings'));
+                  }}
+                  className="touch-btn py-2 px-2 rounded-none bg-[#1c1c20] border-2 border-[#52525b] font-mono text-[10px] font-bold text-zinc-200"
+                >
+                  Contraste
+                </button>
+              </div>
+            )}
             <div className="flex flex-col gap-2.5">
               <button
                 onClick={() => {

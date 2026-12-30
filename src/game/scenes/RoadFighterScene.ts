@@ -8,6 +8,8 @@ import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
 import { SpriteFactory } from '../graphics/SpriteFactory';
 import { multiplayerClient } from '../../services/multiplayerClient';
 import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
+import { clampDeltaSec, DirtyHudTracker, swapRemove } from '../performance/GamePerfUtils';
+import { PerformanceManager } from '../performance/PerformanceManager';
 
 interface TrafficCar {
   x: number;
@@ -111,6 +113,11 @@ export class RoadFighterScene extends Phaser.Scene {
   private rightKey!: Phaser.Input.Keyboard.Key;
   private upKey!: Phaser.Input.Keyboard.Key;
   private spaceKey!: Phaser.Input.Keyboard.Key;
+  private keyA?: Phaser.Input.Keyboard.Key;
+  private keyD?: Phaser.Input.Keyboard.Key;
+  private keyW?: Phaser.Input.Keyboard.Key;
+  private currentCarTexture = 'road_player_car';
+  private hudDirty = new DirtyHudTracker();
 
   private isOnlineMatch = false;
   private mpRng: (() => number) | null = null;
@@ -160,12 +167,17 @@ export class RoadFighterScene extends Phaser.Scene {
     this.playerCarY = 520;
     this.playerVelocityX = 0;
 
-    // Keyboard inputs
+    // Keyboard inputs (cached once to avoid per-frame addKey allocations)
+    this.hudDirty.reset();
+    this.currentCarTexture = 'road_player_car';
     if (this.input.keyboard) {
       this.leftKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.LEFT);
       this.rightKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.RIGHT);
       this.upKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.UP);
       this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+      this.keyA = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A);
+      this.keyD = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D);
+      this.keyW = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.W);
     }
 
     // Graphics layers
@@ -487,7 +499,7 @@ export class RoadFighterScene extends Phaser.Scene {
 
     AchievementManager.tickErrorFree('road_fighter', delta);
 
-    const deltaSec = delta / 1000;
+    const deltaSec = clampDeltaSec(delta, 0.05);
 
     // Fuel depletion
     const fuelDrainRate = 2.8 + (this.scrollSpeed / 220);
@@ -499,20 +511,20 @@ export class RoadFighterScene extends Phaser.Scene {
       return;
     }
 
-    // Update Fuel UI Progress Bar
+    // Update Fuel UI Progress Bar (dirty-checked to avoid per-frame WebGL text re-uploads)
     const fuelPct = Math.max(0, Math.floor(this.fuel));
-    this.fuelText.setText(`${fuelPct}%`);
+    this.hudDirty.setText('fuel', this.fuelText, `${fuelPct}%`);
     this.fuelBarFill.width = (fuelPct / 100) * 98;
     
     if (fuelPct > 40) {
       this.fuelBarFill.fillColor = 0x22c55e;
-      this.fuelText.setColor('#4ade80');
+      this.hudDirty.setColor('fuel', this.fuelText, '#4ade80');
     } else if (fuelPct > 18) {
       this.fuelBarFill.fillColor = 0xeab308;
-      this.fuelText.setColor('#facc15');
+      this.hudDirty.setColor('fuel', this.fuelText, '#facc15');
     } else {
       this.fuelBarFill.fillColor = 0xef4444;
-      this.fuelText.setColor('#f87171');
+      this.hudDirty.setColor('fuel', this.fuelText, '#f87171');
     }
 
     // Steering Physics & Tilting
@@ -521,16 +533,19 @@ export class RoadFighterScene extends Phaser.Scene {
     const maxX = this.roadX + this.roadWidth - 35;
 
     let targetVelX = 0;
+    let desiredTexture = 'road_player_car';
 
-    if (this.leftKey.isDown || this.input.keyboard?.addKey('A').isDown) {
+    if (this.leftKey.isDown || this.keyA?.isDown) {
       targetVelX = -steerSpeed;
-      this.playerSprite.setTexture('road_player_car_left');
-    } else if (this.rightKey.isDown || this.input.keyboard?.addKey('D').isDown) {
+      desiredTexture = 'road_player_car_left';
+    } else if (this.rightKey.isDown || this.keyD?.isDown) {
       targetVelX = steerSpeed;
-      this.playerSprite.setTexture('road_player_car_right');
-    } else {
-      targetVelX = 0;
-      this.playerSprite.setTexture('road_player_car');
+      desiredTexture = 'road_player_car_right';
+    }
+
+    if (desiredTexture !== this.currentCarTexture) {
+      this.currentCarTexture = desiredTexture;
+      this.playerSprite.setTexture(desiredTexture);
     }
 
     this.playerVelocityX = Phaser.Math.Linear(this.playerVelocityX, targetVelX, 0.2);
@@ -561,7 +576,7 @@ export class RoadFighterScene extends Phaser.Scene {
         this.emptyNitroFlashCooldown = 1.2;
         this.showFloatScore(this.playerCarX, this.playerCarY - 36, '¡SIN NITRO! RECOGE ⚡', '#f87171');
       }
-      if (this.upKey.isDown || this.input.keyboard?.addKey('W').isDown) {
+      if (this.upKey.isDown || this.keyW?.isDown) {
         this.scrollSpeed = this.maxSpeed;
         this.particleFX.emitTrail(this.playerCarX, this.playerCarY + 26, 0xef4444, 4);
         if (Math.random() < 0.3) this.soundSystem.playRoadEngine();
@@ -570,42 +585,46 @@ export class RoadFighterScene extends Phaser.Scene {
       }
     }
 
-    // Update Nitro UI Compartment
+    // Update Nitro UI Compartment (dirty-checked)
     const nitroPct = Math.max(0, Math.floor(this.nitro));
-    this.nitroText.setText(`${nitroPct}%`);
+    this.hudDirty.setText('nitro', this.nitroText, `${nitroPct}%`);
     this.nitroBarFill.width = (nitroPct / 100) * 104;
 
-    if (isNitroActive) {
-      this.nitroBarFill.fillColor = 0x7dd3fc;
-      this.nitroText.setColor('#fde047');
-      this.nitroStatusText.setText('⚡ ¡TURBO!').setColor('#fde047');
-      this.nitroBoxBg.setStrokeStyle(2, 0x7dd3fc);
-    } else if (nitroPct >= 25) {
-      this.nitroBarFill.fillColor = 0x06b6d4;
-      this.nitroText.setColor('#38bdf8');
-      this.nitroStatusText.setText('[ESPACIO]').setColor('#bae6fd');
-      this.nitroBoxBg.setStrokeStyle(1.5, 0x06b6d4);
-    } else if (nitroPct > 0) {
-      this.nitroBarFill.fillColor = 0x38bdf8;
-      this.nitroText.setColor('#93c5fd');
-      this.nitroStatusText.setText('BAJO').setColor('#facc15');
-      this.nitroBoxBg.setStrokeStyle(1.5, 0x0284c7);
-    } else {
-      this.nitroBarFill.fillColor = 0x475569;
-      this.nitroText.setColor('#94a3b8');
-      this.nitroStatusText.setText('VACÍO').setColor('#f87171');
-      this.nitroBoxBg.setStrokeStyle(1.5, 0xef4444);
-    }
+    const nitroBand = isNitroActive ? 3 : nitroPct >= 25 ? 2 : nitroPct > 0 ? 1 : 0;
+    this.hudDirty.setNumber('nitroBand', nitroBand, (band) => {
+      if (band === 3) {
+        this.nitroBarFill.fillColor = 0x7dd3fc;
+        this.nitroText.setColor('#fde047');
+        this.nitroStatusText.setText('⚡ ¡TURBO!').setColor('#fde047');
+        this.nitroBoxBg.setStrokeStyle(2, 0x7dd3fc);
+      } else if (band === 2) {
+        this.nitroBarFill.fillColor = 0x06b6d4;
+        this.nitroText.setColor('#38bdf8');
+        this.nitroStatusText.setText('[ESPACIO]').setColor('#bae6fd');
+        this.nitroBoxBg.setStrokeStyle(1.5, 0x06b6d4);
+      } else if (band === 1) {
+        this.nitroBarFill.fillColor = 0x38bdf8;
+        this.nitroText.setColor('#93c5fd');
+        this.nitroStatusText.setText('BAJO').setColor('#facc15');
+        this.nitroBoxBg.setStrokeStyle(1.5, 0x0284c7);
+      } else {
+        this.nitroBarFill.fillColor = 0x475569;
+        this.nitroText.setColor('#94a3b8');
+        this.nitroStatusText.setText('VACÍO').setColor('#f87171');
+        this.nitroBoxBg.setStrokeStyle(1.5, 0xef4444);
+      }
+    });
 
-    // Ambient Ocean Spray FX for Malecón & Varadero
-    if ((this.currentSector === 1 || this.currentSector === 4) && Math.random() < 0.35) {
+    // Ambient Ocean Spray FX for Malecón & Varadero (scaled by quality profile)
+    const sprayChance = 0.35 * PerformanceManager.getProfile().particleScale;
+    if ((this.currentSector === 1 || this.currentSector === 4) && Math.random() < sprayChance) {
       this.particleFX.emitWaterSpray(this.roadX - 40, Math.random() * 600);
     }
 
-    // Update Distance & Score
+    // Update Distance & Score (dirty-checked)
     this.distanceTraveled += this.scrollSpeed * deltaSec;
     this.score += Math.floor(this.scrollSpeed * deltaSec * 0.5);
-    this.scoreText.setText(`Puntaje: ${this.score}`);
+    this.hudDirty.setText('score', this.scoreText, `Puntaje: ${this.score}`);
 
     if (this.isOnlineMatch) {
       const totalGoal = this.sectorGoalDistance * this.totalSectors;
@@ -662,11 +681,13 @@ export class RoadFighterScene extends Phaser.Scene {
       this.spawnTrafficCar();
     }
 
-    // Update Traffic Cars
-    const playerHitbox = new Phaser.Geom.Rectangle(this.playerCarX - 18, this.playerCarY - 30, 36, 60);
-
-    this.traffic.forEach((car) => {
-      if (!car.active) return;
+    // Update Traffic Cars (zero-allocation forgiving simple box collisions + swapRemove compaction)
+    for (let ti = this.traffic.length - 1; ti >= 0; ti--) {
+      const car = this.traffic[ti];
+      if (!car.active) {
+        swapRemove(this.traffic, ti);
+        continue;
+      }
 
       car.y += (this.scrollSpeed - car.speed) * deltaSec;
 
@@ -681,12 +702,15 @@ export class RoadFighterScene extends Phaser.Scene {
         car.active = false;
         car.sprite?.destroy();
         car.glowGraphic?.destroy();
+        swapRemove(this.traffic, ti);
+        continue;
       }
 
       if (car.active) {
-        const carHitbox = new Phaser.Geom.Rectangle(car.x - 18, car.y - 30, 36, 60);
+        const hitDx = car.type === 'fuel' ? 40 : 28;
+        const hitDy = car.type === 'fuel' ? 60 : 48;
 
-        if (Phaser.Geom.Intersects.RectangleToRectangle(playerHitbox, carHitbox)) {
+        if (Math.abs(this.playerCarX - car.x) < hitDx && Math.abs(this.playerCarY - car.y) < hitDy) {
           car.active = false;
           car.sprite?.destroy();
           car.glowGraphic?.destroy();
@@ -695,12 +719,12 @@ export class RoadFighterScene extends Phaser.Scene {
             this.fuel = Math.min(100, this.fuel + 30);
             this.score += 500;
             AchievementManager.recordStat('road_fighter', 'rf_fuels', 1);
-            this.particleFX.emitBurst(car.x, car.y, 0x22c55e, 32, 320, 'star');
+            this.particleFX.emitBurst(car.x, car.y, 0x22c55e, 18, 280, 'star');
             this.soundSystem.playRoadFuel();
             this.showFloatScore(car.x, car.y, '⛽ +30% COMBUSTIBLE', '#4ade80');
 
             // Fly fuel droplet particles to top Fuel UI gauge
-            for (let i = 0; i < 5; i++) {
+            for (let i = 0; i < 3; i++) {
               const drop = this.add.sprite(car.x + (Math.random() - 0.5) * 26, car.y, 'road_fuel_drop').setDepth(70);
               this.tweens.add({
                 targets: drop,
@@ -708,7 +732,7 @@ export class RoadFighterScene extends Phaser.Scene {
                 y: 26,
                 scale: { from: 1.3, to: 0.4 },
                 alpha: { from: 1, to: 0.1 },
-                duration: 600 + i * 70,
+                duration: 550 + i * 70,
                 ease: 'Cubic.easeOut',
                 onComplete: () => drop.destroy(),
               });
@@ -774,9 +798,7 @@ export class RoadFighterScene extends Phaser.Scene {
           }
         }
       }
-    });
-
-    this.traffic = this.traffic.filter((c) => c.active);
+    }
 
     // ParticleFX Update
     this.particleFX.update(deltaSec);

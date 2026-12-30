@@ -6,6 +6,8 @@ import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
 import { multiplayerClient } from '../../services/multiplayerClient';
+import { aabbOverlap, isMobilePerfDevice } from '../config/mobilePerf';
+import { DirtyHudTracker } from '../performance/GamePerfUtils';
 import {
   DASH_CEILING_Y,
   DASH_GROUND_Y,
@@ -98,6 +100,7 @@ export class NeonDashScene extends Phaser.Scene {
   private shockwaves: Shockwave[] = [];
   private bgStars: Array<{ x: number; y: number; r: number; speed: number; phase: number }> = [];
   private ambientEmbers: AmbientEmber[] = [];
+  private hudDirty = new DirtyHudTracker();
 
   private score = 0;
   private starsCollected = 0;
@@ -562,11 +565,15 @@ export class NeonDashScene extends Phaser.Scene {
     const holdingThrust =
       this.spaceKey.isDown || this.upKey.isDown || this.wKey.isDown || pointerHeld;
 
-    this.obstacles.forEach((obs) => {
+    const visMinX = this.distanceTraveled - 220;
+    const visMaxX = this.distanceTraveled + this.scale.width + 240;
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const obs = this.obstacles[i];
+      if (obs.x < visMinX || obs.x > visMaxX) continue;
       if (obs.type === 'saw' && obs.oscAmp && obs.oscSpeed && obs.baseY !== undefined) {
         obs.y = obs.baseY + Math.sin(this.animTime * obs.oscSpeed + (obs.oscPhase ?? 0)) * obs.oscAmp;
       }
-    });
+    }
 
     if (this.ufoFlapTimer > 0) this.ufoFlapTimer = Math.max(0, this.ufoFlapTimer - deltaSec);
     if (this.modeMorphFlash > 0) this.modeMorphFlash = Math.max(0, this.modeMorphFlash - deltaSec * 3.5);
@@ -575,7 +582,7 @@ export class NeonDashScene extends Phaser.Scene {
     const effectiveSpeed = this.scrollSpeed * this.speedMultiplier * dashBoostMult;
     this.distanceTraveled += effectiveSpeed * deltaSec;
     const progress = Math.min(100, Math.floor((this.distanceTraveled / this.levelLength) * 100));
-    this.progressText.setText(`${progress}%`);
+    this.hudDirty.setText('progress', this.progressText, `${progress}%`);
     this.progressBarFill.width = (progress / 100) * 186;
 
     if (this.isOnlineMatch) {
@@ -655,12 +662,10 @@ export class NeonDashScene extends Phaser.Scene {
       this.playerY += this.playerVy * deltaSec;
 
       this.isGrounded = false;
-      const playerBox = new Phaser.Geom.Rectangle(
-        this.playerX - 14,
-        this.playerY - this.playerHalf,
-        28,
-        this.playerHalf * 2
-      );
+      const pLeft = this.playerX - 13;
+      const pRight = this.playerX + 13;
+      const pTop = this.playerY - this.playerHalf;
+      const pBottom = this.playerY + this.playerHalf;
 
       for (const obs of this.obstacles) {
         if (
@@ -673,8 +678,7 @@ export class NeonDashScene extends Phaser.Scene {
         const rx = obs.x - this.distanceTraveled;
         if (rx > this.playerX + 70 || rx + obs.w < this.playerX - 70) continue;
 
-        const blockBox = new Phaser.Geom.Rectangle(rx, obs.y, obs.w, obs.h);
-        if (Phaser.Geom.Intersects.RectangleToRectangle(playerBox, blockBox)) {
+        if (aabbOverlap(pLeft, pTop, pRight, pBottom, rx, obs.y, rx + obs.w, obs.y + obs.h)) {
           if (this.gravityDir === 1) {
             const prevFeet = prevY + this.playerHalf;
             const currFeet = this.playerY + this.playerHalf;
@@ -815,7 +819,10 @@ export class NeonDashScene extends Phaser.Scene {
         this.playerVy = Math.min(0, this.playerVy);
       }
 
-      const craftBox = new Phaser.Geom.Rectangle(this.playerX - 16, this.playerY - 12, 32, 24);
+      const cLeft = this.playerX - 14;
+      const cRight = this.playerX + 14;
+      const cTop = this.playerY - 10;
+      const cBottom = this.playerY + 10;
       for (const obs of this.obstacles) {
         if (
           !obs.active ||
@@ -826,14 +833,13 @@ export class NeonDashScene extends Phaser.Scene {
         const rx = obs.x - this.distanceTraveled;
         if (rx > this.playerX + 70 || rx + obs.w < this.playerX - 70) continue;
 
-        const blockBox = new Phaser.Geom.Rectangle(rx, obs.y, obs.w, obs.h);
-        if (Phaser.Geom.Intersects.RectangleToRectangle(craftBox, blockBox)) {
+        if (aabbOverlap(cLeft, cTop, cRight, cBottom, rx, obs.y, rx + obs.w, obs.y + obs.h)) {
           const prevFeet = prevY + 12;
           const prevHead = prevY - 12;
-          if (prevFeet <= obs.y + 14 && this.playerVy >= -40) {
+          if (prevFeet <= obs.y + 16 && this.playerVy >= -40) {
             this.playerY = obs.y - 12;
             this.playerVy = obs.type === 'bounce_block' ? -460 * this.gravityDir : 0;
-          } else if (prevHead >= obs.y + obs.h - 14 && this.playerVy <= 40) {
+          } else if (prevHead >= obs.y + obs.h - 16 && this.playerVy <= 40) {
             this.playerY = obs.y + obs.h + 12;
             this.playerVy = obs.type === 'bounce_block' ? 460 * this.gravityDir : 0;
           } else {
@@ -856,15 +862,19 @@ export class NeonDashScene extends Phaser.Scene {
         this.groundY - 11
       );
 
+      const maxWavePoints = isMobilePerfDevice() ? 24 : 56;
       this.wavePoints.unshift({ x: this.playerX, y: this.playerY });
-      if (this.wavePoints.length > 56) {
+      if (this.wavePoints.length > maxWavePoints) {
         this.wavePoints.pop();
       }
-      this.wavePoints.forEach((wp) => {
-        wp.x -= effectiveSpeed * deltaSec;
-      });
+      for (let wi = 0; wi < this.wavePoints.length; wi++) {
+        this.wavePoints[wi].x -= effectiveSpeed * deltaSec;
+      }
 
-      const waveBox = new Phaser.Geom.Rectangle(this.playerX - 11, this.playerY - 9, 22, 18);
+      const wLeft = this.playerX - 9;
+      const wRight = this.playerX + 9;
+      const wTop = this.playerY - 7;
+      const wBottom = this.playerY + 7;
       for (const obs of this.obstacles) {
         if (
           !obs.active ||
@@ -875,8 +885,7 @@ export class NeonDashScene extends Phaser.Scene {
         const rx = obs.x - this.distanceTraveled;
         if (rx > this.playerX + 60 || rx + obs.w < this.playerX - 60) continue;
 
-        const blockBox = new Phaser.Geom.Rectangle(rx, obs.y, obs.w, obs.h);
-        if (Phaser.Geom.Intersects.RectangleToRectangle(waveBox, blockBox)) {
+        if (aabbOverlap(wLeft, wTop, wRight, wBottom, rx + 2, obs.y + 2, rx + obs.w - 2, obs.y + obs.h - 2)) {
           this.handlePlayerDeath();
           return;
         }
@@ -889,10 +898,14 @@ export class NeonDashScene extends Phaser.Scene {
     this.playerScaleX = Phaser.Math.Linear(this.playerScaleX, 1, Math.min(1, 14 * deltaSec));
     this.playerScaleY = Phaser.Math.Linear(this.playerScaleY, 1, Math.min(1, 14 * deltaSec));
 
-    // Afterimage trail for non-Wave modes (Wave uses its connected laser line)
+    const isMobile = isMobilePerfDevice();
+
+    // Afterimage trail for non-Wave modes (lighter on mobile)
     if (this.gameMode !== 'WAVE') {
       this.trailTimer += deltaSec;
-      if (this.trailTimer >= 0.025) {
+      const trailInterval = isMobile ? 0.055 : 0.025;
+      const maxTrail = isMobile ? 4 : 9;
+      if (this.trailTimer >= trailInterval) {
         this.trailTimer = 0;
         this.playerTrail.unshift({
           x: this.playerX,
@@ -903,7 +916,7 @@ export class NeonDashScene extends Phaser.Scene {
           scaleY: this.playerScaleY,
           alpha: 0.45,
         });
-        if (this.playerTrail.length > 9) {
+        if (this.playerTrail.length > maxTrail) {
           this.playerTrail.pop();
         }
       }
@@ -911,13 +924,17 @@ export class NeonDashScene extends Phaser.Scene {
       this.playerTrail = [];
     }
 
-    this.playerTrail.forEach((pt) => {
+    for (let ti = 0; ti < this.playerTrail.length; ti++) {
+      const pt = this.playerTrail[ti];
       pt.x -= effectiveSpeed * deltaSec * 0.9;
       pt.alpha = Math.max(0, pt.alpha - deltaSec * 1.9);
-    });
+    }
 
-    // Obstacle, Orb, Pad, Pickup & Portal Collisions
-    const playerHitbox = new Phaser.Geom.Rectangle(this.playerX - 12, this.playerY - 12, 24, 24);
+    // Simple, forgiving, zero-allocation AABB collisions for hazards, orbs, pads & portals
+    const phLeft = this.playerX - 9;
+    const phRight = this.playerX + 9;
+    const phTop = this.playerY - 9;
+    const phBottom = this.playerY + 9;
 
     for (const obs of this.obstacles) {
       if (
@@ -933,27 +950,47 @@ export class NeonDashScene extends Phaser.Scene {
       if (rx < -120 || rx > 1200) continue;
 
       if (obs.type === 'saw') {
-        const sawCx = rx + obs.w / 2;
-        const sawCy = obs.y + obs.h / 2;
-        const dist = Phaser.Math.Distance.Between(this.playerX, this.playerY, sawCx, sawCy);
-        if (dist < obs.w * 0.42 + 10) {
+        const sawCx = rx + obs.w * 0.5;
+        const sawCy = obs.y + obs.h * 0.5;
+        const dx = this.playerX - sawCx;
+        const dy = this.playerY - sawCy;
+        const hitR = obs.w * 0.34 + 6; // forgiving simple core radius
+        if (dx * dx + dy * dy < hitR * hitR) {
           this.handlePlayerDeath();
           return;
         }
         continue;
       }
 
-      let obsHitbox: Phaser.Geom.Rectangle;
+      let ox1: number;
+      let oy1: number;
+      let ox2: number;
+      let oy2: number;
       if (obs.type === 'spike' || obs.type === 'spike_tall') {
-        obsHitbox = new Phaser.Geom.Rectangle(rx + 6, obs.y + 9, obs.w - 12, obs.h - 9);
+        ox1 = rx + 9;
+        oy1 = obs.y + 13;
+        ox2 = rx + obs.w - 9;
+        oy2 = obs.y + obs.h;
       } else if (obs.type === 'spike_mini') {
-        obsHitbox = new Phaser.Geom.Rectangle(rx + 4, obs.y + 6, obs.w - 8, obs.h - 6);
+        ox1 = rx + 7;
+        oy1 = obs.y + 9;
+        ox2 = rx + obs.w - 7;
+        oy2 = obs.y + obs.h;
       } else if (obs.type === 'spike_ceiling') {
-        obsHitbox = new Phaser.Geom.Rectangle(rx + 6, obs.y, obs.w - 12, obs.h - 9);
+        ox1 = rx + 9;
+        oy1 = obs.y;
+        ox2 = rx + obs.w - 9;
+        oy2 = obs.y + obs.h - 13;
       } else if (obs.type === 'laser_beam') {
-        obsHitbox = new Phaser.Geom.Rectangle(rx + 5, obs.y + 6, obs.w - 10, obs.h - 12);
+        ox1 = rx + 8;
+        oy1 = obs.y + 9;
+        ox2 = rx + obs.w - 8;
+        oy2 = obs.y + obs.h - 9;
       } else if (obs.type === 'orb' || obs.type === 'orb_high') {
-        obsHitbox = new Phaser.Geom.Rectangle(rx - 12, obs.y - 12, obs.w + 24, obs.h + 24);
+        ox1 = rx - 16;
+        oy1 = obs.y - 16;
+        ox2 = rx + obs.w + 16;
+        oy2 = obs.y + obs.h + 16;
       } else if (
         obs.type === 'portal_ship' ||
         obs.type === 'portal_cube' ||
@@ -968,17 +1005,18 @@ export class NeonDashScene extends Phaser.Scene {
         obs.type === 'pad_mini' ||
         obs.type === 'pad_ceiling'
       ) {
-        obsHitbox = new Phaser.Geom.Rectangle(
-          rx,
-          this.ceilingY,
-          obs.w,
-          this.groundY - this.ceilingY
-        );
+        ox1 = rx - 4;
+        oy1 = this.ceilingY;
+        ox2 = rx + obs.w + 4;
+        oy2 = this.groundY;
       } else {
-        obsHitbox = new Phaser.Geom.Rectangle(rx, obs.y, obs.w, obs.h);
+        ox1 = rx;
+        oy1 = obs.y;
+        ox2 = rx + obs.w;
+        oy2 = obs.y + obs.h;
       }
 
-      if (!Phaser.Geom.Intersects.RectangleToRectangle(playerHitbox, obsHitbox)) continue;
+      if (!aabbOverlap(phLeft, phTop, phRight, phBottom, ox1, oy1, ox2, oy2)) continue;
 
       if (
         obs.type === 'spike' ||

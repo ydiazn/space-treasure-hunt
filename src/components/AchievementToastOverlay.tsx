@@ -40,7 +40,7 @@ export const AchievementToastOverlay: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className={`pointer-events-none fixed top-4 right-4 z-[85] max-w-[330px] w-[calc(100vw-2rem)] transition-all duration-300 ${
+      className={`pointer-events-none fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[85] max-w-[320px] w-[calc(100vw-1.5rem)] transition-all duration-300 ${
         visible ? 'translate-x-0 opacity-100' : 'translate-x-8 opacity-0'
       }`}
     >

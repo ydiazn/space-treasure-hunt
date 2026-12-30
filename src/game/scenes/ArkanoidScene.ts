@@ -7,6 +7,7 @@ import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
 import { multiplayerClient, type MpRoomMode } from '../../services/multiplayerClient';
 import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
+import { swapRemove } from '../performance/GamePerfUtils';
 
 interface Brick {
   key: string;
@@ -78,6 +79,7 @@ export class ArkanoidScene extends Phaser.Scene {
   private catchTimer = 0;
   private bottomShieldActive = false;
   private bottomShieldGraphics?: Phaser.GameObjects.Graphics;
+  private lastPaddleRenderKey = '';
 
   // Balls & Physics
   private balls: Ball[] = [];
@@ -961,6 +963,10 @@ export class ArkanoidScene extends Phaser.Scene {
   }
 
   private renderPaddle(): void {
+    const key = `${Math.round(this.paddleX * 2)}|${Math.round(this.paddleWidth)}|${this.paddleState}|${this.bottomShieldActive ? 1 : 0}|${GameConfig.clinical.fellowEyeContrast}`;
+    if (key === this.lastPaddleRenderKey) return;
+    this.lastPaddleRenderKey = key;
+
     this.paddleGraphics.clear();
 
     // Visual channel: Amblyopic Eye (100% Contrast)
@@ -1148,7 +1154,7 @@ export class ArkanoidScene extends Phaser.Scene {
         // Bottom Arena Boundary (Ball Lost)
         if (ball.y - ball.radius > this.arenaY + this.arenaHeight) {
           ball.graphics.destroy();
-          this.balls.splice(i, 1);
+          swapRemove(this.balls, i);
           ballRemoved = true;
 
           if (this.balls.length === 0) {
@@ -1171,57 +1177,49 @@ export class ArkanoidScene extends Phaser.Scene {
   }
 
   private checkBrickCollisions(ball: Ball): void {
-    let bestIdx = -1;
-    let bestDistSq = Infinity;
+    const r = ball.radius;
+    const bLeft = ball.x - r;
+    const bRight = ball.x + r;
+    const bTop = ball.y - r;
+    const bBottom = ball.y + r;
 
     for (let i = this.bricks.length - 1; i >= 0; i--) {
       const brick = this.bricks[i];
-      const halfW = brick.width / 2;
-      const halfH = brick.height / 2;
-
-      const closestX = Phaser.Math.Clamp(ball.x, brick.x - halfW, brick.x + halfW);
-      const closestY = Phaser.Math.Clamp(ball.y, brick.y - halfH, brick.y + halfH);
-      const distX = ball.x - closestX;
-      const distY = ball.y - closestY;
-      const distSquared = distX * distX + distY * distY;
-
-      if (distSquared <= ball.radius * ball.radius) {
-        const centerDistSq = (ball.x - brick.x) ** 2 + (ball.y - brick.y) ** 2;
-        if (centerDistSq < bestDistSq) {
-          bestDistSq = centerDistSq;
-          bestIdx = i;
-        }
+      const halfW = brick.width * 0.5;
+      const halfH = brick.height * 0.5;
+      if (
+        bRight < brick.x - halfW ||
+        bLeft > brick.x + halfW ||
+        bBottom < brick.y - halfH ||
+        bTop > brick.y + halfH
+      ) {
+        continue;
       }
+
+      const penLeft = bRight - (brick.x - halfW);
+      const penRight = brick.x + halfW - bLeft;
+      const penTop = bBottom - (brick.y - halfH);
+      const penBottom = brick.y + halfH - bTop;
+
+      const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+
+      if (minPen === penLeft) {
+        ball.x = brick.x - halfW - r - 0.5;
+        ball.vx = -Math.abs(ball.vx);
+      } else if (minPen === penRight) {
+        ball.x = brick.x + halfW + r + 0.5;
+        ball.vx = Math.abs(ball.vx);
+      } else if (minPen === penTop) {
+        ball.y = brick.y - halfH - r - 0.5;
+        ball.vy = -Math.abs(ball.vy);
+      } else {
+        ball.y = brick.y + halfH + r + 0.5;
+        ball.vy = Math.abs(ball.vy);
+      }
+
+      this.damageBrick(brick, i);
+      return;
     }
-
-    if (bestIdx === -1) return;
-
-    const brick = this.bricks[bestIdx];
-    const halfW = brick.width / 2;
-    const halfH = brick.height / 2;
-
-    const penLeft = ball.x + ball.radius - (brick.x - halfW);
-    const penRight = brick.x + halfW - (ball.x - ball.radius);
-    const penTop = ball.y + ball.radius - (brick.y - halfH);
-    const penBottom = brick.y + halfH - (ball.y - ball.radius);
-
-    const minPen = Math.min(penLeft, penRight, penTop, penBottom);
-
-    if (minPen === penLeft) {
-      ball.x = brick.x - halfW - ball.radius - 0.5;
-      ball.vx = -Math.abs(ball.vx);
-    } else if (minPen === penRight) {
-      ball.x = brick.x + halfW + ball.radius + 0.5;
-      ball.vx = Math.abs(ball.vx);
-    } else if (minPen === penTop) {
-      ball.y = brick.y - halfH - ball.radius - 0.5;
-      ball.vy = -Math.abs(ball.vy);
-    } else {
-      ball.y = brick.y + halfH + ball.radius + 0.5;
-      ball.vy = Math.abs(ball.vy);
-    }
-
-    this.damageBrick(brick, bestIdx);
   }
 
   private damageBrick(brick: Brick, index: number): void {
@@ -1357,14 +1355,14 @@ export class ArkanoidScene extends Phaser.Scene {
       ) {
         this.applyPowerup(p.type);
         p.container.destroy();
-        this.powerups.splice(i, 1);
+        swapRemove(this.powerups, i);
         continue;
       }
 
       // Out of bounds
       if (p.y > this.arenaY + this.arenaHeight + 20) {
         p.container.destroy();
-        this.powerups.splice(i, 1);
+        swapRemove(this.powerups, i);
       }
     }
   }
@@ -1480,7 +1478,7 @@ export class ArkanoidScene extends Phaser.Scene {
 
       if (laserHit || laser.y < this.arenaY) {
         laser.graphics.destroy();
-        this.lasers.splice(i, 1);
+        swapRemove(this.lasers, i);
       }
     }
   }

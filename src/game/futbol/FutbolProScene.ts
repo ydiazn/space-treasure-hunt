@@ -3,6 +3,8 @@ import {
   CameraConfig,
   CameraMode,
   PITCH_H,
+  PITCH_PIXEL_H,
+  PITCH_PIXEL_W,
   PITCH_W,
   PreferredFoot,
 } from './futbolData';
@@ -17,6 +19,9 @@ export interface CameraView {
   pitchTopY: number;
   pitchBottomY: number;
   scaleXBase: number;
+  scaleYBase: number;
+  pitchPixelW: number;
+  pitchPixelH: number;
   mode: CameraMode;
   spotX: number;
   spotY: number;
@@ -55,13 +60,22 @@ export interface CameraMutableState {
   cameraAimY: number;
   cameraCurve: number;
   gkDiveChoice: -1 | 0 | 1 | null;
+  cameraLookY?: number;
+  prevCameraLookY?: number;
+  cameraCinematicBack?: number;
+  cameraCinematicHeight?: number;
+  prevCameraCinematicBack?: number;
+  prevCameraCinematicHeight?: number;
 }
 
 export interface CameraTransitionOptions {
   spotX?: number;
   spotY?: number;
   goalX?: number;
+  lookY?: number;
   lateral?: number;
+  camBack?: number;
+  camHeight?: number;
   immediate?: boolean;
 }
 
@@ -129,7 +143,7 @@ export class FutbolCameraSystem {
     // Keep camera inside touchlines if foul occurred near top/bottom sidelines
     const candidateLateral = sign * baseMagnitude;
     const projectedY = spotY + uRightY * candidateLateral;
-    if (projectedY < 5.5 || projectedY > PITCH_H - 5.5) {
+    if (projectedY < 4.5 || projectedY > PITCH_H - 4.5) {
       sign = -sign;
     }
 
@@ -138,16 +152,43 @@ export class FutbolCameraSystem {
 
   /**
    * Computes camera anchor shifted laterally behind the ball and orients forward/right
-   * unit vectors directly toward the center of the target goal.
+   * unit vectors directly toward the center of the target goal (or gentle down-pitch focus in pro_3d).
    */
   computeGoalFocusBasis(
     spotX: number,
     spotY: number,
     goalX: number,
-    lateralOffset: number
+    lateralOffset: number,
+    mode?: CameraMode,
+    lookYOverride?: number
   ): GoalFocusBasis {
+    if (mode === 'pro_3d') {
+      // Smooth behind-the-player perspective looking up-pitch toward the opponent goal without dizzying whip-pans
+      const targetX = Math.max(PITCH_W + 6, spotX + 22);
+      const targetY = PITCH_H * 0.5 + (spotY - PITCH_H * 0.5) * 0.42;
+      const lookDx = targetX - spotX;
+      const lookDy = targetY - spotY;
+      const lookLen = Math.max(0.001, Math.hypot(lookDx, lookDy));
+      const fwdX = lookDx / lookLen;
+      const fwdY = lookDy / lookLen;
+      const rightX = -fwdY;
+      const rightY = fwdX;
+      return {
+        effSpotX: spotX,
+        effSpotY: spotY,
+        fwdX,
+        fwdY,
+        rightX,
+        rightY,
+        goalCenterX: PITCH_W,
+        goalCenterY: PITCH_H * 0.5,
+        lateralOffset: 0,
+      };
+    }
+
     const goalCenterX = goalX;
-    const goalCenterY = PITCH_H * 0.5;
+    const goalCenterY =
+      mode === 'cinematic' && lookYOverride !== undefined ? lookYOverride : PITCH_H * 0.5;
 
     const baseDx = goalCenterX - spotX;
     const baseDy = goalCenterY - spotY;
@@ -157,9 +198,23 @@ export class FutbolCameraSystem {
     const uRightX = -uFwdY;
     const uRightY = uFwdX;
 
-    // Displace camera laterally relative to the ball-to-goal line
+    // Displace camera laterally relative to the focus axis
     const effSpotX = spotX + uRightX * lateralOffset;
     const effSpotY = spotY + uRightY * lateralOffset;
+
+    if (mode === 'cinematic') {
+      return {
+        effSpotX,
+        effSpotY,
+        fwdX: uFwdX,
+        fwdY: uFwdY,
+        rightX: uRightX,
+        rightY: uRightY,
+        goalCenterX,
+        goalCenterY,
+        lateralOffset,
+      };
+    }
 
     // Re-focus camera forward axis directly onto the center of the goalmouth
     const lookDx = goalCenterX - effSpotX;
@@ -204,8 +259,11 @@ export class FutbolCameraSystem {
       state.prevCameraSpotX = state.cameraSpotX;
       state.prevCameraSpotY = state.cameraSpotY;
       state.prevCameraGoalX = state.cameraGoalX;
+      state.prevCameraLookY = state.cameraLookY;
       state.prevCameraLateral = state.cameraLateral;
       state.prevCameraZoom = state.cameraZoom;
+      state.prevCameraCinematicBack = state.cameraCinematicBack;
+      state.prevCameraCinematicHeight = state.cameraCinematicHeight;
       state.cameraTransition = opts?.immediate ? 1 : 0;
     }
 
@@ -214,8 +272,40 @@ export class FutbolCameraSystem {
     if (opts?.spotX !== undefined) state.cameraSpotX = opts.spotX;
     if (opts?.spotY !== undefined) state.cameraSpotY = opts.spotY;
     if (opts?.goalX !== undefined) state.cameraGoalX = opts.goalX;
+    if (opts?.lookY !== undefined) state.cameraLookY = opts.lookY;
+    else if (nextMode !== 'cinematic') state.cameraLookY = undefined;
+    if (opts?.camBack !== undefined) state.cameraCinematicBack = opts.camBack;
+    else if (nextMode !== 'cinematic') state.cameraCinematicBack = undefined;
+    if (opts?.camHeight !== undefined) state.cameraCinematicHeight = opts.camHeight;
+    else if (nextMode !== 'cinematic') state.cameraCinematicHeight = undefined;
     if (opts?.lateral !== undefined) state.cameraLateral = opts.lateral;
-    else if (nextMode === 'broadcast') state.cameraLateral = 0;
+    else if (nextMode === 'broadcast' || nextMode === 'pro_3d') state.cameraLateral = 0;
+  }
+
+  transitionToCinematic(
+    state: CameraMutableState,
+    opts: {
+      focusX: number;
+      focusY: number;
+      lookAngle: number;
+      camBack?: number;
+      camHeight?: number;
+      lateral?: number;
+      immediate?: boolean;
+    }
+  ): void {
+    const goalX = opts.focusX + Math.cos(opts.lookAngle) * 14;
+    const lookY = opts.focusY + Math.sin(opts.lookAngle) * 14;
+    this.transitionToMode(state, 'cinematic', {
+      spotX: opts.focusX,
+      spotY: opts.focusY,
+      goalX,
+      lookY,
+      lateral: opts.lateral ?? 0,
+      camBack: opts.camBack ?? CAMERA_CONFIGS.cinematic.camBack,
+      camHeight: opts.camHeight ?? CAMERA_CONFIGS.cinematic.camHeight,
+      immediate: opts.immediate,
+    });
   }
 
   /**
@@ -270,15 +360,30 @@ export class FutbolCameraSystem {
   transitionToReplay(state: CameraMutableState, replayGoalX: number): void {
     const isRightGoal = replayGoalX > PITCH_W * 0.5;
     this.transitionToMode(state, 'replay', {
-      spotX: isRightGoal ? PITCH_W - 18.5 : 18.5,
+      spotX: isRightGoal ? PITCH_W - 14.5 : 14.5,
       spotY: PITCH_H * 0.5,
       goalX: isRightGoal ? PITCH_W : 0,
-      lateral: isRightGoal ? -4.8 : 4.8,
+      lateral: isRightGoal ? -3.8 : 3.8,
     });
   }
 
   transitionToBroadcast(state: CameraMutableState, immediate = false): void {
     this.transitionToMode(state, 'broadcast', { immediate });
+  }
+
+  transitionToPro3D(
+    state: CameraMutableState,
+    spotX?: number,
+    spotY?: number,
+    immediate = false
+  ): void {
+    this.transitionToMode(state, 'pro_3d', {
+      spotX: spotX ?? state.cameraSpotX,
+      spotY: spotY ?? state.cameraSpotY,
+      goalX: PITCH_W,
+      lateral: 0,
+      immediate,
+    });
   }
 
   /**
@@ -325,24 +430,72 @@ export class FutbolCameraSystem {
     camX: number,
     camY: number,
     width: number,
-    height: number
+    height: number,
+    lookYOverride?: number,
+    camBackOverride?: number,
+    camHeightOverride?: number
   ): CameraView {
     const cfg = CAMERA_CONFIGS[mode];
-    const pitchTopY = Math.round(height * cfg.pitchTopRatio);
-    const pitchSpanH = height - pitchTopY;
     const isPortraitPhone = width < height;
-    const effectiveScaleXBase = isPortraitPhone
-      ? Math.max(width / 46, height / 82)
-      : width / 80;
+    const isCompactLandscapePhone = !isPortraitPhone && height < 460;
+    const pitchTopMult =
+      mode === 'broadcast'
+        ? isCompactLandscapePhone
+          ? 0.7
+          : isPortraitPhone
+          ? 0.84
+          : 1
+        : 1;
+    const pitchTopY = Math.round(height * cfg.pitchTopRatio * pitchTopMult);
+    const pitchSpanH = Math.max(120, height - pitchTopY);
 
-    const focus = this.computeGoalFocusBasis(spotX, spotY, goalX, lateral);
+    // Exact 2100 × 1360 px stadium pitch (20 px/m on X & Y); gently scaled on very small phones
+    // while strictly preserving the 2100:1360 (105:68) field aspect ratio
+    const compactScale =
+      width < 560 || height < 440
+        ? Math.max(0.62, Math.min(1, Math.min(width / 560, height / 440)))
+        : 1;
+    const pitchPixelW = PITCH_PIXEL_W * compactScale;
+    const pitchPixelH = PITCH_PIXEL_H * compactScale;
+    const effectiveScaleXBase = pitchPixelW / PITCH_W;
+    const effectiveScaleYBase = pitchPixelH / PITCH_H;
+
+    // Viewport-aware broadcast camera bounds so touchlines, corners & goal nets are always reachable
+    // without exposing empty void outside the stadium run-off apron
+    const apronMarginX = 9.0;
+    const halfViewMetersX = (width * 0.5) / effectiveScaleXBase;
+    const minCamX = Math.min(PITCH_W * 0.5, Math.max(2, halfViewMetersX - apronMarginX));
+    const maxCamX = PITCH_W - minCamX;
+    const clampedCamX = Math.max(minCamX, Math.min(maxCamX, camX));
+
+    const apronMarginTop = 6.5;
+    const apronMarginBottom = 6.2;
+    const halfViewMetersY = (pitchSpanH * 0.5) / effectiveScaleYBase;
+    const minCamY = Math.min(PITCH_H * 0.5, Math.max(2, halfViewMetersY - apronMarginTop));
+    const maxCamY = Math.max(PITCH_H * 0.5, PITCH_H - Math.max(2, halfViewMetersY - apronMarginBottom));
+    const clampedCamY = Math.max(minCamY, Math.min(maxCamY, camY));
+
+    const focus = this.computeGoalFocusBasis(
+      spotX,
+      spotY,
+      goalX,
+      lateral,
+      mode,
+      lookYOverride
+    );
 
     const zClamped = Math.max(0, Math.min(1, zoom));
-    const camBack = Math.max(1.8, cfg.camBack - (cfg.zoomPushBack ?? 0) * zClamped);
-    const camHeight = Math.max(1.4, cfg.camHeight - (cfg.zoomPushHeight ?? 0) * zClamped);
+    const baseBack =
+      mode === 'cinematic' && camBackOverride !== undefined ? camBackOverride : cfg.camBack;
+    const baseHeight =
+      mode === 'cinematic' && camHeightOverride !== undefined
+        ? camHeightOverride
+        : cfg.camHeight;
+    const camBack = Math.max(1.8, baseBack - (cfg.zoomPushBack ?? 0) * zClamped);
+    const camHeight = Math.max(1.3, baseHeight - (cfg.zoomPushHeight ?? 0) * zClamped);
 
     const baseFocalH = isPortraitPhone
-      ? Math.min(width * 1.18, Math.max(width * 0.96, height * 0.56))
+      ? Math.min(width * 1.14, Math.max(width * 0.94, height * 0.54))
       : width;
     const focalH = baseFocalH * cfg.focalHMult * (1 + zClamped * 0.08);
     const focalV = pitchSpanH * cfg.focalVMult * (1 + zClamped * 0.05);
@@ -350,12 +503,15 @@ export class FutbolCameraSystem {
     return {
       width,
       height,
-      camX,
-      camY,
+      camX: clampedCamX,
+      camY: clampedCamY,
       horizonY: pitchTopY - 28,
       pitchTopY,
       pitchBottomY: height,
       scaleXBase: effectiveScaleXBase,
+      scaleYBase: effectiveScaleYBase,
+      pitchPixelW,
+      pitchPixelH,
       mode,
       spotX: focus.effSpotX,
       spotY: focus.effSpotY,
@@ -387,7 +543,10 @@ export class FutbolCameraSystem {
       state.cameraX + shakeX,
       state.cameraY + shakeY,
       width,
-      height
+      height,
+      state.cameraLookY,
+      state.cameraCinematicBack,
+      state.cameraCinematicHeight
     );
 
     const blendT = FutbolCameraSystem.smoothstep01(state.cameraTransition);
@@ -402,7 +561,10 @@ export class FutbolCameraSystem {
         state.prevCameraX + shakeX,
         state.prevCameraY + shakeY,
         width,
-        height
+        height,
+        state.prevCameraLookY,
+        state.prevCameraCinematicBack,
+        state.prevCameraCinematicHeight
       );
       const blendedPitchTopY = Math.round(
         prevView.pitchTopY + (targetView.pitchTopY - prevView.pitchTopY) * blendT
@@ -452,21 +614,28 @@ export class FutbolCameraSystem {
       return { sx, sy, scale, depth };
     }
 
-    const relY = wy - view.camY;
     const relX = wx - view.camX;
     const vNorm = wy / PITCH_H;
-    const persp = 0.78 + vNorm * 0.36;
+    const clampedV = Math.max(0, Math.min(1, vNorm));
+    // Subtle broadcast perspective centered at 1.00 (0.88 far touchline -> 1.12 near touchline)
+    // Guarantees midfield pitch width = PITCH_W * scaleXBase = 2100 px
+    const persp = 0.88 + clampedV * 0.24;
 
     const pitchSpanH = view.pitchBottomY - view.pitchTopY;
-    const centerScreenY = view.pitchTopY + pitchSpanH * 0.48;
-    const pixelsPerMeterY = (pitchSpanH / 63) * (0.86 + vNorm * 0.24);
+    const centerScreenY = view.pitchTopY + pitchSpanH * 0.5;
+    // Exact C1-smooth integral of (0.88 + 0.24 * u) over [0, 1] -> total pitch height = 1360 px
+    const mapNormY = (u: number): number => {
+      if (u < 0) return u * 0.88;
+      if (u > 1) return 1 + (u - 1) * 1.12;
+      return 0.88 * u + 0.12 * u * u;
+    };
     const sy =
       centerScreenY +
-      relY * pixelsPerMeterY -
-      wz * view.scaleXBase * persp * 0.92;
+      (mapNormY(vNorm) - mapNormY(view.camY / PITCH_H)) * view.pitchPixelH -
+      wz * view.scaleXBase * persp * 0.88;
 
     const sx = view.width * 0.5 + relX * view.scaleXBase * persp;
-    return { sx, sy, scale: persp, depth: 50 + wy };
+    return { sx, sy, scale: persp * 0.74, depth: 50 + wy };
   }
 
   static projectPoint(
@@ -619,10 +788,12 @@ export class FutbolProScene {
       state: MatchRuntimeState,
       width: number,
       height: number,
-      timeSec: number
-    ) => void
+      timeSec: number,
+      compactPerf?: boolean
+    ) => void,
+    compactPerf?: boolean
   ): void {
-    renderFn(ctx, this.state, width, height, timeSec);
+    renderFn(ctx, this.state, width, height, timeSec, compactPerf);
   }
 
   renderMinimap(

@@ -7,6 +7,8 @@ import { TelemetryService } from '../telemetry/TelemetryService';
 import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
 import { multiplayerClient, type MpRoomMode } from '../../services/multiplayerClient';
 import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
+import { clampDeltaSec } from '../performance/GamePerfUtils';
+import { PerformanceMonitor } from '../performance/PerformanceMonitor';
 
 type Direction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'NONE';
 
@@ -81,6 +83,8 @@ export class CyberPacScene extends Phaser.Scene {
   private dotsRemaining = 0;
   private mazeWallGraphics!: Phaser.GameObjects.Graphics;
   private dotsGraphics!: Phaser.GameObjects.Graphics;
+  private powerPelletsGraphics!: Phaser.GameObjects.Graphics;
+  private powerPelletCells: Array<{ cx: number; cy: number }> = [];
 
   // Pac-Hero State
   private pacTileX = 10;
@@ -204,6 +208,7 @@ export class CyberPacScene extends Phaser.Scene {
     this.livesGraphics = this.add.graphics().setDepth(20);
     this.mazeWallGraphics = this.add.graphics();
     this.dotsGraphics = this.add.graphics();
+    this.powerPelletsGraphics = this.add.graphics();
     this.pacGraphics = this.add.graphics();
 
     this.isOnlineMatch = multiplayerClient.isInActiveMatch('cyber_pac');
@@ -694,41 +699,53 @@ export class CyberPacScene extends Phaser.Scene {
 
   private renderDots(): void {
     this.dotsGraphics.clear();
+    this.powerPelletCells.length = 0;
 
     const dotTint = this.getChannelColor('fellow', 0xf8fafc);
     const dotAlpha = this.getChannelAlpha('fellow');
 
-    const powerTint = this.getChannelColor('amblyopic', 0xf43f5e);
-    const powerAlpha = this.getChannelAlpha('amblyopic');
-
-    const pulse = 10 + Math.sin(this.animTime * 6) * 1.5;
-
+    this.dotsGraphics.fillStyle(dotTint, dotAlpha * 0.9);
     for (let r = 0; r < this.gridRows; r++) {
       for (let c = 0; c < this.gridCols; c++) {
         const cell = this.currentGrid[r][c];
-        const cx = this.arenaX + c * this.tileSize + this.tileSize / 2;
-        const cy = this.arenaY + r * this.tileSize + this.tileSize / 2;
-
         if (cell === 0) {
-          // Standard Data Dot
-          this.dotsGraphics.fillStyle(dotTint, dotAlpha * 0.9);
+          const cx = this.arenaX + c * this.tileSize + this.tileSize / 2;
+          const cy = this.arenaY + r * this.tileSize + this.tileSize / 2;
           this.dotsGraphics.fillCircle(cx, cy, 3);
         } else if (cell === 2) {
-          // Super Energizer (Large glowing red/pink pulsing sphere in 4 corners)
-          this.dotsGraphics.fillStyle(0xff66cc, powerAlpha * 0.4);
-          this.dotsGraphics.fillCircle(cx, cy, pulse + 6);
-
-          this.dotsGraphics.fillStyle(powerTint, powerAlpha);
-          this.dotsGraphics.fillCircle(cx, cy, pulse);
-
-          // Specular light highlight dot on sphere
-          this.dotsGraphics.fillStyle(0xffffff, powerAlpha * 0.95);
-          this.dotsGraphics.fillCircle(cx - pulse * 0.35, cy - pulse * 0.35, pulse * 0.3);
-
-          this.dotsGraphics.lineStyle(1.5, 0xffffff, powerAlpha * 0.85);
-          this.dotsGraphics.strokeCircle(cx, cy, pulse);
+          this.powerPelletCells.push({
+            cx: this.arenaX + c * this.tileSize + this.tileSize / 2,
+            cy: this.arenaY + r * this.tileSize + this.tileSize / 2,
+          });
         }
       }
+    }
+    this.renderPowerPellets();
+  }
+
+  private renderPowerPellets(): void {
+    this.powerPelletsGraphics.clear();
+    if (this.powerPelletCells.length === 0) return;
+
+    const powerTint = this.getChannelColor('amblyopic', 0xf43f5e);
+    const powerAlpha = this.getChannelAlpha('amblyopic');
+    const pulse = 10 + Math.sin(this.animTime * 6) * 1.5;
+
+    for (let i = 0; i < this.powerPelletCells.length; i++) {
+      const { cx, cy } = this.powerPelletCells[i];
+      // Super Energizer (Large glowing red/pink pulsing sphere in 4 corners)
+      this.powerPelletsGraphics.fillStyle(0xff66cc, powerAlpha * 0.4);
+      this.powerPelletsGraphics.fillCircle(cx, cy, pulse + 6);
+
+      this.powerPelletsGraphics.fillStyle(powerTint, powerAlpha);
+      this.powerPelletsGraphics.fillCircle(cx, cy, pulse);
+
+      // Specular light highlight dot on sphere
+      this.powerPelletsGraphics.fillStyle(0xffffff, powerAlpha * 0.95);
+      this.powerPelletsGraphics.fillCircle(cx - pulse * 0.35, cy - pulse * 0.35, pulse * 0.3);
+
+      this.powerPelletsGraphics.lineStyle(1.5, 0xffffff, powerAlpha * 0.85);
+      this.powerPelletsGraphics.strokeCircle(cx, cy, pulse);
     }
   }
 
@@ -781,11 +798,11 @@ export class CyberPacScene extends Phaser.Scene {
 
     AchievementManager.tickErrorFree('cyber_pac', delta);
 
-    const deltaSec = delta / 1000;
+    const deltaSec = clampDeltaSec(delta, 0.05);
     this.animTime += deltaSec;
 
-    // Render pulsating dots & super energizers
-    this.renderDots();
+    // Only animate the 4 pulsing super energizers (static maze dots are cached in dotsGraphics)
+    this.renderPowerPellets();
 
     // Update ParticleFX
     this.particleFX.update(deltaSec);
@@ -808,8 +825,10 @@ export class CyberPacScene extends Phaser.Scene {
       }
     }
 
-    // Update Ghosts
+    // Update Ghosts (timed for real PerformanceMonitor AI telemetry)
+    const aiStartMs = performance.now();
     this.updateGhosts(deltaSec);
+    PerformanceMonitor.recordAiTime(performance.now() - aiStartMs);
 
     // Update Bonus Fruit
     this.updateFruit(deltaSec);
@@ -1446,32 +1465,32 @@ export class CyberPacScene extends Phaser.Scene {
   }
 
   private checkCollisions(): void {
-    // Ghost Collision Check
+    // Ghost Collision Check (fast squared distance, forgiving core hitbox)
     this.ghosts.forEach((ghost) => {
       if (ghost.state === 'in_house' || ghost.state === 'eaten') return;
 
-      const dist = Phaser.Math.Distance.Between(this.pacPixelX, this.pacPixelY, ghost.pixelX, ghost.pixelY);
+      const dx = this.pacPixelX - ghost.pixelX;
+      const dy = this.pacPixelY - ghost.pixelY;
+      const dSq = dx * dx + dy * dy;
 
-      if (dist < 14) {
-        if (ghost.state === 'frightened') {
-          // Eat ghost!
-          ghost.state = 'eaten';
-          this.ghostsEaten += 1;
-          const pointsAwarded = 200 * this.ghostMultiplier;
-          this.score += pointsAwarded;
-          this.ghostMultiplier *= 2;
-          this.scoreText.setText(this.score.toString().padStart(5, '0'));
+      if (ghost.state === 'frightened' && dSq < 324) {
+        // Eat ghost! (generous 18px radius)
+        ghost.state = 'eaten';
+        this.ghostsEaten += 1;
+        const pointsAwarded = 200 * this.ghostMultiplier;
+        this.score += pointsAwarded;
+        this.ghostMultiplier *= 2;
+        this.scoreText.setText(this.score.toString().padStart(5, '0'));
 
-          this.particleFX.emitBurst(ghost.pixelX, ghost.pixelY, ghost.color, 24, 260, 'star');
-          triggerImpactJuice(this, 0.015, 180);
+        this.particleFX.emitBurst(ghost.pixelX, ghost.pixelY, ghost.color, 18, 240, 'star');
+        triggerImpactJuice(this, 0.015, 180);
 
-          this.soundSystem.playPacEatGhost();
-          this.showFloatScore(ghost.pixelX, ghost.pixelY, `+${pointsAwarded}`);
-          AchievementManager.recordStat('cyber_pac', 'cp_ghosts', 1);
-        } else if (ghost.state === 'active') {
-          // Player hit by ghost!
-          this.handlePlayerDeath();
-        }
+        this.soundSystem.playPacEatGhost();
+        this.showFloatScore(ghost.pixelX, ghost.pixelY, `+${pointsAwarded}`);
+        AchievementManager.recordStat('cyber_pac', 'cp_ghosts', 1);
+      } else if (ghost.state === 'active' && dSq < 121) {
+        // Player hit by ghost (forgiving 11px core)
+        this.handlePlayerDeath();
       }
     });
 
@@ -1479,9 +1498,10 @@ export class CyberPacScene extends Phaser.Scene {
     if (this.fruitActive) {
       const fruitPixelX = this.arenaX + this.fruitTileX * this.tileSize + this.tileSize / 2;
       const fruitPixelY = this.arenaY + this.fruitTileY * this.tileSize + this.tileSize / 2;
-      const distFruit = Phaser.Math.Distance.Between(this.pacPixelX, this.pacPixelY, fruitPixelX, fruitPixelY);
+      const fdx = this.pacPixelX - fruitPixelX;
+      const fdy = this.pacPixelY - fruitPixelY;
 
-      if (distFruit < 16) {
+      if (fdx * fdx + fdy * fdy < 400) {
         this.fruitActive = false;
         if (this.fruitGraphics) {
           this.fruitGraphics.destroy();

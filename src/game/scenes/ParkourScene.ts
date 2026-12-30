@@ -5,6 +5,9 @@ import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { multiplayerClient } from '../../services/multiplayerClient';
+import { isMobilePerfDevice } from '../config/mobilePerf';
+import { PerformanceManager } from '../performance/PerformanceManager';
+import { DirtyHudTracker, swapRemove } from '../performance/GamePerfUtils';
 import {
   PARKOUR_COURSES,
   PARKOUR_RECORDS,
@@ -157,6 +160,9 @@ export class ParkourScene extends Phaser.Scene {
   private victoryElements: Phaser.GameObjects.GameObject[] = [];
   private victoryShownAt = 0;
   private contrastHandler?: () => void;
+  private hudTracker = new DirtyHudTracker();
+  private lastProgressFillW = -1;
+  private staticFrameRendered = false;
   private isOnlineMatch = false;
   private mpPosAccum = 0;
   private mpTelAccum = 0;
@@ -215,6 +221,9 @@ export class ParkourScene extends Phaser.Scene {
     this.particles = [];
     this.ghosts = [];
     this.dustTimer = 0;
+    this.hudTracker.reset();
+    this.lastProgressFillW = -1;
+    this.staticFrameRendered = false;
 
     this.platforms = this.course.platforms.map((p) => ({
       ...p,
@@ -675,14 +684,21 @@ export class ParkourScene extends Phaser.Scene {
           return;
         }
       }
-      this.renderScene();
+      if (!this.staticFrameRendered) {
+        this.renderScene();
+        this.staticFrameRendered = true;
+      }
       return;
     }
 
     if (this.isPaused) {
-      this.renderScene();
+      if (!this.staticFrameRendered) {
+        this.renderScene();
+        this.staticFrameRendered = true;
+      }
       return;
     }
+    this.staticFrameRendered = false;
 
     const dt = Math.min(rawDelta, 34) * 0.001;
     const stepMs = rawDelta > 34 ? 34 : rawDelta;
@@ -1065,10 +1081,11 @@ export class ParkourScene extends Phaser.Scene {
       }
     }
 
-    // Afterimage ghosts during Dash, Turbo, or high Flow
+    // Afterimage ghosts during Dash, Turbo, or high Flow (lighter on mobile)
     this.ghostTimer -= dt;
+    const ghostInterval = isMobilePerfDevice() ? 0.085 : 0.032;
     if ((this.dashTimer > 0 || this.turboTimer > 0 || this.flow >= 2.2) && this.ghostTimer <= 0) {
-      this.ghostTimer = 0.032;
+      this.ghostTimer = ghostInterval;
       const { runnerColor } = this.getChannelColors();
       this.ghosts.push({
         x: this.px,
@@ -1156,36 +1173,47 @@ export class ParkourScene extends Phaser.Scene {
     const pTop = this.py - activeH;
     const pBottom = this.py;
 
+    const pMidY = this.py - activeH * 0.5;
     for (const r of this.rings) {
       if (r.cooldown > 0) r.cooldown = Math.max(0, r.cooldown - dt);
       if (r.collected) continue;
-      const dist = Phaser.Math.Distance.Between(this.px, this.py - activeH * 0.5, r.x, r.y);
-      if (r.kind === 'gem' && dist < 30) {
+      const dx = this.px - r.x;
+      const dy = pMidY - r.y;
+      const dSq = dx * dx + dy * dy;
+      if (r.kind === 'gem' && dSq < 1296) {
         r.collected = true;
         this.gemsCollected += 1;
         AchievementManager.recordStat('neon_parkour', 'np_gems', 1);
         this.boostFlow(0.2);
         SoundSystem.getInstance().playStickCoin();
-        this.spawnParticles(r.x, r.y, 0x38bdf8, 12, 190);
-      } else if (r.kind === 'dash_ring' && dist < 36 && r.cooldown <= 0) {
+        this.spawnParticles(r.x, r.y, 0x38bdf8, 8, 180);
+      } else if (r.kind === 'dash_ring' && dSq < 1764 && r.cooldown <= 0) {
         r.cooldown = 0.8;
         this.dashAvailable = true;
         this.doubleJumpsLeft = 1;
         this.vy = Math.min(this.vy, -240);
         this.boostFlow(0.25);
         SoundSystem.getInstance().playStickSpecial();
-        this.spawnParticles(r.x, r.y, 0x34d399, 14, 210);
+        this.spawnParticles(r.x, r.y, 0x34d399, 10, 190);
       }
     }
 
     if (this.invulnTimer > 0) return;
 
+    // Forgiving inner core hazard check (no pixel-perfect grazing deaths)
     for (const h of this.hazards) {
       if (h.kind === 'laser_gate' && h.pulsePeriod) {
         const phase = (this.worldTime % h.pulsePeriod) / h.pulsePeriod;
         if (phase > 0.56) continue; // Laser is briefly OFF
       }
-      if (pRight > h.x + 3 && pLeft < h.x + h.w - 3 && pBottom > h.y + 3 && pTop < h.y + h.h - 3) {
+      const padX = Math.min(9, h.w * 0.24);
+      const padY = Math.min(9, h.h * 0.24);
+      if (
+        pRight > h.x + padX &&
+        pLeft < h.x + h.w - padX &&
+        pBottom > h.y + padY &&
+        pTop < h.y + h.h - padY
+      ) {
         this.handleRespawn(h.kind === 'ceiling_duct' ? 'Láser superior' : 'Obstáculo');
         break;
       }
@@ -1264,13 +1292,13 @@ export class ParkourScene extends Phaser.Scene {
       p.y += p.vy * dt;
       p.vy += 420 * dt;
       p.alpha = Math.max(0, p.life / p.maxLife);
-      if (p.life <= 0) this.particles.splice(i, 1);
+      if (p.life <= 0) swapRemove(this.particles, i);
     }
 
     for (let i = this.ghosts.length - 1; i >= 0; i--) {
       const gh = this.ghosts[i];
       gh.alpha -= dt * 2.8;
-      if (gh.alpha <= 0) this.ghosts.splice(i, 1);
+      if (gh.alpha <= 0) swapRemove(this.ghosts, i);
     }
   }
 
@@ -1299,27 +1327,37 @@ export class ParkourScene extends Phaser.Scene {
     );
     const trackW = 230;
     const trackH = 11;
-    const g = this.progressBarGraphics;
-    g.clear();
-    g.fillStyle(0x0b1630, 0.95);
-    g.fillRoundedRect(this.progressBarX, this.progressBarY, trackW, trackH, 5.5);
     const fillW = progress > 0.01 ? Math.max(12, trackW * progress) : 0;
-    if (fillW > 0) {
-      g.fillStyle(this.course.accentColor, 0.95);
-      g.fillRoundedRect(this.progressBarX + 1, this.progressBarY + 1, fillW - 2, trackH - 2, 4.5);
+    const roundedFillW = Math.round(fillW);
+    if (roundedFillW !== this.lastProgressFillW) {
+      this.lastProgressFillW = roundedFillW;
+      const g = this.progressBarGraphics;
+      g.clear();
+      g.fillStyle(0x0b1630, 0.95);
+      g.fillRoundedRect(this.progressBarX, this.progressBarY, trackW, trackH, 5.5);
+      if (roundedFillW > 0) {
+        g.fillStyle(this.course.accentColor, 0.95);
+        g.fillRoundedRect(this.progressBarX + 1, this.progressBarY + 1, roundedFillW - 2, trackH - 2, 4.5);
+      }
+      g.lineStyle(1.2, 0x38bdf8, 0.7);
+      g.strokeRoundedRect(this.progressBarX, this.progressBarY, trackW, trackH, 5.5);
     }
-    g.lineStyle(1.2, 0x38bdf8, 0.7);
-    g.strokeRoundedRect(this.progressBarX, this.progressBarY, trackW, trackH, 5.5);
 
-    this.progressPctText.setText(`${Math.round(progress * 100)}%`);
-    this.timerText.setText(formatParkourTime(this.elapsedMs));
-    this.gemsText.setText(`${this.gemsCollected}/${this.totalGems}`);
-    this.flowText.setText(`FLOW x${this.flow.toFixed(1)}`);
+    const pctStr = `${Math.round(progress * 100)}%`;
+    if (this.hudTracker.changed('pct', pctStr)) this.progressPctText.setText(pctStr);
+    const timeStr = formatParkourTime(this.elapsedMs);
+    if (this.hudTracker.changed('time', timeStr)) this.timerText.setText(timeStr);
+    const gemsStr = `${this.gemsCollected}/${this.totalGems}`;
+    if (this.hudTracker.changed('gems', gemsStr)) this.gemsText.setText(gemsStr);
+    const flowStr = `FLOW x${this.flow.toFixed(1)}`;
+    if (this.hudTracker.changed('flow', flowStr)) this.flowText.setText(flowStr);
 
-    if (this.dashAvailable) {
-      this.dashText.setText('⚡ DASH LISTO').setColor('#34d399');
-    } else {
-      this.dashText.setText('⚡ DASH EN USO').setColor('#94a3b8');
+    if (this.hudTracker.changed('dash', this.dashAvailable)) {
+      if (this.dashAvailable) {
+        this.dashText.setText('⚡ DASH LISTO').setColor('#34d399');
+      } else {
+        this.dashText.setText('⚡ DASH EN USO').setColor('#94a3b8');
+      }
     }
   }
 
@@ -1342,8 +1380,11 @@ export class ParkourScene extends Phaser.Scene {
       drawParkourRooftop(wg, p, this.worldTime, this.course.accentColor, fellowAlpha);
     }
 
-    // Bounce & Turbo Pads
+    // Bounce & Turbo Pads (frustum-culled)
+    const viewMinX = cam.scrollX - 100;
+    const viewMaxX = cam.scrollX + width + 100;
     for (const pad of this.course.pads) {
+      if (pad.x + pad.w < viewMinX || pad.x > viewMaxX) continue;
       if (pad.kind === 'spring') {
         wg.fillStyle(0x10b981, 0.95);
         wg.fillRoundedRect(pad.x, pad.y, pad.w, 12, 4);
@@ -1370,19 +1411,21 @@ export class ParkourScene extends Phaser.Scene {
       drawParkourHazard(wg, h, this.worldTime, fellowAlpha);
     }
 
-    // Checkpoints
-    this.course.checkpoints.forEach((cp, idx) => {
+    // Checkpoints (frustum-culled)
+    for (let idx = 0; idx < this.course.checkpoints.length; idx++) {
+      const cp = this.course.checkpoints[idx];
+      if (cp.x < viewMinX || cp.x > viewMaxX) continue;
       const active = idx <= this.activeCheckpointIdx;
       const col = active ? 0x34d399 : 0x64748b;
       wg.lineStyle(3, 0xe2e8f0, 0.9);
       wg.lineBetween(cp.x, cp.y, cp.x, cp.y - 54);
       wg.fillStyle(col, 0.95);
       wg.fillTriangle(cp.x + 2, cp.y - 54, cp.x + 26, cp.y - 44, cp.x + 2, cp.y - 34);
-    });
+    }
 
-    // Faceted Gems & Dash Rings
+    // Faceted Gems & Dash Rings (frustum-culled)
     for (const r of this.rings) {
-      if (r.collected) continue;
+      if (r.collected || r.x < viewMinX || r.x > viewMaxX) continue;
       if (r.kind === 'gem') {
         drawParkourGem(wg, r.x, r.y, this.worldTime, gemColor);
       } else {
@@ -1395,16 +1438,18 @@ export class ParkourScene extends Phaser.Scene {
       }
     }
 
-    // Finish Portal
+    // Finish Portal (frustum-culled)
     const fx = this.course.finish.x;
     const fy = this.course.finish.y;
-    const portalPulse = 1 + Math.sin(this.worldTime * 5) * 0.06;
-    wg.lineStyle(5, 0xfde047, 0.95);
-    wg.strokeEllipse(fx, fy - 48, 44 * portalPulse, 82 * portalPulse);
-    wg.fillStyle(0xfbbf24, 0.25);
-    wg.fillEllipse(fx, fy - 48, 36 * portalPulse, 72 * portalPulse);
-    wg.fillStyle(0xffffff, 0.9);
-    wg.fillCircle(fx, fy - 48, 8 * portalPulse);
+    if (fx >= viewMinX - 40 && fx <= viewMaxX + 40) {
+      const portalPulse = 1 + Math.sin(this.worldTime * 5) * 0.06;
+      wg.lineStyle(5, 0xfde047, 0.95);
+      wg.strokeEllipse(fx, fy - 48, 44 * portalPulse, 82 * portalPulse);
+      wg.fillStyle(0xfbbf24, 0.25);
+      wg.fillEllipse(fx, fy - 48, 36 * portalPulse, 72 * portalPulse);
+      wg.fillStyle(0xffffff, 0.9);
+      wg.fillCircle(fx, fy - 48, 8 * portalPulse);
+    }
 
     // 3. Player, Scarf, Ghosts, Dust & Particles
     const pg = this.playerGraphics;
@@ -1464,7 +1509,11 @@ export class ParkourScene extends Phaser.Scene {
   }
 
   private spawnParticles(x: number, y: number, color: number, count: number, speed: number): void {
-    for (let i = 0; i < count; i++) {
+    const profile = PerformanceManager.getProfile();
+    const budget = Math.max(0, profile.maxParticles - this.particles.length);
+    if (budget <= 0) return;
+    const scaledCount = Math.min(budget, Math.max(1, Math.round(count * profile.particleScale)));
+    for (let i = 0; i < scaledCount; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = speed * (0.35 + Math.random() * 0.75);
       const life = 0.25 + Math.random() * 0.25;
@@ -1505,6 +1554,7 @@ export class ParkourScene extends Phaser.Scene {
 
   private togglePause(): void {
     this.isPaused = !this.isPaused;
+    this.staticFrameRendered = false;
     if (this.isPaused) {
       this.showPauseModal();
     } else {

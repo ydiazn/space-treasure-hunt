@@ -6,6 +6,7 @@ import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
 import { multiplayerClient } from '../../services/multiplayerClient';
+import { swapRemove } from '../performance/GamePerfUtils';
 import {
   BS_ARENA_LEFT,
   BS_ARENA_RIGHT,
@@ -117,8 +118,19 @@ export class BubbleShooterScene extends Phaser.Scene {
   // Graphics Layers
   private backdropGraphics!: Phaser.GameObjects.Graphics;
   private arenaGraphics!: Phaser.GameObjects.Graphics;
+  private aimGraphics!: Phaser.GameObjects.Graphics;
+  private gridBubblesGraphics!: Phaser.GameObjects.Graphics;
   private orbGraphics!: Phaser.GameObjects.Graphics;
   private fxGraphics!: Phaser.GameObjects.Graphics;
+
+  // Render & Raycast Dirty Caches
+  private lastBackdropKey = '';
+  private lastArenaKey = '';
+  private gridVersion = 1;
+  private renderedGridKey = '';
+  private cachedAimKey = '';
+  private cachedAimDots: { x: number; y: number }[] = [];
+  private cachedAimHit: { x: number; y: number; kind: 'ceiling' | 'bubble' } | null = null;
 
   // HUD Refs
   private scoreText!: Phaser.GameObjects.Text;
@@ -240,6 +252,11 @@ export class BubbleShooterScene extends Phaser.Scene {
 
     this.ceilingOffsetPx = 0;
     this.rowParityBase = 0;
+    this.gridVersion += 1;
+    this.lastBackdropKey = '';
+    this.lastArenaKey = '';
+    this.renderedGridKey = '';
+    this.cachedAimKey = '';
     this.shotsUntilDrop = this.level.shotsPerDrop;
     this.endlessRowsPushed = 0;
 
@@ -291,8 +308,14 @@ export class BubbleShooterScene extends Phaser.Scene {
   private createGraphicsLayers(): void {
     this.backdropGraphics = this.add.graphics().setDepth(1);
     this.arenaGraphics = this.add.graphics().setDepth(3);
+    this.aimGraphics = this.add.graphics().setDepth(4);
+    this.gridBubblesGraphics = this.add.graphics().setDepth(5);
     this.orbGraphics = this.add.graphics().setDepth(6);
     this.fxGraphics = this.add.graphics().setDepth(9);
+    this.lastBackdropKey = '';
+    this.lastArenaKey = '';
+    this.renderedGridKey = '';
+    this.cachedAimKey = '';
   }
 
   private createSidePanelsAndHud(): void {
@@ -819,15 +842,20 @@ export class BubbleShooterScene extends Phaser.Scene {
         return;
       }
 
-      // Collision with any existing grid bubble
+      // Collision with any existing grid bubble (row-culled fast squared distance)
       let collided = false;
-      this.grid.forEach((cell) => {
-        if (collided) return;
+      const hitThreshSq = (BS_RADIUS * 1.84) * (BS_RADIUS * 1.84);
+      const approxRow = Math.round((orb.y - ceilingLimit) / BS_ROW_DY);
+      for (const cell of this.grid.values()) {
+        if (Math.abs(cell.row - approxRow) > 2) continue;
         const pos = hexCellToWorld(cell.row, cell.col, this.ceilingOffsetPx, this.rowParityBase);
-        if (Math.hypot(orb.x - pos.x, orb.y - pos.y) <= BS_RADIUS * 1.84) {
+        const dx = orb.x - pos.x;
+        const dy = orb.y - pos.y;
+        if (dx * dx + dy * dy <= hitThreshSq) {
           collided = true;
+          break;
         }
-      });
+      }
 
       if (collided) {
         this.snapOrbToGrid(orb);
@@ -848,12 +876,11 @@ export class BubbleShooterScene extends Phaser.Scene {
       )
     );
 
-    let bestCell: { row: number; col: number; dist: number } | null = null;
+    let bestCell: { row: number; col: number; distSq: number } | null = null;
     for (let r = Math.max(0, approxRow - 2); r <= Math.min(15, approxRow + 2); r++) {
       const cols = getColsForRow(r, this.rowParityBase);
       for (let c = 0; c < cols; c++) {
         if (this.grid.has(this.cellKey(r, c))) continue;
-        // Must touch ceiling (r===0) or at least one occupied neighbor
         const touchesCeiling = r === 0;
         const hasNeighbor = getHexNeighbors(r, c, this.rowParityBase).some((nb) =>
           this.grid.has(this.cellKey(nb.row, nb.col))
@@ -861,23 +888,26 @@ export class BubbleShooterScene extends Phaser.Scene {
         if (!touchesCeiling && !hasNeighbor) continue;
 
         const pos = hexCellToWorld(r, c, this.ceilingOffsetPx, this.rowParityBase);
-        const d = Math.hypot(orb.x - pos.x, orb.y - pos.y);
-        if (!bestCell || d < bestCell.dist) {
-          bestCell = { row: r, col: c, dist: d };
+        const dx = orb.x - pos.x;
+        const dy = orb.y - pos.y;
+        const dSq = dx * dx + dy * dy;
+        if (!bestCell || dSq < bestCell.distSq) {
+          bestCell = { row: r, col: c, distSq: dSq };
         }
       }
     }
 
     if (!bestCell) {
-      // Fallback search across all rows
       for (let r = 0; r < 16; r++) {
         const cols = getColsForRow(r, this.rowParityBase);
         for (let c = 0; c < cols; c++) {
           if (this.grid.has(this.cellKey(r, c))) continue;
           const pos = hexCellToWorld(r, c, this.ceilingOffsetPx, this.rowParityBase);
-          const d = Math.hypot(orb.x - pos.x, orb.y - pos.y);
-          if (!bestCell || d < bestCell.dist) {
-            bestCell = { row: r, col: c, dist: d };
+          const dx = orb.x - pos.x;
+          const dy = orb.y - pos.y;
+          const dSq = dx * dx + dy * dy;
+          if (!bestCell || dSq < bestCell.distSq) {
+            bestCell = { row: r, col: c, distSq: dSq };
           }
         }
       }
@@ -896,8 +926,8 @@ export class BubbleShooterScene extends Phaser.Scene {
       armorHp: 1,
     };
     this.grid.set(this.cellKey(snapped.row, snapped.col), snapped);
-
     const poppedCount = this.resolveSnapMatches(snapped);
+    this.gridVersion += 1;
 
     if (poppedCount > 0) {
       this.combo += 1;
@@ -1125,6 +1155,7 @@ export class BubbleShooterScene extends Phaser.Scene {
       const key = this.cellKey(cell.row, cell.col);
       if (!this.grid.has(key)) return;
       this.grid.delete(key);
+      this.gridVersion += 1;
       count += 1;
 
       const pos = hexCellToWorld(cell.row, cell.col, this.ceilingOffsetPx, this.rowParityBase);
@@ -1224,6 +1255,7 @@ export class BubbleShooterScene extends Phaser.Scene {
 
     if (this.mode === 'campaign') {
       this.ceilingOffsetPx += BS_ROW_DY * 0.52;
+      this.gridVersion += 1;
       this.cameras.main.shake(100, 0.003);
       this.spawnNotice(550, BS_ARENA_TOP + 36 + this.ceilingOffsetPx, '⚠️ ¡TECHO DESCIENDE!', '#fb7185');
     } else {
@@ -1263,6 +1295,7 @@ export class BubbleShooterScene extends Phaser.Scene {
     }
 
     this.grid = shifted;
+    this.gridVersion += 1;
     this.spawnNotice(550, BS_ARENA_TOP + 36, `⬇️ NUEVA FILA #${this.endlessRowsPushed}`, '#f472b6');
   }
 
@@ -1278,38 +1311,40 @@ export class BubbleShooterScene extends Phaser.Scene {
   }
 
   private updateParticlesAndFalls(dtMs: number, dtSec: number): void {
-    const aliveFalls: FallingOrb[] = [];
-    for (const f of this.fallingOrbs) {
+    for (let i = this.fallingOrbs.length - 1; i >= 0; i--) {
+      const f = this.fallingOrbs[i];
       f.vy += 680 * dtSec;
       f.x += f.vx * dtSec;
       f.y += f.vy * dtSec;
       if (f.y > 520) f.alpha -= dtSec * 3;
-      if (f.y < 670 && f.alpha > 0.05) {
-        aliveFalls.push(f);
+      if (f.y >= 670 || f.alpha <= 0.05) {
+        swapRemove(this.fallingOrbs, i);
       }
     }
-    this.fallingOrbs = aliveFalls;
 
-    this.bursts.forEach((b) => {
+    for (let i = this.bursts.length - 1; i >= 0; i--) {
+      const b = this.bursts[i];
       b.ttlMs -= dtMs;
-      const p = 1 - Math.max(0, b.ttlMs / b.maxTtlMs);
-      b.radius = BS_RADIUS * 0.5 + (b.maxRadius - BS_RADIUS * 0.5) * p;
-    });
-    this.bursts = this.bursts.filter((b) => b.ttlMs > 0);
+      if (b.ttlMs <= 0) {
+        swapRemove(this.bursts, i);
+      } else {
+        const p = 1 - Math.max(0, b.ttlMs / b.maxTtlMs);
+        b.radius = BS_RADIUS * 0.5 + (b.maxRadius - BS_RADIUS * 0.5) * p;
+      }
+    }
 
-    const aliveNotices: FloatingScore[] = [];
-    for (const n of this.notices) {
+    for (let i = this.notices.length - 1; i >= 0; i--) {
+      const n = this.notices[i];
       n.ttlMs -= dtMs;
       if (n.ttlMs <= 0) {
         n.textObj.destroy();
+        swapRemove(this.notices, i);
       } else {
         n.y += n.vy * dtSec;
         n.textObj.setPosition(n.x, n.y);
         n.textObj.setAlpha(Math.min(1, n.ttlMs / (n.maxTtlMs * 0.4)));
-        aliveNotices.push(n);
       }
     }
-    this.notices = aliveNotices;
   }
 
   private spawnNotice(x: number, y: number, text: string, colorHex: string): void {
@@ -1371,76 +1406,107 @@ export class BubbleShooterScene extends Phaser.Scene {
     const { width, height } = this.scale;
     const fellowAlpha = Math.max(0.28, (GameConfig.clinical.fellowEyeContrast / 100) * 0.9);
 
-    // 1. Deep backdrop
-    this.backdropGraphics.clear();
-    this.backdropGraphics.fillStyle(this.level.bgTint, 1);
-    this.backdropGraphics.fillRect(0, 0, width, height);
-
-    // 2. Arena Walls, Hex Reference, Ceiling & Danger Line (fellow-eye contrast)
-    this.arenaGraphics.clear();
-    this.arenaGraphics.fillStyle(0x040919, 0.92);
-    this.arenaGraphics.fillRect(
-      BS_ARENA_LEFT,
-      BS_ARENA_TOP,
-      BS_ARENA_RIGHT - BS_ARENA_LEFT,
-      height - BS_ARENA_TOP - 14
-    );
-
-    // Subtle hex background dots for binocular depth reference
-    for (let r = 0; r < 11; r++) {
-      const cols = getColsForRow(r, this.rowParityBase);
-      for (let c = 0; c < cols; c++) {
-        const pt = hexCellToWorld(r, c, this.ceilingOffsetPx, this.rowParityBase);
-        if (pt.y < BS_DANGER_Y - 10) {
-          this.arenaGraphics.fillStyle(this.level.accentColor, fellowAlpha * 0.14);
-          this.arenaGraphics.fillCircle(pt.x, pt.y, 2.5);
-        }
-      }
+    // 1. Deep backdrop (cached — redrawn only on level/size change)
+    const backdropKey = `${this.level.bgTint}|${width}|${height}`;
+    if (backdropKey !== this.lastBackdropKey) {
+      this.lastBackdropKey = backdropKey;
+      this.backdropGraphics.clear();
+      this.backdropGraphics.fillStyle(this.level.bgTint, 1);
+      this.backdropGraphics.fillRect(0, 0, width, height);
     }
 
-    // Metallic Side Rails
-    this.arenaGraphics.lineStyle(4, this.level.railColor, Math.min(1, fellowAlpha + 0.15));
-    this.arenaGraphics.beginPath();
-    this.arenaGraphics.moveTo(BS_ARENA_LEFT, BS_ARENA_TOP);
-    this.arenaGraphics.lineTo(BS_ARENA_LEFT, height - 14);
-    this.arenaGraphics.moveTo(BS_ARENA_RIGHT, BS_ARENA_TOP);
-    this.arenaGraphics.lineTo(BS_ARENA_RIGHT, height - 14);
-    this.arenaGraphics.strokePath();
+    // 2. Static Arena Walls, Hex Reference Dots & Ceiling Bar (cached)
+    const arenaKey = `${this.level.index}|${Math.round(this.ceilingOffsetPx * 10)}|${this.rowParityBase}|${Math.round(fellowAlpha * 100)}|${width}|${height}`;
+    if (arenaKey !== this.lastArenaKey) {
+      this.lastArenaKey = arenaKey;
+      this.arenaGraphics.clear();
+      this.arenaGraphics.fillStyle(0x040919, 0.92);
+      this.arenaGraphics.fillRect(
+        BS_ARENA_LEFT,
+        BS_ARENA_TOP,
+        BS_ARENA_RIGHT - BS_ARENA_LEFT,
+        height - BS_ARENA_TOP - 14
+      );
 
-    // Mechanical Ceiling Bar
-    const ceilY = BS_ARENA_TOP + 10 + this.ceilingOffsetPx;
-    this.arenaGraphics.fillStyle(0x1e293b, 0.95);
-    this.arenaGraphics.fillRect(BS_ARENA_LEFT + 2, BS_ARENA_TOP, BS_ARENA_RIGHT - BS_ARENA_LEFT - 4, Math.max(8, ceilY - BS_ARENA_TOP));
-    this.arenaGraphics.lineStyle(2.5, this.level.accentColor, 0.9);
-    this.arenaGraphics.beginPath();
-    this.arenaGraphics.moveTo(BS_ARENA_LEFT + 2, ceilY);
-    this.arenaGraphics.lineTo(BS_ARENA_RIGHT - 2, ceilY);
-    this.arenaGraphics.strokePath();
+      // Subtle hex background dots for binocular depth reference
+      for (let r = 0; r < 11; r++) {
+        const cols = getColsForRow(r, this.rowParityBase);
+        for (let c = 0; c < cols; c++) {
+          const pt = hexCellToWorld(r, c, this.ceilingOffsetPx, this.rowParityBase);
+          if (pt.y < BS_DANGER_Y - 10) {
+            this.arenaGraphics.fillStyle(this.level.accentColor, fellowAlpha * 0.14);
+            this.arenaGraphics.fillCircle(pt.x, pt.y, 2.5);
+          }
+        }
+      }
 
-    // Danger Threshold Line
-    this.arenaGraphics.lineStyle(2, 0xf43f5e, 0.45 + Math.sin(this.worldTime * 4) * 0.2);
-    for (let dx = BS_ARENA_LEFT + 8; dx < BS_ARENA_RIGHT - 12; dx += 18) {
+      // Metallic Side Rails
+      this.arenaGraphics.lineStyle(4, this.level.railColor, Math.min(1, fellowAlpha + 0.15));
       this.arenaGraphics.beginPath();
-      this.arenaGraphics.moveTo(dx, BS_DANGER_Y);
-      this.arenaGraphics.lineTo(dx + 10, BS_DANGER_Y);
+      this.arenaGraphics.moveTo(BS_ARENA_LEFT, BS_ARENA_TOP);
+      this.arenaGraphics.lineTo(BS_ARENA_LEFT, height - 14);
+      this.arenaGraphics.moveTo(BS_ARENA_RIGHT, BS_ARENA_TOP);
+      this.arenaGraphics.lineTo(BS_ARENA_RIGHT, height - 14);
+      this.arenaGraphics.strokePath();
+
+      // Mechanical Ceiling Bar
+      const ceilY = BS_ARENA_TOP + 10 + this.ceilingOffsetPx;
+      this.arenaGraphics.fillStyle(0x1e293b, 0.95);
+      this.arenaGraphics.fillRect(BS_ARENA_LEFT + 2, BS_ARENA_TOP, BS_ARENA_RIGHT - BS_ARENA_LEFT - 4, Math.max(8, ceilY - BS_ARENA_TOP));
+      this.arenaGraphics.lineStyle(2.5, this.level.accentColor, 0.9);
+      this.arenaGraphics.beginPath();
+      this.arenaGraphics.moveTo(BS_ARENA_LEFT + 2, ceilY);
+      this.arenaGraphics.lineTo(BS_ARENA_RIGHT - 2, ceilY);
       this.arenaGraphics.strokePath();
     }
 
-    // Aim Raycast Preview (with 1 wall bounce)
+    // 2b. Dynamic Danger Pulse & Cached Aim Raycast Preview
+    this.aimGraphics.clear();
+    this.aimGraphics.lineStyle(2, 0xf43f5e, 0.45 + Math.sin(this.worldTime * 4) * 0.2);
+    for (let dx = BS_ARENA_LEFT + 8; dx < BS_ARENA_RIGHT - 12; dx += 18) {
+      this.aimGraphics.beginPath();
+      this.aimGraphics.moveTo(dx, BS_DANGER_Y);
+      this.aimGraphics.lineTo(dx + 10, BS_DANGER_Y);
+      this.aimGraphics.strokePath();
+    }
     if (this.state === 'READY') {
       this.drawAimTrajectory();
     }
 
-    // 3. Draw Grid Bubbles + Flying + Falling + Cannon + Next Preview
+    // 3a. Cached Static Grid Bubbles (only redrawn when grid changes or rainbow pulses)
+    let hasRainbowInGrid = false;
+    for (const cell of this.grid.values()) {
+      if (cell.special === 'rainbow') {
+        hasRainbowInGrid = true;
+        break;
+      }
+    }
+    const rainbowPhase = hasRainbowInGrid ? Math.floor(this.worldTime * 5) % BUBBLE_COLOR_ORDER.length : 0;
+    const gridKey = `${this.gridVersion}|${Math.round(this.ceilingOffsetPx * 10)}|${this.rowParityBase}|${rainbowPhase}`;
+    if (gridKey !== this.renderedGridKey) {
+      this.renderedGridKey = gridKey;
+      this.gridBubblesGraphics.clear();
+      this.grid.forEach((cell) => {
+        const pos = hexCellToWorld(cell.row, cell.col, this.ceilingOffsetPx, this.rowParityBase);
+        this.drawSingleBubble(
+          pos.x,
+          pos.y,
+          BS_RADIUS - 1,
+          cell.color,
+          cell.special,
+          cell.armorHp,
+          1,
+          this.gridBubblesGraphics
+        );
+      });
+    }
+
+    // 3b. Dynamic Orbs (Falling + Cannon + Loaded + Flying + Next Preview)
     this.orbGraphics.clear();
 
-    this.grid.forEach((cell) => {
-      const pos = hexCellToWorld(cell.row, cell.col, this.ceilingOffsetPx, this.rowParityBase);
-      this.drawSingleBubble(pos.x, pos.y, BS_RADIUS - 1, cell.color, cell.special, cell.armorHp, 1);
-    });
-
-    for (const f of this.fallingOrbs) {
-      this.drawSingleBubble(f.x, f.y, BS_RADIUS - 1, f.color, f.special, 1, Math.max(0, f.alpha));
+    for (let i = 0; i < this.fallingOrbs.length; i++) {
+      const f = this.fallingOrbs[i];
+      this.drawSingleBubble(f.x, f.y, BS_RADIUS - 1, f.color, f.special, 1, Math.max(0, f.alpha), this.orbGraphics);
     }
 
     // Launcher Base & Barrel
@@ -1455,7 +1521,8 @@ export class BubbleShooterScene extends Phaser.Scene {
         this.activeOrb.color,
         this.activeOrb.special,
         1,
-        1
+        1,
+        this.orbGraphics
       );
     }
 
@@ -1468,16 +1535,18 @@ export class BubbleShooterScene extends Phaser.Scene {
         this.flyingOrb.color,
         this.flyingOrb.special,
         1,
-        1
+        1,
+        this.orbGraphics
       );
     }
 
     // Next Bubble inside Left Sidebar Preview Box
-    this.drawSingleBubble(132, 278, 22, this.nextOrb.color, this.nextOrb.special, 1, 1);
+    this.drawSingleBubble(132, 278, 22, this.nextOrb.color, this.nextOrb.special, 1, 1, this.orbGraphics);
 
     // 4. Pop Bursts
     this.fxGraphics.clear();
-    for (const b of this.bursts) {
+    for (let i = 0; i < this.bursts.length; i++) {
+      const b = this.bursts[i];
       const alpha = Math.max(0, b.ttlMs / b.maxTtlMs);
       this.fxGraphics.fillStyle(b.color, 0.3 * alpha);
       this.fxGraphics.fillCircle(b.x, b.y, b.radius);
@@ -1487,59 +1556,85 @@ export class BubbleShooterScene extends Phaser.Scene {
   }
 
   private drawAimTrajectory(): void {
-    let x = BS_CANNON_X;
-    let y = BS_CANNON_Y;
-    let vx = Math.cos(this.aimAngle);
-    let vy = Math.sin(this.aimAngle);
+    const aimKey = `${Math.round(this.aimAngle * 1000)}|${Math.round(this.ceilingOffsetPx * 10)}|${this.rowParityBase}|${this.gridVersion}`;
+    if (aimKey !== this.cachedAimKey) {
+      this.cachedAimKey = aimKey;
+      this.cachedAimDots.length = 0;
+      this.cachedAimHit = null;
 
-    const stepPx = 11;
-    const ceilingLimit = BS_ARENA_TOP + BS_RADIUS + 10 + this.ceilingOffsetPx;
-    let bounces = 0;
+      let x = BS_CANNON_X;
+      let y = BS_CANNON_Y;
+      let vx = Math.cos(this.aimAngle);
+      let vy = Math.sin(this.aimAngle);
 
-    for (let i = 0; i < 65; i++) {
-      x += vx * stepPx;
-      y += vy * stepPx;
+      const stepPx = 11;
+      const ceilingLimit = BS_ARENA_TOP + BS_RADIUS + 10 + this.ceilingOffsetPx;
+      const hitRadSq = (BS_RADIUS * 1.8) * (BS_RADIUS * 1.8);
+      let bounces = 0;
 
-      if (x <= BS_ARENA_LEFT + BS_RADIUS) {
-        x = BS_ARENA_LEFT + BS_RADIUS;
-        vx = Math.abs(vx);
-        bounces += 1;
-      } else if (x >= BS_ARENA_RIGHT - BS_RADIUS) {
-        x = BS_ARENA_RIGHT - BS_RADIUS;
-        vx = -Math.abs(vx);
-        bounces += 1;
-      }
+      for (let i = 0; i < 65; i++) {
+        x += vx * stepPx;
+        y += vy * stepPx;
 
-      if (y <= ceilingLimit || bounces > 1) {
-        this.arenaGraphics.lineStyle(2, 0xffffff, 0.8);
-        this.arenaGraphics.strokeCircle(x, y, 6);
-        break;
-      }
-
-      let hit = false;
-      this.grid.forEach((cell) => {
-        if (hit) return;
-        const p = hexCellToWorld(cell.row, cell.col, this.ceilingOffsetPx, this.rowParityBase);
-        if (Math.hypot(x - p.x, y - p.y) <= BS_RADIUS * 1.8) {
-          hit = true;
+        if (x <= BS_ARENA_LEFT + BS_RADIUS) {
+          x = BS_ARENA_LEFT + BS_RADIUS;
+          vx = Math.abs(vx);
+          bounces += 1;
+        } else if (x >= BS_ARENA_RIGHT - BS_RADIUS) {
+          x = BS_ARENA_RIGHT - BS_RADIUS;
+          vx = -Math.abs(vx);
+          bounces += 1;
         }
-      });
 
-      if (hit) {
-        this.arenaGraphics.lineStyle(2.2, 0xfde047, 0.9);
-        this.arenaGraphics.strokeCircle(x, y, 7);
-        break;
+        if (y <= ceilingLimit || bounces > 1) {
+          this.cachedAimHit = { x, y, kind: 'ceiling' };
+          break;
+        }
+
+        let hit = false;
+        const approxRow = Math.round((y - ceilingLimit) / BS_ROW_DY);
+        for (const cell of this.grid.values()) {
+          if (Math.abs(cell.row - approxRow) > 2) continue;
+          const p = hexCellToWorld(cell.row, cell.col, this.ceilingOffsetPx, this.rowParityBase);
+          const dx = x - p.x;
+          const dy = y - p.y;
+          if (dx * dx + dy * dy <= hitRadSq) {
+            hit = true;
+            break;
+          }
+        }
+
+        if (hit) {
+          this.cachedAimHit = { x, y, kind: 'bubble' };
+          break;
+        }
+
+        if (i >= 3 && i % 2 === 0) {
+          this.cachedAimDots.push({ x, y });
+        }
       }
+    }
 
-      if (i >= 3 && i % 2 === 0) {
-        const dotColor =
-          this.activeOrb.special === 'rainbow'
-            ? 0xf472b6
-            : this.activeOrb.special === 'bomb'
-            ? 0xf97316
-            : BUBBLE_COLORS[this.activeOrb.color].highlight;
-        this.arenaGraphics.fillStyle(dotColor, 0.85 - i * 0.008);
-        this.arenaGraphics.fillCircle(x, y, 3.2);
+    const dotColor =
+      this.activeOrb.special === 'rainbow'
+        ? 0xf472b6
+        : this.activeOrb.special === 'bomb'
+        ? 0xf97316
+        : BUBBLE_COLORS[this.activeOrb.color].highlight;
+
+    for (let i = 0; i < this.cachedAimDots.length; i++) {
+      const pt = this.cachedAimDots[i];
+      this.aimGraphics.fillStyle(dotColor, Math.max(0.25, 0.85 - i * 0.016));
+      this.aimGraphics.fillCircle(pt.x, pt.y, 3.2);
+    }
+
+    if (this.cachedAimHit) {
+      if (this.cachedAimHit.kind === 'bubble') {
+        this.aimGraphics.lineStyle(2.2, 0xfde047, 0.9);
+        this.aimGraphics.strokeCircle(this.cachedAimHit.x, this.cachedAimHit.y, 7);
+      } else {
+        this.aimGraphics.lineStyle(2, 0xffffff, 0.8);
+        this.aimGraphics.strokeCircle(this.cachedAimHit.x, this.cachedAimHit.y, 6);
       }
     }
   }
@@ -1577,51 +1672,52 @@ export class BubbleShooterScene extends Phaser.Scene {
     color: BubbleColorId,
     special: BubbleSpecialType,
     armorHp: number,
-    alpha: number
+    alpha: number,
+    g: Phaser.GameObjects.Graphics = this.orbGraphics
   ): void {
     if (special === 'rainbow') {
       const idx = Math.floor(this.worldTime * 5) % BUBBLE_COLOR_ORDER.length;
       const cA = BUBBLE_COLORS[BUBBLE_COLOR_ORDER[idx]];
       const cB = BUBBLE_COLORS[BUBBLE_COLOR_ORDER[(idx + 2) % BUBBLE_COLOR_ORDER.length]];
-      this.orbGraphics.fillStyle(cA.fill, alpha);
-      this.orbGraphics.fillCircle(x, y, r);
-      this.orbGraphics.lineStyle(3, cB.highlight, alpha);
-      this.orbGraphics.strokeCircle(x, y, r - 2);
-      this.orbGraphics.fillStyle(0xffffff, 0.9 * alpha);
-      this.orbGraphics.fillCircle(x, y, r * 0.34);
+      g.fillStyle(cA.fill, alpha);
+      g.fillCircle(x, y, r);
+      g.lineStyle(3, cB.highlight, alpha);
+      g.strokeCircle(x, y, r - 2);
+      g.fillStyle(0xffffff, 0.9 * alpha);
+      g.fillCircle(x, y, r * 0.34);
       return;
     }
 
     if (special === 'bomb') {
-      this.orbGraphics.fillStyle(0x1f2937, alpha);
-      this.orbGraphics.fillCircle(x, y, r);
-      this.orbGraphics.lineStyle(3, 0xf97316, alpha);
-      this.orbGraphics.strokeCircle(x, y, r);
-      this.orbGraphics.fillStyle(0xfef08a, 0.95 * alpha);
-      this.orbGraphics.fillCircle(x, y, r * 0.42);
+      g.fillStyle(0x1f2937, alpha);
+      g.fillCircle(x, y, r);
+      g.lineStyle(3, 0xf97316, alpha);
+      g.strokeCircle(x, y, r);
+      g.fillStyle(0xfef08a, 0.95 * alpha);
+      g.fillCircle(x, y, r * 0.42);
       return;
     }
 
     const def = BUBBLE_COLORS[color];
-    this.orbGraphics.fillStyle(def.fill, alpha);
-    this.orbGraphics.fillCircle(x, y, r);
-    this.orbGraphics.lineStyle(2.2, def.highlight, 0.92 * alpha);
-    this.orbGraphics.strokeCircle(x, y, r - 1);
+    g.fillStyle(def.fill, alpha);
+    g.fillCircle(x, y, r);
+    g.lineStyle(2.2, def.highlight, 0.92 * alpha);
+    g.strokeCircle(x, y, r - 1);
 
     // Glossy specular bubble highlight
-    this.orbGraphics.fillStyle(0xffffff, 0.55 * alpha);
-    this.orbGraphics.fillCircle(x - r * 0.32, y - r * 0.32, r * 0.25);
+    g.fillStyle(0xffffff, 0.55 * alpha);
+    g.fillCircle(x - r * 0.32, y - r * 0.32, r * 0.25);
 
     if (special === 'ice') {
-      this.orbGraphics.lineStyle(2, 0xe0f2fe, alpha);
-      this.orbGraphics.strokeCircle(x, y, r * 0.58);
+      g.lineStyle(2, 0xe0f2fe, alpha);
+      g.strokeCircle(x, y, r * 0.58);
     }
 
     if (armorHp > 1) {
-      this.orbGraphics.lineStyle(3.2, 0xe2e8f0, alpha);
-      this.orbGraphics.strokeCircle(x, y, r + 1);
-      this.orbGraphics.lineStyle(1.6, 0x38bdf8, alpha);
-      this.orbGraphics.strokeRect(x - 6, y - 6, 12, 12);
+      g.lineStyle(3.2, 0xe2e8f0, alpha);
+      g.strokeCircle(x, y, r + 1);
+      g.lineStyle(1.6, 0x38bdf8, alpha);
+      g.strokeRect(x - 6, y - 6, 12, 12);
     }
   }
 

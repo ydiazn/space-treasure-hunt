@@ -904,8 +904,17 @@ class PlatformAchievementService {
     this.phaserGame = game;
   }
 
+  public unregisterPhaserGame(game: Phaser.Game): void {
+    if (this.phaserGame === game) {
+      this.phaserGame = null;
+    }
+  }
+
   public getActiveScenes(): Phaser.Scene[] {
-    return this.phaserGame?.scene.getScenes(true) ?? [];
+    if (!this.phaserGame || !this.phaserGame.isRunning || !this.phaserGame.scene) {
+      return [];
+    }
+    return this.phaserGame.scene.getScenes(true) ?? [];
   }
 
   private sessionMpScores: Record<string, number> = {};

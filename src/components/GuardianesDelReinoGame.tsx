@@ -24,7 +24,10 @@ import {
   Volume2,
   VolumeX,
   Zap,
+  Map as MapIcon,
 } from 'lucide-react';
+import { useResponsiveDevice } from '../hooks/useResponsiveDevice';
+import { ExpandableSheet, VirtualTouchJoystick } from './ui/ResponsiveGameUI';
 import { guardianesAudio } from '../game/guardianes/guardianesAudio';
 import { multiplayerClient, MpActionRelay } from '../services/multiplayerClient';
 import {
@@ -67,10 +70,13 @@ import {
   updateMissionState,
 } from '../game/guardianes/guardianesEngine';
 import {
+  clearGuardianesRenderCache,
   RemoteGuardianHero,
   renderGuardianesMinimap,
   renderGuardianesWorld,
 } from '../game/guardianes/guardianesRenderer';
+import { PerformanceManager } from '../game/performance/PerformanceManager';
+import { PerformanceMonitor } from '../game/performance/PerformanceMonitor';
 import {
   EquipSlot,
   GuardianesSaveData,
@@ -176,6 +182,9 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
   onToggleFullscreen,
   onExitToCatalog,
 }) => {
+  const { isPhone, isTablet, isShortLandscape, hasTouch } = useResponsiveDevice();
+  const isTouchHud = isPhone || isTablet || hasTouch;
+
   const [save, setSave] = useState<GuardianesSaveData>(() => loadGuardianesSave());
   const [screen, setScreen] = useState<ScreenMode>('TITLE_MENU');
   const [campaignTab, setCampaignTab] = useState<CampaignTab>('map');
@@ -187,6 +196,8 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
   const [newAchievementToast, setNewAchievementToast] = useState<string | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [missionLevelSummary, setMissionLevelSummary] = useState<MissionLevelSummary | null>(null);
+  const [mobileObjectivesOpen, setMobileObjectivesOpen] = useState(false);
+  const [mobileSquadOpen, setMobileSquadOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
@@ -499,26 +510,61 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
     if (screen !== 'PLAYING') return;
     let rafId = 0;
     let lastTs = performance.now();
+    let lastRenderTs = 0;
     let hudSyncAccum = 0;
+    let frameCount = 0;
+    let qProfile = PerformanceManager.getProfile();
+    const unsubQuality = PerformanceManager.subscribe((p) => {
+      qProfile = p;
+    });
+    let cachedW = Math.max(360, hostRef.current?.clientWidth || 640);
+    let cachedH = Math.max(360, hostRef.current?.clientHeight || 480);
+    let cachedCanvasEl: HTMLCanvasElement | null = null;
+    let cachedCtx: CanvasRenderingContext2D | null = null;
+
+    const updateHostSize = () => {
+      const hEl = hostRef.current;
+      if (!hEl) return;
+      cachedW = Math.max(360, hEl.clientWidth);
+      cachedH = Math.max(360, hEl.clientHeight);
+    };
+    const ro =
+      typeof ResizeObserver !== 'undefined' && hostRef.current
+        ? new ResizeObserver(() => updateHostSize())
+        : null;
+    if (ro && hostRef.current) ro.observe(hostRef.current);
+    window.addEventListener('resize', updateHostSize);
 
     const tick = (now: number) => {
+      if (qProfile.minFrameIntervalMs > 0 && now - lastRenderTs < qProfile.minFrameIntervalMs) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      lastRenderTs = now;
+      PerformanceMonitor.beginFrame(now);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
+      frameCount += 1;
 
       const st = simRef.current;
       const canvas = canvasRef.current;
       const host = hostRef.current;
 
       if (st && canvas && host) {
-        const w = Math.max(360, host.clientWidth);
-        const h = Math.max(360, host.clientHeight);
-        const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+        const w = cachedW;
+        const h = cachedH;
+        const dpr = Math.min(window.devicePixelRatio || 1, qProfile.maxDpr);
         const targetW = Math.round(w * dpr);
         const targetH = Math.round(h * dpr);
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
         }
+        if (cachedCanvasEl !== canvas) {
+          cachedCanvasEl = canvas;
+          cachedCtx = canvas.getContext('2d', { alpha: false });
+        }
+        const simStart = performance.now();
 
         if (!pausedRef.current && st.status === 'playing') {
           updateMissionState(st, inputRef.current, dt, saveRef.current, w, h);
@@ -598,7 +644,10 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
           }
         }
 
-        const ctx = canvas.getContext('2d');
+        PerformanceMonitor.recordSimTime(performance.now() - simStart);
+
+        const renderStart = performance.now();
+        const ctx = cachedCtx;
         if (ctx) {
           ctx.save();
           ctx.scale(dpr, dpr);
@@ -606,18 +655,22 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
           ctx.restore();
         }
 
-        // Minimap render
+        // Minimap render paced by quality tier
         const mini = minimapRef.current;
-        if (mini) {
+        if (mini && frameCount % qProfile.minimapEveryNFrames === 0) {
           const mctx = mini.getContext('2d');
           if (mctx) {
             renderGuardianesMinimap(mctx, st, mini.width, mini.height, w, h);
           }
         }
+        PerformanceMonitor.recordRenderTime(performance.now() - renderStart);
+        PerformanceMonitor.endFrame(
+          st.enemies.length + st.allies.length + st.projectiles.length + st.particles.length + 1
+        );
 
-        // Throttle React HUD sync to ~10 Hz for zero UI overhead
+        // Throttle React HUD sync by quality tier
         hudSyncAccum += dt;
-        if (hudSyncAccum >= 0.1) {
+        if (hudSyncAccum >= qProfile.hudSyncIntervalSec) {
           hudSyncAccum = 0;
           const nextSnap = buildHudSnapshot(st);
           setHud(nextSnap);
@@ -646,7 +699,13 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      unsubQuality();
+      ro?.disconnect();
+      window.removeEventListener('resize', updateHostSize);
+      clearGuardianesRenderCache();
+    };
   }, [screen, commitMissionRewards]);
 
   // Pointer Controls on Main Canvas
@@ -675,6 +734,40 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
   const handleCanvasPointerUp = () => {
     inputRef.current.attackHeld = false;
   };
+
+  const handleMobileJoystick = useCallback((nx: number, ny: number) => {
+    const dead = 0.22;
+    inputRef.current.left = nx < -dead;
+    inputRef.current.right = nx > dead;
+    inputRef.current.up = ny < -dead;
+    inputRef.current.down = ny > dead;
+    const st = simRef.current;
+    if (st && (Math.abs(nx) > dead || Math.abs(ny) > dead)) {
+      inputRef.current.aimWorldX = st.hero.x + nx * 180;
+      inputRef.current.aimWorldY = st.hero.y + ny * 180;
+    }
+  }, []);
+
+  const triggerMobileAutoAimAttack = useCallback((startHold: boolean) => {
+    inputRef.current.attackHeld = startHold;
+    const st = simRef.current;
+    if (!startHold || !st || st.status !== 'playing') return;
+    let bestEnemy = null as (typeof st.enemies)[number] | null;
+    let bestD = Infinity;
+    for (const en of st.enemies) {
+      if (en.hp <= 0) continue;
+      const d = Math.hypot(en.x - st.hero.x, en.y - st.hero.y);
+      if (d < bestD) {
+        bestD = d;
+        bestEnemy = en;
+      }
+    }
+    if (bestEnemy && bestD < 520) {
+      inputRef.current.aimWorldX = bestEnemy.x;
+      inputRef.current.aimWorldY = bestEnemy.y;
+    }
+    triggerHeroBasicAttack(st, inputRef.current.aimWorldX, inputRef.current.aimWorldY);
+  }, []);
 
   const handleToggleMute = () => {
     const next = !muted;
@@ -830,7 +923,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
   if (screen === 'TITLE_MENU') {
     const hasProgress = completedMissionCount > 0 || save.stats.enemiesDefeated > 0;
     return (
-      <div className="relative w-full h-[640px] lg:h-[680px] rounded-xl overflow-hidden bg-[#1a120b] text-amber-50 select-none flex flex-col justify-between border border-amber-800/60 shadow-2xl">
+      <div className="relative w-full h-full min-h-[360px] lg:h-[680px] rounded-xl overflow-y-auto overflow-x-hidden bg-[#1a120b] text-amber-50 select-none flex flex-col justify-between border border-amber-800/60 shadow-2xl">
         {/* Hand-painted Kingdom Rush style Hero Artwork */}
         <img
           src={HERO_KEY_ART_URL}
@@ -843,23 +936,23 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         <div className="absolute inset-0 bg-gradient-to-t from-[#120b07]/95 via-transparent to-[#120b07]/50" />
 
         {/* Top Bar */}
-        <div className="relative z-10 flex items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
+        <div className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <img
               src={ROYAL_CREST_URL}
               alt="Escudo Real"
               referrerPolicy="no-referrer"
-              className="w-11 h-11 rounded-lg border-2 border-amber-500/80 shadow-lg object-cover"
+              className="w-10 h-10 sm:w-11 sm:h-11 rounded-lg border-2 border-amber-500/80 shadow-lg object-cover shrink-0"
             />
-            <span className="font-serif text-lg font-bold tracking-wide text-amber-200 whitespace-nowrap">
+            <span className="font-serif text-base sm:text-lg font-bold tracking-wide text-amber-200 truncate">
               Guardianes del Reino
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={handleToggleMute}
-              className="p-2.5 rounded-lg bg-[#1c130d]/85 border border-amber-700/60 hover:bg-[#2a1d14] text-amber-200 transition"
+              className="touch-btn min-w-[42px] min-h-[42px] p-2.5 rounded-lg bg-[#1c130d]/85 border border-amber-700/60 hover:bg-[#2a1d14] text-amber-200 flex items-center justify-center transition"
               title={muted ? 'Activar sonido' : 'Silenciar'}
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -867,7 +960,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
             {onToggleFullscreen && (
               <button
                 onClick={onToggleFullscreen}
-                className="p-2.5 rounded-lg bg-[#1c130d]/85 border border-amber-700/60 hover:bg-[#2a1d14] text-amber-200 transition"
+                className="touch-btn min-w-[42px] min-h-[42px] p-2.5 rounded-lg bg-[#1c130d]/85 border border-amber-700/60 hover:bg-[#2a1d14] text-amber-200 flex items-center justify-center transition"
                 title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
               >
                 {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
@@ -877,27 +970,27 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         </div>
 
         {/* Center Hero Headline & CTA */}
-        <div className="relative z-10 px-8 max-w-xl space-y-5">
-          <div className="text-xs font-semibold tracking-wider text-amber-300/90">
+        <div className="relative z-10 px-4 sm:px-8 py-4 sm:py-0 max-w-xl space-y-4 sm:space-y-5">
+          <div className="text-[11px] sm:text-xs font-semibold tracking-wider text-amber-300/90">
             Acción Táctica 2D · 6 Clases de Héroes · 6 Regiones · 12 Misiones
           </div>
           <h1
-            className="font-serif text-4xl sm:text-5xl font-extrabold leading-tight text-amber-100 drop-shadow-[0_3px_10px_rgba(0,0,0,0.9)]"
+            className="font-serif text-3xl sm:text-5xl font-extrabold leading-tight text-amber-100 drop-shadow-[0_3px_10px_rgba(0,0,0,0.9)]"
             style={{ textWrap: 'balance' }}
           >
             La Última Fortaleza
           </h1>
-          <p className="text-sm sm:text-base text-amber-100/90 leading-relaxed">
+          <p className="text-xs sm:text-base text-amber-100/90 leading-relaxed">
             Controla directamente a tu héroe, comanda escuadrones de soldados, explora valles y puentes, rescata aldeanos, conquista campamentos enemigos y derrota a los señores de la oscuridad.
           </p>
 
-          <div className="flex flex-wrap items-center gap-3 pt-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1 sm:pt-2">
             <button
               onClick={() => {
                 guardianesAudio.playRecruit();
                 setScreen('CAMPAIGN_MAP');
               }}
-              className="px-7 py-3.5 rounded-xl bg-gradient-to-b from-amber-400 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-[#1b1108] font-extrabold text-sm tracking-wide shadow-xl border border-amber-200/80 flex items-center gap-2 transition whitespace-nowrap shrink-0 cursor-pointer"
+              className="touch-btn min-h-[48px] px-6 sm:px-7 py-3.5 rounded-xl bg-gradient-to-b from-amber-400 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-[#1b1108] font-extrabold text-sm tracking-wide shadow-xl border border-amber-200/80 flex items-center justify-center gap-2 transition whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>{hasProgress ? 'Continuar Campaña' : 'Comenzar Campaña'}</span>
@@ -905,7 +998,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
 
             <button
               onClick={() => startMission(MISSIONS[0])}
-              className="px-5 py-3.5 rounded-xl bg-[#221710]/90 hover:bg-[#312117] text-amber-100 font-bold text-sm border border-amber-700/70 flex items-center gap-2 transition whitespace-nowrap shrink-0 cursor-pointer"
+              className="touch-btn min-h-[48px] px-5 py-3.5 rounded-xl bg-[#221710]/90 hover:bg-[#312117] text-amber-100 font-bold text-sm border border-amber-700/70 flex items-center justify-center gap-2 transition whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Swords className="w-4 h-4 text-amber-400" />
               <span>Batalla Rápida (Misión 1)</span>
@@ -914,22 +1007,28 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         </div>
 
         {/* Bottom Clean Control Strip */}
-        <div className="relative z-10 px-8 py-4 border-t border-amber-900/50 bg-[#120b07]/80 flex flex-wrap items-center justify-between gap-4 text-xs text-amber-200/85">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-            <span><strong>WASD / Flechas</strong> Mover héroe</span>
-            <span aria-hidden="true">·</span>
-            <span><strong>Clic / Espacio</strong> Atacar</span>
-            <span aria-hidden="true">·</span>
-            <span><strong>1 · 2 · 3</strong> Habilidades</span>
-            <span aria-hidden="true">·</span>
-            <span><strong>Q / F / G</strong> Órdenes de Escuadrón</span>
-            <span aria-hidden="true">·</span>
-            <span><strong>R / T / Y</strong> Reclutar Tropas</span>
-          </div>
+        <div className="relative z-10 px-4 sm:px-8 py-3.5 sm:py-4 border-t border-amber-900/50 bg-[#120b07]/85 flex flex-wrap items-center justify-between gap-3 sm:gap-4 text-xs text-amber-200/85">
+          {isPhone ? (
+            <div className="text-[11px] text-amber-200/85 leading-snug">
+              <strong>Controles táctiles:</strong> Joystick para mover · Botones de ataque, habilidades y escuadrón en pantalla.
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+              <span><strong>WASD / Flechas</strong> Mover héroe</span>
+              <span aria-hidden="true">·</span>
+              <span><strong>Clic / Espacio</strong> Atacar</span>
+              <span aria-hidden="true">·</span>
+              <span><strong>1 · 2 · 3</strong> Habilidades</span>
+              <span aria-hidden="true">·</span>
+              <span><strong>Q / F / G</strong> Órdenes de Escuadrón</span>
+              <span aria-hidden="true">·</span>
+              <span><strong>R / T / Y</strong> Reclutar Tropas</span>
+            </div>
+          )}
           {onExitToCatalog && (
             <button
               onClick={onExitToCatalog}
-              className="text-amber-300/80 hover:text-amber-200 underline underline-offset-4 whitespace-nowrap shrink-0"
+              className="touch-btn min-h-[38px] px-2.5 rounded-lg text-amber-300/90 hover:text-amber-200 underline underline-offset-4 whitespace-nowrap shrink-0"
             >
               Volver al Catálogo
             </button>
@@ -953,32 +1052,62 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
     const missionUnlocked = isMissionUnlocked(selectedMission, save);
 
     return (
-      <div className="w-full min-h-[640px] lg:h-[700px] rounded-xl overflow-hidden bg-[#17110c] text-amber-50 flex flex-col border border-amber-800/60 shadow-2xl select-none">
+      <div className="w-full h-full min-h-[420px] lg:h-[700px] rounded-xl overflow-y-auto lg:overflow-hidden bg-[#17110c] text-amber-50 flex flex-col border border-amber-800/60 shadow-2xl select-none">
         {/* Top Fantasy Command Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3 bg-[#211710] border-b border-amber-900/70">
-          <div className="flex items-center gap-3">
-            <img
-              src={ROYAL_CREST_URL}
-              alt="Escudo"
-              referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-lg border border-amber-500/70 object-cover"
-            />
-            <div>
-              <h2 className="font-serif text-base font-bold text-amber-100 leading-tight">
-                Guardianes del Reino: La Última Fortaleza
-              </h2>
-              <div className="text-xs text-amber-300/75 tabular-nums">
-                {completedMissionCount}/12 Misiones · {totalStars}/36 Estrellas · Héroe activo: {activeHeroDef.heroName} (Nv.{save.heroes[save.selectedHeroId].level})
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 sm:gap-3 px-3 sm:px-5 py-2.5 sm:py-3 bg-[#211710] border-b border-amber-900/70 shrink-0">
+          <div className="flex items-center justify-between gap-2.5 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <img
+                src={ROYAL_CREST_URL}
+                alt="Escudo"
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-lg border border-amber-500/70 object-cover shrink-0"
+              />
+              <div className="min-w-0">
+                <h2 className="font-serif text-sm sm:text-base font-bold text-amber-100 leading-tight truncate">
+                  {isPhone ? 'Guardianes del Reino' : 'Guardianes del Reino: La Última Fortaleza'}
+                </h2>
+                <div className="text-[11px] sm:text-xs text-amber-300/75 tabular-nums truncate">
+                  {completedMissionCount}/12 Misiones · {totalStars}/36 ★ · {activeHeroDef.heroName} (Nv.{save.heroes[save.selectedHeroId].level})
+                </div>
               </div>
+            </div>
+
+            {/* Mobile inline treasury & utility */}
+            <div className="flex lg:hidden items-center gap-2 text-xs font-bold tabular-nums shrink-0">
+              <div className="flex items-center gap-1 text-amber-300">
+                <Coins className="w-3.5 h-3.5 text-amber-400" />
+                <span>{save.gold}</span>
+              </div>
+              <div className="flex items-center gap-1 text-sky-300">
+                <Gem className="w-3.5 h-3.5 text-sky-400" />
+                <span>{save.gems}</span>
+              </div>
+              <button
+                onClick={handleToggleMute}
+                className="touch-btn w-9 h-9 rounded-lg bg-[#140e09] border border-amber-900/60 hover:bg-amber-950/60 text-amber-200 flex items-center justify-center"
+                title="Sonido"
+              >
+                {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              </button>
+              {onToggleFullscreen && (
+                <button
+                  onClick={onToggleFullscreen}
+                  className="touch-btn w-9 h-9 rounded-lg bg-[#140e09] border border-amber-900/60 hover:bg-amber-950/60 text-amber-200 flex items-center justify-center"
+                  title="Pantalla completa"
+                >
+                  {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+                </button>
+              )}
             </div>
           </div>
 
           {/* Primary Segmented Navigation Tabs */}
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#140e09] border border-amber-900/60">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#140e09] border border-amber-900/60 overflow-x-auto no-scrollbar">
             {(
               [
-                { id: 'map', label: 'Mapa del Reino' },
-                { id: 'heroes', label: 'Héroes y Equipo' },
+                { id: 'map', label: isPhone ? 'Mapa' : 'Mapa del Reino' },
+                { id: 'heroes', label: isPhone ? 'Héroes' : 'Héroes y Equipo' },
                 { id: 'squad', label: 'Cuartel' },
                 { id: 'achievements', label: 'Logros' },
               ] as Array<{ id: CampaignTab; label: string }>
@@ -986,7 +1115,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
               <button
                 key={tab.id}
                 onClick={() => setCampaignTab(tab.id)}
-                className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`touch-btn flex-1 lg:flex-none min-h-[38px] lg:min-h-0 px-3 sm:px-3.5 py-1.5 rounded-md text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
                   campaignTab === tab.id
                     ? 'bg-amber-500 text-[#1b1108] shadow'
                     : 'text-amber-200/80 hover:text-amber-100 hover:bg-amber-950/60'
@@ -997,8 +1126,8 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
             ))}
           </div>
 
-          {/* Treasury & Utility */}
-          <div className="flex items-center gap-4 text-xs font-bold tabular-nums">
+          {/* Desktop Treasury & Utility */}
+          <div className="hidden lg:flex items-center gap-4 text-xs font-bold tabular-nums shrink-0">
             <div className="flex items-center gap-1.5 text-amber-300">
               <Coins className="w-4 h-4 text-amber-400" />
               <span>{save.gold}</span>
@@ -1028,7 +1157,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
 
         {/* Achievement Toast */}
         {newAchievementToast && (
-          <div className="px-5 py-2 bg-amber-500/20 border-b border-amber-500/50 text-amber-200 text-xs font-bold flex items-center gap-2">
+          <div className="px-4 sm:px-5 py-2 bg-amber-500/20 border-b border-amber-500/50 text-amber-200 text-xs font-bold flex items-center gap-2">
             <Award className="w-4 h-4 text-amber-300 shrink-0" />
             <span>{newAchievementToast}</span>
           </div>
@@ -1036,78 +1165,80 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
 
         {/* TAB 1: ILLUSTRATED CAMPAIGN WORLD MAP */}
         {campaignTab === 'map' && (
-          <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-            {/* Interactive Parchment Continent */}
-            <div className="relative flex-1 min-h-[380px] bg-[#1a2430] overflow-hidden">
-              <img
-                src={WORLD_MAP_ART_URL}
-                alt="Mapa de las 6 Regiones del Reino"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#120c08]/70 via-transparent to-[#120c08]/35 pointer-events-none" />
+          <div className="flex-1 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+            {/* Interactive Parchment Continent + Mobile Hero Switcher */}
+            <div className="flex-1 flex flex-col lg:relative min-w-0">
+              <div className="relative flex-1 min-h-[270px] sm:min-h-[360px] lg:min-h-[380px] bg-[#1a2430] overflow-hidden">
+                <img
+                  src={WORLD_MAP_ART_URL}
+                  alt="Mapa de las 6 Regiones del Reino"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#120c08]/70 via-transparent to-[#120c08]/35 pointer-events-none" />
 
-              {/* Region Labels */}
-              {REGIONS.map((reg) => (
-                <div
-                  key={reg.id}
-                  style={{ left: `${reg.mapX}%`, top: `${Math.max(8, reg.mapY - 12)}%` }}
-                  className="absolute -translate-x-1/2 pointer-events-none text-center"
-                >
-                  <span className="text-[10px] sm:text-[11px] font-serif font-extrabold tracking-wide text-amber-100 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] whitespace-nowrap">
-                    {reg.order}. {reg.name}
-                  </span>
-                </div>
-              ))}
-
-              {/* 12 Interactive Mission Pins */}
-              {MISSIONS.map((m) => {
-                const unlocked = isMissionUnlocked(m, save);
-                const rec = save.missions[m.id];
-                const isSel = selectedMission.id === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => {
-                      setSelectedMissionId(m.id);
-                      guardianesAudio.playRecruit();
-                    }}
-                    style={{ left: `${m.mapX}%`, top: `${m.mapY}%` }}
-                    title={`${m.name} (${m.subtitle})`}
-                    className={`absolute -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full flex items-center justify-center border-2 transition-transform cursor-pointer ${
-                      isSel
-                        ? 'scale-125 bg-amber-400 border-white text-[#1a1008] shadow-[0_0_18px_rgba(251,191,36,0.9)] z-20'
-                        : rec?.completed
-                        ? 'bg-emerald-600 border-amber-200 text-white hover:scale-110 z-10'
-                        : unlocked
-                        ? 'bg-red-600 border-amber-300 text-white hover:scale-110 z-10'
-                        : 'bg-stone-800/90 border-stone-500 text-stone-400 opacity-75 z-10'
-                    }`}
+                {/* Region Labels */}
+                {REGIONS.map((reg) => (
+                  <div
+                    key={reg.id}
+                    style={{ left: `${reg.mapX}%`, top: `${Math.max(8, reg.mapY - 12)}%` }}
+                    className="absolute -translate-x-1/2 pointer-events-none text-center"
                   >
-                    {unlocked ? (
-                      <span className="text-xs font-extrabold tabular-nums">{m.index + 1}</span>
-                    ) : (
-                      <Lock className="w-3.5 h-3.5" />
-                    )}
-                    {rec?.completed && (
-                      <div className="absolute -bottom-3.5 flex items-center gap-0.5">
-                        {[1, 2, 3].map((st) => (
-                          <Star
-                            key={st}
-                            className={`w-2.5 h-2.5 ${
-                              st <= rec.stars ? 'text-amber-300 fill-amber-300' : 'text-stone-600'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
+                    <span className="text-[10px] sm:text-[11px] font-serif font-extrabold tracking-wide text-amber-100 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] whitespace-nowrap">
+                      {reg.order}. {reg.name}
+                    </span>
+                  </div>
+                ))}
 
-              {/* Quick Hero Switcher Overlay (bottom left of map) */}
-              <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 bg-[#160f0a]/90 border border-amber-800/70 rounded-xl px-3 py-2">
-                <div className="flex items-center gap-2 overflow-x-auto">
+                {/* 12 Interactive Mission Pins */}
+                {MISSIONS.map((m) => {
+                  const unlocked = isMissionUnlocked(m, save);
+                  const rec = save.missions[m.id];
+                  const isSel = selectedMission.id === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      onClick={() => {
+                        setSelectedMissionId(m.id);
+                        guardianesAudio.playRecruit();
+                      }}
+                      style={{ left: `${m.mapX}%`, top: `${m.mapY}%` }}
+                      title={`${m.name} (${m.subtitle})`}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 w-10 h-10 sm:w-9 sm:h-9 rounded-full flex items-center justify-center border-2 transition-transform cursor-pointer ${
+                        isSel
+                          ? 'scale-120 sm:scale-125 bg-amber-400 border-white text-[#1a1008] shadow-[0_0_18px_rgba(251,191,36,0.9)] z-20'
+                          : rec?.completed
+                          ? 'bg-emerald-600 border-amber-200 text-white hover:scale-110 z-10'
+                          : unlocked
+                          ? 'bg-red-600 border-amber-300 text-white hover:scale-110 z-10'
+                          : 'bg-stone-800/90 border-stone-500 text-stone-400 opacity-75 z-10'
+                      }`}
+                    >
+                      {unlocked ? (
+                        <span className="text-xs font-extrabold tabular-nums">{m.index + 1}</span>
+                      ) : (
+                        <Lock className="w-3.5 h-3.5" />
+                      )}
+                      {rec?.completed && (
+                        <div className="absolute -bottom-3.5 flex items-center gap-0.5">
+                          {[1, 2, 3].map((st) => (
+                            <Star
+                              key={st}
+                              className={`w-2.5 h-2.5 ${
+                                st <= rec.stars ? 'text-amber-300 fill-amber-300' : 'text-stone-600'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Quick Hero Switcher: stacked cleanly below map on mobile/tablet, overlay on desktop */}
+              <div className="relative lg:absolute lg:bottom-3 lg:left-3 lg:right-3 flex items-center justify-between gap-2 bg-[#160f0a] lg:bg-[#160f0a]/90 border-t lg:border border-amber-800/70 lg:rounded-xl px-3 py-2.5 lg:py-2 z-20">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar w-full">
                   {HERO_ORDER.map((hId) => {
                     const prof = save.heroes[hId];
                     const def = HERO_CLASSES[hId];
@@ -1124,7 +1255,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
                             setCampaignTab('heroes');
                           }
                         }}
-                        className={`flex items-center gap-2 px-2.5 py-1 rounded-lg border transition shrink-0 cursor-pointer ${
+                        className={`touch-btn flex items-center gap-2 px-2.5 py-1.5 lg:py-1 rounded-lg border transition shrink-0 cursor-pointer ${
                           active
                             ? 'bg-amber-500/25 border-amber-400 text-amber-100'
                             : prof.unlocked
@@ -1147,7 +1278,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
             </div>
 
             {/* Right Mission Briefing Sidebar */}
-            <div className="w-full lg:w-[340px] bg-[#1e150f] border-t lg:border-t-0 lg:border-l border-amber-900/70 p-5 flex flex-col justify-between gap-4 overflow-y-auto">
+            <div className="w-full lg:w-[340px] bg-[#1e150f] border-t lg:border-t-0 lg:border-l border-amber-900/70 p-4 sm:p-5 flex flex-col justify-between gap-4 lg:overflow-y-auto shrink-0">
               <div className="space-y-4">
                 <div>
                   <div className="text-xs font-semibold text-amber-400">
@@ -1162,23 +1293,23 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
                 </div>
 
                 <div className="border-t border-amber-900/50 pt-3 space-y-2 text-xs">
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-amber-200/70">Región</span>
-                    <span className="font-bold text-amber-100">{selectedRegion.name}</span>
+                    <span className="font-bold text-amber-100 text-right">{selectedRegion.name}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-amber-200/70">Jefe Regional</span>
-                    <span className="font-bold text-rose-300">{selectedBoss?.name}</span>
+                    <span className="font-bold text-rose-300 text-right">{selectedBoss?.name}</span>
                   </div>
-                  <div className="flex justify-between tabular-nums">
+                  <div className="flex justify-between gap-2 tabular-nums">
                     <span className="text-amber-200/70">Objetivos</span>
-                    <span className="font-semibold text-amber-100">
+                    <span className="font-semibold text-amber-100 text-right">
                       {selectedMission.campCount} Campamentos · {selectedMission.villagerCount} Aldeanos
                     </span>
                   </div>
-                  <div className="flex justify-between tabular-nums">
+                  <div className="flex justify-between gap-2 tabular-nums">
                     <span className="text-amber-200/70">Recompensa</span>
-                    <span className="font-bold text-amber-300">
+                    <span className="font-bold text-amber-300 text-right">
                       +{selectedMission.rewardGold} Oro · +{selectedMission.rewardGems} Gemas
                     </span>
                   </div>
@@ -1202,7 +1333,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
                 <button
                   disabled={!missionUnlocked}
                   onClick={() => startMission(selectedMission)}
-                  className={`w-full py-3.5 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 transition whitespace-nowrap cursor-pointer ${
+                  className={`touch-btn w-full min-h-[48px] py-3.5 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 transition whitespace-nowrap cursor-pointer ${
                     missionUnlocked
                       ? 'bg-gradient-to-b from-amber-400 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-[#1b1108] shadow-lg border border-amber-200/80'
                       : 'bg-stone-800 text-stone-400 border border-stone-700 cursor-not-allowed'
@@ -1227,9 +1358,9 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
 
         {/* TAB 2: 6 HEROES, BASE STATS, XP & LEVELING + EQUIPMENT FORGE */}
         {campaignTab === 'heroes' && (
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+          <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-y-auto lg:overflow-hidden">
             {/* Left Hero Roster (All 6 Classes) */}
-            <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-amber-900/60 p-4 overflow-y-auto space-y-2">
+            <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-amber-900/60 p-3.5 sm:p-4 lg:overflow-y-auto space-y-2">
               <div className="flex items-center justify-between gap-2 pb-1">
                 <span className="font-serif text-xs font-bold uppercase tracking-wider text-amber-300/90">
                   6 Clases de Héroes
@@ -2019,7 +2150,7 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
   return (
     <div
       ref={hostRef}
-      className="relative w-full h-[640px] lg:h-[700px] rounded-xl overflow-hidden bg-[#16100b] select-none border border-amber-800/70 shadow-2xl"
+      className="relative w-full h-full min-h-[300px] lg:h-[700px] rounded-xl overflow-hidden bg-[#16100b] select-none border border-amber-800/70 shadow-2xl"
     >
       {/* Live HTML5 Canvas Battlefield */}
       <canvas
@@ -2032,8 +2163,360 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         className="w-full h-full block cursor-crosshair touch-none"
       />
 
+      {/* =====================================================================
+          MOBILE & TABLET RESPONSIVE HUD (Zero Overlaps, Thumb Joystick + Drawers)
+          ===================================================================== */}
+      {hud && isTouchHud && (
+        <>
+          {/* SINGLE-ROW NON-OVERLAPPING TOP STATUS BAR */}
+          <div className="absolute top-0 inset-x-0 z-20 p-1.5 sm:p-2 flex items-start justify-between gap-1.5 pointer-events-none">
+            {/* Compact Hero Portrait + HP / MP */}
+            <div className="pointer-events-auto flex items-center gap-1.5 bg-[#120d0a]/90 border border-amber-600/70 rounded-xl px-1.5 py-1 shadow-lg min-w-0">
+              <div className="rounded-lg p-[1.5px] bg-gradient-to-b from-amber-300 to-amber-800 shrink-0">
+                <GuardianesHeroPortrait
+                  heroId={save.selectedHeroId}
+                  frame="square"
+                  className={isPhone ? 'w-9 h-9 block' : 'w-11 h-11 block'}
+                />
+              </div>
+              <div className={isPhone ? 'w-[96px] space-y-1' : 'w-[132px] space-y-1'}>
+                <div className="flex items-center justify-between text-[10px] font-black text-amber-100 leading-none tabular-nums">
+                  <span>Nv.{hud.level}</span>
+                  <span className="text-amber-300 truncate max-w-[66px]">{heroDef.heroName.split(' ')[0]}</span>
+                </div>
+                <div className="relative h-3.5 rounded-full bg-[#1a0d0a] border border-red-950 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-red-700 to-red-500"
+                    style={{ width: `${Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100))}%` }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-center text-[9px] font-black text-white tabular-nums">
+                    {hud.hp}/{hud.maxHp}
+                  </span>
+                </div>
+                <div className="relative h-3 rounded-full bg-[#0b1322] border border-sky-950 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-sky-700 to-sky-400"
+                    style={{ width: `${Math.max(0, Math.min(100, (hud.mana / Math.max(1, hud.maxMana)) * 100))}%` }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-center text-[8.5px] font-black text-white tabular-nums">
+                    {hud.mana}/{hud.maxMana}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Compact Resource & Wave Summary Pill */}
+            <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 px-2 py-1.5 rounded-xl bg-[#120d0a]/90 border border-amber-500/50 text-[10.5px] sm:text-xs font-black text-white tabular-nums shadow-lg shrink-0">
+              <span className="flex items-center gap-1 text-amber-300">
+                <Coins className="w-3.5 h-3.5" />
+                {hud.gold}
+              </span>
+              <span className="text-amber-800">·</span>
+              <span className="flex items-center gap-0.5 text-stone-100">
+                <Skull className="w-3.5 h-3.5" />
+                {hud.waveNumber}/{hud.totalWaves}
+              </span>
+              {!isPhone && (
+                <>
+                  <span className="text-amber-800">·</span>
+                  <span className="flex items-center gap-0.5 text-emerald-300">
+                    <Shield className="w-3.5 h-3.5" />
+                    {Math.round((hud.fortressHp / Math.max(1, hud.fortressMaxHp)) * 100)}%
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* Compact Map/Objectives + Pause Buttons */}
+            <div className="pointer-events-auto flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileObjectivesOpen(true)}
+                className="min-w-[40px] min-h-[40px] px-2 rounded-xl bg-[#1c130d]/92 border border-amber-400/70 text-amber-200 flex items-center justify-center gap-1 text-[11px] font-extrabold shadow-lg active:scale-95 cursor-pointer"
+                title="Mapa y Objetivos"
+              >
+                <MapIcon className="w-4 h-4" />
+                {!isPhone && <span>Obj.</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaused((p) => !p)}
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-[#1c130d]/92 border border-slate-300/70 text-white flex items-center justify-center shadow-lg active:scale-95 cursor-pointer"
+                title="Pausa"
+              >
+                <Pause className="w-4 h-4 fill-current" />
+              </button>
+            </div>
+          </div>
+
+          {/* BOSS HP & ALERT BANNER (Centered cleanly beneath top bar) */}
+          {(hud.bannerText || (hud.bossName && hud.bossAwakened && hud.bossHp > 0)) && (
+            <div className="pointer-events-none absolute top-[58px] left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 w-[min(92vw,320px)]">
+              {hud.bossName && hud.bossAwakened && hud.bossHp > 0 && (
+                <div className="w-full bg-[#1a0d0e]/94 border border-rose-500/85 rounded-xl px-2.5 py-1 shadow-xl">
+                  <div className="flex items-center justify-between text-[10.5px] font-extrabold">
+                    <span className="font-serif text-rose-200 truncate">{hud.bossName}</span>
+                    <span className="text-rose-300 tabular-nums shrink-0">
+                      {hud.bossHp}/{hud.bossMaxHp}
+                    </span>
+                  </div>
+                  <div className="h-2 mt-0.5 rounded bg-stone-950 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-red-700 via-rose-500 to-orange-400"
+                      style={{ width: `${Math.max(0, (hud.bossHp / Math.max(1, hud.bossMaxHp)) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {hud.bannerText && (
+                <div
+                  className="px-3 py-0.5 rounded-lg bg-[#160f0a]/92 border border-amber-500/80 text-[11px] font-extrabold shadow-lg text-center truncate max-w-full"
+                  style={{ color: hud.bannerColor }}
+                >
+                  {hud.bannerText}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* BOTTOM-LEFT: VIRTUAL THUMB JOYSTICK FOR HERO MOVEMENT */}
+          <div className="absolute bottom-[max(0.6rem,env(safe-area-inset-bottom))] left-[max(0.6rem,env(safe-area-inset-left))] z-20">
+            <VirtualTouchJoystick
+              size={isShortLandscape ? 92 : isPhone ? 104 : 114}
+              onChange={(nx, ny) => handleMobileJoystick(nx, ny)}
+              accentBorderClass="border-amber-400"
+            />
+          </div>
+
+          {/* BOTTOM-RIGHT: SQUAD DRAWER TRIGGER + ATTACK + 3 ABILITIES */}
+          <div className="absolute bottom-[max(0.6rem,env(safe-area-inset-bottom))] right-[max(0.6rem,env(safe-area-inset-right))] z-20 flex flex-col items-end gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setMobileSquadOpen(true)}
+                className="min-h-[42px] px-3 rounded-xl bg-[#1a120c]/92 border-2 border-amber-400/80 text-amber-100 text-xs font-extrabold flex items-center gap-1.5 shadow-xl active:scale-95 cursor-pointer tabular-nums"
+              >
+                <Users className="w-4 h-4 text-sky-400" />
+                <span>
+                  Tropas {hud.squadCount}/{maxSquadCap}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                  triggerMobileAutoAimAttack(true);
+                }}
+                onPointerUp={() => triggerMobileAutoAimAttack(false)}
+                onPointerCancel={() => triggerMobileAutoAimAttack(false)}
+                onLostPointerCapture={() => triggerMobileAutoAimAttack(false)}
+                className="touch-btn min-w-[54px] min-h-[48px] px-3 rounded-2xl bg-gradient-to-b from-amber-400 to-amber-600 border-2 border-amber-100 text-[#1b1108] font-black text-xs flex items-center justify-center gap-1 shadow-xl active:scale-95 cursor-pointer"
+              >
+                <Swords className="w-4 h-4" />
+                <span>Atacar</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {heroDef.abilities.map((ab, idx) => {
+                const cd = hud.abilityCds[idx as 0 | 1 | 2];
+                const ready = cd <= 0 && hud.mana >= ab.manaCost && hud.heroRespawn <= 0;
+                return (
+                  <button
+                    key={ab.id}
+                    type="button"
+                    onClick={() => {
+                      if (simRef.current) {
+                        triggerHeroAbility(
+                          simRef.current,
+                          idx as 0 | 1 | 2,
+                          inputRef.current.aimWorldX,
+                          inputRef.current.aimWorldY,
+                          saveRef.current
+                        );
+                      }
+                    }}
+                    className={`touch-btn relative ${
+                      isShortLandscape ? 'w-12 h-12' : 'w-14 h-14'
+                    } rounded-2xl p-[2.5px] transition-transform active:scale-95 cursor-pointer ${
+                      ready
+                        ? 'bg-gradient-to-b from-[#fef08a] via-[#d97706] to-[#78350f] shadow-lg'
+                        : 'bg-stone-600 opacity-70 grayscale-[45%]'
+                    }`}
+                  >
+                    <div className="relative w-full h-full rounded-[13px] overflow-hidden border border-[#1a1008]">
+                      <GuardianesAbilityIcon icon={ab.icon} className="w-full h-full block" />
+                      <span className="absolute bottom-0 inset-x-0 bg-[#0b101d]/85 text-[9px] font-black text-sky-200 text-center tabular-nums">
+                        {ab.manaCost}MP
+                      </span>
+                      {cd > 0 && (
+                        <div className="absolute inset-0 bg-[#100a07]/80 flex items-center justify-center text-xs font-black text-amber-300 tabular-nums">
+                          {cd.toFixed(1)}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* EXPANDABLE SHEET: MINIMAP, OBJECTIVES & HERO DETAILS */}
+          <ExpandableSheet
+            open={mobileObjectivesOpen}
+            onClose={() => setMobileObjectivesOpen(false)}
+            title={simRef.current?.mission.name ?? 'Objetivos de Misión'}
+            subtitle={`Fortaleza ${Math.round((hud.fortressHp / Math.max(1, hud.fortressMaxHp)) * 100)}% · ${hud.enemiesKilled} bajas · ${hud.attack} ATQ / ${hud.armor} ARM`}
+            accentClass="border-amber-700/80 bg-[#18110c]"
+          >
+            <div className="flex flex-col sm:flex-row gap-3 items-center">
+              <div className="rounded-xl overflow-hidden border-2 border-[#d4a04a] bg-[#140e09] shrink-0">
+                <canvas ref={minimapRef} width={196} height={116} className="block" />
+              </div>
+              <div className="flex-1 w-full space-y-1.5 text-xs text-amber-100 tabular-nums">
+                <div className="flex justify-between p-2 rounded-lg bg-[#231810] border border-amber-900/60">
+                  <span className="text-amber-200/80">Campamentos</span>
+                  <strong className={hud.campsCaptured === hud.campsTotal ? 'text-emerald-400' : 'text-amber-200'}>
+                    {hud.campsCaptured}/{hud.campsTotal}
+                  </strong>
+                </div>
+                <div className="flex justify-between p-2 rounded-lg bg-[#231810] border border-amber-900/60">
+                  <span className="text-amber-200/80">Aldeanos rescatados</span>
+                  <strong className={hud.villagersRescued === hud.villagersTotal ? 'text-emerald-400' : 'text-amber-200'}>
+                    {hud.villagersRescued}/{hud.villagersTotal}
+                  </strong>
+                </div>
+                <div className="flex justify-between p-2 rounded-lg bg-[#231810] border border-amber-900/60">
+                  <span className="text-amber-200/80">Cofres de tesoro</span>
+                  <strong className="text-amber-300">
+                    {hud.chestsOpened}/{hud.chestsTotal}
+                  </strong>
+                </div>
+                <div className="flex justify-between p-2 rounded-lg bg-[#231810] border border-amber-900/60">
+                  <span className="text-amber-200/80">Jefe de Región</span>
+                  <strong className={hud.bossHp <= 0 ? 'text-emerald-400' : 'text-rose-300'}>
+                    {hud.bossHp <= 0 ? 'Derrotado' : 'Activo'}
+                  </strong>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 pt-2 border-t border-amber-900/60">
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#251a12] border border-amber-800 text-amber-100 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                <span>{muted ? 'Sonido OFF' : 'Sonido ON'}</span>
+              </button>
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleFullscreen();
+                    setMobileObjectivesOpen(false);
+                  }}
+                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#251a12] border border-amber-800 text-amber-100 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                  <span>{isFullscreen ? 'Salir Pantalla' : 'Pantalla Completa'}</span>
+                </button>
+              )}
+            </div>
+          </ExpandableSheet>
+
+          {/* EXPANDABLE SHEET: SQUAD ORDERS & TROOP RECRUITMENT */}
+          <ExpandableSheet
+            open={mobileSquadOpen}
+            onClose={() => setMobileSquadOpen(false)}
+            title={`Escuadrón Real (${hud.squadCount}/${maxSquadCap})`}
+            subtitle={`Oro disponible: ${hud.gold} · Comanda o recluta refuerzos`}
+            accentClass="border-amber-700/80 bg-[#18110c]"
+          >
+            <div className="space-y-3">
+              <div>
+                <div className="text-[11px] font-extrabold text-amber-300 uppercase mb-1.5">
+                  Orden Táctica del Escuadrón
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'follow', label: 'Seguir' },
+                      { id: 'attack', label: 'Atacar' },
+                      { id: 'defend', label: 'Defender' },
+                    ] as Array<{ id: SquadStance; label: string }>
+                  ).map((ord) => (
+                    <button
+                      key={ord.id}
+                      type="button"
+                      onClick={() => {
+                        if (simRef.current) setSquadOrder(simRef.current, ord.id);
+                      }}
+                      className={`min-h-[44px] rounded-xl text-xs font-extrabold border cursor-pointer ${
+                        hud.squadStance === ord.id
+                          ? 'bg-amber-400 text-[#1a1008] border-amber-100'
+                          : 'bg-[#251a12] text-amber-100 border-amber-900/70'
+                      }`}
+                    >
+                      {ord.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px] font-extrabold text-amber-300 uppercase mb-1.5">
+                  Reclutar Tropas
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['footman', 'royal_archer', 'templar'] as const).map((ut) => {
+                    const sp = squadSpecs[ut];
+                    const canAfford = hud.gold >= sp.cost && hud.squadCount < maxSquadCap;
+                    return (
+                      <button
+                        key={ut}
+                        type="button"
+                        disabled={!canAfford}
+                        onClick={() => {
+                          if (simRef.current) recruitSquadMember(simRef.current, ut, saveRef.current);
+                        }}
+                        className={`p-2 rounded-xl border-2 flex flex-col items-center gap-1.5 cursor-pointer transition ${
+                          canAfford
+                            ? 'bg-[#241911] border-amber-400/80 text-amber-100 active:scale-95'
+                            : 'bg-[#1a130e] border-stone-700 text-stone-500 opacity-60 cursor-not-allowed'
+                        }`}
+                      >
+                        <div className="w-12 h-12 rounded-xl overflow-hidden border border-amber-200/40 bg-[#121926]">
+                          <GuardianesUnitIcon unitType={ut} className="w-full h-full block" />
+                        </div>
+                        <span className="text-[11px] font-extrabold leading-tight text-center truncate w-full">
+                          {sp.name.split(' ')[0]}
+                        </span>
+                        <span className="flex items-center gap-1 text-[11px] font-black text-amber-300 tabular-nums">
+                          <Coins className="w-3 h-3" />
+                          {sp.cost}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </ExpandableSheet>
+        </>
+      )}
+
+      {/* =====================================================================
+          DESKTOP FULL FANTASY HUD (100% Preserved!)
+          ===================================================================== */}
       {/* TOP-LEFT HUD: Golden-Trimmed Hero Portrait + Nv. Badge + Crimson Heart HP & Azure Lightning Mana Pills */}
-      {hud && (
+      {hud && !isTouchHud && (
         <div className="absolute top-2.5 left-2.5 z-20 flex items-start gap-2.5">
           {/* Ornate Gold-Beveled Square Hero Portrait */}
           <div className="relative shrink-0 rounded-2xl p-[2.5px] bg-gradient-to-b from-[#fef08a] via-[#d97706] to-[#78350f] shadow-[0_6px_16px_rgba(0,0,0,0.8)] border border-[#1a1008]">
@@ -2109,23 +2592,20 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         </div>
       )}
 
-      {/* TOP-CENTER: Sleek Dark Resource Pill Bar (Gold · Gems · Skull Waves · Fortress) + Boss HP & Alerts */}
-      {hud && (
+      {/* TOP-CENTER: Sleek Dark Resource Pill Bar (Desktop) */}
+      {hud && !isTouchHud && (
         <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none max-w-[430px]">
           <div className="flex items-center gap-2 sm:gap-2.5 tabular-nums">
-            {/* Gold Pill */}
             <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#120d0a]/85 border-[1.5px] border-[#e2e8f0]/80 shadow-[0_3px_10px_rgba(0,0,0,0.7)]">
               <Coins className="w-4 h-4 text-amber-400" />
               <span className="text-xs sm:text-sm font-black text-white">{hud.gold}</span>
             </div>
 
-            {/* Gems Pill */}
             <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#120d0a]/85 border-[1.5px] border-[#e2e8f0]/80 shadow-[0_3px_10px_rgba(0,0,0,0.7)]">
               <Gem className="w-4 h-4 text-sky-400 fill-sky-400/30" />
               <span className="text-xs sm:text-sm font-black text-white">{save.gems}</span>
             </div>
 
-            {/* Skull Waves Pill */}
             <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#120d0a]/85 border-[1.5px] border-[#e2e8f0]/80 shadow-[0_3px_10px_rgba(0,0,0,0.7)]">
               <Skull className="w-4 h-4 text-stone-100" />
               <span className="text-xs sm:text-sm font-black text-white">
@@ -2133,7 +2613,6 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
               </span>
             </div>
 
-            {/* Fortress Integrity Shield Pill */}
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#120d0a]/85 border-[1.5px] border-[#e2e8f0]/80 shadow-[0_3px_10px_rgba(0,0,0,0.7)]">
               <Shield className="w-3.5 h-3.5 text-emerald-400" />
               <span className="text-xs font-black text-emerald-300">
@@ -2142,7 +2621,6 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
             </div>
           </div>
 
-          {/* Carved Wood Mission Ribbon */}
           <div className="px-4 py-0.5 rounded-lg bg-gradient-to-b from-[#6b4220]/95 to-[#321b0a]/95 border border-[#e0ab52]/85 shadow-md flex items-center gap-2">
             <span className="font-serif text-[11px] font-extrabold text-amber-100 whitespace-nowrap">
               {simRef.current?.mission.name ?? 'Valle Esmeralda'}
@@ -2194,8 +2672,8 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         </div>
       )}
 
-      {/* TOP-RIGHT: Glossy Beveled Metallic Action Buttons + Framed Minimap & Objectives */}
-      {hud && (
+      {/* TOP-RIGHT: Desktop Metallic Action Buttons + Framed Minimap & Objectives */}
+      {hud && !isTouchHud && (
         <div className="absolute top-2.5 right-2.5 z-20 flex flex-col items-end gap-2">
           <div className="flex items-center gap-1.5">
             <button
@@ -2223,12 +2701,10 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
             </button>
           </div>
 
-          {/* Minimap in Carved Gold-Oak Frame */}
           <div className="rounded-xl overflow-hidden border-2 border-[#d4a04a] bg-[#140e09] shadow-[0_6px_16px_rgba(0,0,0,0.75)]">
             <canvas ref={minimapRef} width={156} height={96} className="block" />
           </div>
 
-          {/* Sleek Mission Objectives Panel */}
           <div className="w-[160px] rounded-xl bg-[#1a120c]/88 border-2 border-[#6e5034] px-2.5 py-1.5 text-[10.5px] space-y-0.5 text-amber-100 shadow-lg tabular-nums">
             <div className="font-serif font-extrabold text-amber-300 border-b border-amber-900/60 pb-0.5 flex items-center justify-between">
               <span>Objetivos</span>
@@ -2262,8 +2738,8 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         </div>
       )}
 
-      {/* BOTTOM-LEFT: Large Golden-Bordered Full-Art Elemental Ability Cards (matching image_f06d9715.png!) */}
-      {hud && (
+      {/* BOTTOM-LEFT: Desktop Full-Art Elemental Ability Cards */}
+      {hud && !isTouchHud && (
         <div className="absolute bottom-2.5 left-2.5 z-20 flex items-center gap-2">
           {heroDef.abilities.map((ab, idx) => {
             const cd = hud.abilityCds[idx as 0 | 1 | 2];
@@ -2309,10 +2785,9 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
         </div>
       )}
 
-      {/* BOTTOM-RIGHT: Squad Stances + 3 Framed Unit Recruitment Cards with Golden Coin Pills (matching image_f06d9715.png!) */}
-      {hud && (
+      {/* BOTTOM-RIGHT: Desktop Squad Stances + 3 Recruitment Cards */}
+      {hud && !isTouchHud && (
         <div className="absolute bottom-2.5 right-2.5 z-20 flex flex-col items-end gap-1.5">
-          {/* Compact Squad Counter & Orders Pill */}
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#120d0a]/88 border-[1.5px] border-[#cbd5e1]/65 shadow-lg">
             <span className="flex items-center gap-1 text-[10.5px] font-extrabold text-amber-200 tabular-nums pr-1.5 border-r border-amber-900/70">
               <Users className="w-3.5 h-3.5 text-sky-400" />
@@ -2342,7 +2817,6 @@ export const GuardianesDelReinoGame: React.FC<GuardianesDelReinoGameProps> = ({
             ))}
           </div>
 
-          {/* 3 Beveled Framed Recruitment Cards + Detached Gold Price Pill Underneath */}
           <div className="flex items-end gap-2">
             {(['footman', 'royal_archer', 'templar'] as const).map((ut) => {
               const sp = squadSpecs[ut];

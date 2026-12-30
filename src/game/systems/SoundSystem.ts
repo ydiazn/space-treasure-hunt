@@ -273,22 +273,19 @@ export class SoundSystem {
     }
 
     if (isSnare) {
-      const bufferSize = this.ctx.sampleRate * 0.06;
-      const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = Math.random() * 2 - 1;
+      const buf = this.getNoiseBuffer();
+      if (buf) {
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buf;
+
+        const snareGain = this.ctx.createGain();
+        snareGain.gain.setValueAtTime(this.bgmVolume * 0.45, now);
+        snareGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+
+        noise.connect(snareGain);
+        snareGain.connect(this.ctx.destination);
+        noise.start(now, 0, 0.065);
       }
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = buffer;
-
-      const snareGain = this.ctx.createGain();
-      snareGain.gain.setValueAtTime(this.bgmVolume * 0.45, now);
-      snareGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-
-      noise.connect(snareGain);
-      snareGain.connect(this.ctx.destination);
-      noise.start(now);
     } else if (isHat) {
       const hatOsc = this.ctx.createOscillator();
       const hatGain = this.ctx.createGain();
@@ -529,15 +526,11 @@ export class SoundSystem {
     const now = this.ctx.currentTime;
     const dur = large ? 0.35 : 0.18;
 
-    const bufferSize = Math.floor(this.ctx.sampleRate * dur);
-    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = Math.random() * 2 - 1;
-    }
+    const buf = this.getNoiseBuffer();
+    if (!buf) return;
 
     const noise = this.ctx.createBufferSource();
-    noise.buffer = buffer;
+    noise.buffer = buf;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
@@ -552,7 +545,7 @@ export class SoundSystem {
     filter.connect(gain);
     gain.connect(this.ctx.destination);
 
-    noise.start(now);
+    noise.start(now, 0, dur + 0.02);
   }
 
   public playGalagaDive(): void {
@@ -1273,20 +1266,17 @@ export class SoundSystem {
     osc.stop(now + 0.4);
     sub.stop(now + 0.4);
 
-    const bufferSize = Math.floor(this.ctx.sampleRate * 0.22);
-    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.065));
+    const buf = this.getNoiseBuffer();
+    if (buf) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.2, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      noise.connect(nGain);
+      nGain.connect(this.ctx.destination);
+      noise.start(now, 0, 0.23);
     }
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = buffer;
-    const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(0.2, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-    noise.connect(nGain);
-    nGain.connect(this.ctx.destination);
-    noise.start(now);
   }
 
   public playDashWin(): void {
@@ -1348,14 +1338,10 @@ export class SoundSystem {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
-    const bufferSize = this.ctx.sampleRate * 0.3;
-    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.1));
-    }
+    const buf = this.getNoiseBuffer();
+    if (!buf) return;
     const noise = this.ctx.createBufferSource();
-    noise.buffer = buffer;
+    noise.buffer = buf;
 
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.3, now);
@@ -1363,7 +1349,7 @@ export class SoundSystem {
 
     noise.connect(gain);
     gain.connect(this.ctx.destination);
-    noise.start(now);
+    noise.start(now, 0, 0.31);
   }
 
   public playRoadFuel(): void {

@@ -4,11 +4,13 @@ import { Gamepad2, Building2, Car, BarChart3, Sparkles, Fuel, Users } from 'luci
 interface RoadFighterProposalSidebarProps {
   onSelectSector?: (sectorIndex: number) => void;
   currentSector?: number;
+  embedded?: boolean;
 }
 
 export const RoadFighterProposalSidebar: React.FC<RoadFighterProposalSidebarProps> = ({
   onSelectSector,
   currentSector = 1,
+  embedded = false,
 }) => {
   const proposalItems = [
     {
@@ -62,37 +64,54 @@ export const RoadFighterProposalSidebar: React.FC<RoadFighterProposalSidebarProp
   ];
 
   return (
-    <div className="w-full lg:w-80 shrink-0 bg-slate-900/95 border border-blue-500/30 rounded-2xl p-4 flex flex-col gap-3 shadow-2xl backdrop-blur">
-      {/* Sidebar Header Lockup (Matching reference image) */}
-      <div className="flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-blue-950/80 border border-blue-500/40 text-blue-300">
-        <Gamepad2 className="w-5 h-5 text-blue-400 shrink-0" />
-        <h2 className="font-bold text-sm text-slate-100 tracking-tight">
-          Propuesta de Mejora
-        </h2>
-      </div>
+    <div
+      className={
+        embedded
+          ? 'w-full flex flex-col gap-2.5'
+          : 'w-full lg:w-80 shrink-0 bg-slate-900/95 border border-blue-500/30 rounded-2xl p-4 flex flex-col gap-3 shadow-2xl backdrop-blur'
+      }
+    >
+      {!embedded && (
+        <div className="flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-blue-950/80 border border-blue-500/40 text-blue-300">
+          <Gamepad2 className="w-5 h-5 text-blue-400 shrink-0" />
+          <h2 className="font-bold text-sm text-slate-100 tracking-tight">
+            Propuesta de Mejora
+          </h2>
+        </div>
+      )}
 
       {/* 6 Proposal Cards */}
-      <div className="flex flex-col gap-2.5 overflow-y-auto max-h-[580px] pr-1">
+      <div
+        className={`flex flex-col gap-2.5 ${
+          embedded ? '' : 'overflow-y-auto max-h-[580px] pr-1'
+        }`}
+      >
         {proposalItems.map((item) => (
-          <div
+          <button
+            type="button"
             key={item.id}
             onClick={() => onSelectSector && onSelectSector(item.sectorIndex)}
-            className={`p-3 rounded-xl border transition-all duration-200 cursor-pointer flex items-start space-x-3 group ${item.color} ${
+            className={`touch-btn w-full text-left p-3 rounded-xl border transition-all duration-200 cursor-pointer flex items-start space-x-3 group ${item.color} ${
               currentSector === item.sectorIndex ? 'ring-2 ring-blue-400 shadow-lg scale-[1.01]' : ''
             }`}
           >
             <div className="p-2 rounded-lg bg-slate-950 border border-slate-800 shrink-0 group-hover:scale-110 transition-transform">
               {item.icon}
             </div>
-            <div className="space-y-0.5 min-w-0">
-              <h3 className="font-bold text-xs text-slate-100 group-hover:text-blue-300 transition-colors">
-                {item.title}
-              </h3>
+            <div className="space-y-0.5 min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-xs text-slate-100 group-hover:text-blue-300 transition-colors">
+                  {item.title}
+                </h3>
+                <span className="text-[10px] font-black text-blue-300/90 tabular-nums shrink-0">
+                  S{item.sectorIndex}
+                </span>
+              </div>
               <p className="text-[11px] text-slate-300 leading-snug">
                 {item.description}
               </p>
             </div>
-          </div>
+          </button>
         ))}
       </div>
     </div>

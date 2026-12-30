@@ -3,34 +3,80 @@ import {
   CAMERA_CONFIGS,
   CameraConfig,
   CameraMode,
+  ChallengeMode,
   Club,
   FootballPlayer,
   FORMATIONS,
   MatchDifficulty,
   PITCH_H,
+  PITCH_PIXEL_H,
+  PITCH_PIXEL_W,
+  PITCH_PX_PER_METER,
   PITCH_W,
+  StadiumId,
   TACTIC_META,
   TacticStyle,
 } from './futbolData';
 import { futbolCameraSystem } from './FutbolProScene';
+import {
+  ActorAnimState,
+  AnimActionId,
+  AnimContextInfo,
+  RefereeGestureId,
+  choosePassAnimation,
+  chooseShotAnimation,
+  createActorAnimState,
+  pickGoalCelebrationAction,
+  pickSkillMoveAction,
+  triggerActorAnimation,
+  updateActorAnimation,
+} from './futbolAnimation';
 
-export { CAMERA_CONFIGS, PITCH_H, PITCH_W };
-export type { CameraConfig, CameraMode };
+import {
+  CinematicEventType,
+  MatchCinematicState,
+  skipMatchCinematic,
+  startMatchCinematic,
+  stepMatchCinematic,
+} from './futbolCinematics';
+import { swapRemove } from '../performance/GamePerfUtils';
+import { PerformanceManager } from '../performance/PerformanceManager';
+import { PerformanceMonitor } from '../performance/PerformanceMonitor';
 
-export const GOAL_Y_MIN = 51.2;
-export const GOAL_Y_MAX = 64.8;
-export const GOAL_HEIGHT = 3.45;
-export const PENALTY_BOX_DEPTH = 25.5;
-export const PENALTY_BOX_Y_MIN = 28.0;
-export const PENALTY_BOX_Y_MAX = 88.0;
-export const GOAL_BOX_DEPTH = 9.0;
-export const GOAL_BOX_Y_MIN = 43.2;
-export const GOAL_BOX_Y_MAX = 72.8;
-export const PENALTY_SPOT_DIST = 16.5;
-export const CIRCLE_RADIUS = 14.0;
+export {
+  CAMERA_CONFIGS,
+  PITCH_H,
+  PITCH_PIXEL_H,
+  PITCH_PIXEL_W,
+  PITCH_PX_PER_METER,
+  PITCH_W,
+  skipMatchCinematic,
+};
+export type {
+  ActorAnimState,
+  AnimActionId,
+  CameraConfig,
+  CameraMode,
+  CinematicEventType,
+  MatchCinematicState,
+  RefereeGestureId,
+};
+
+// Official FIFA Law 1 markings for a 105 m × 68 m stadium pitch
+export const GOAL_Y_MIN = 30.34; // 68/2 - 7.32/2 (7.32 m goal width)
+export const GOAL_Y_MAX = 37.66; // 68/2 + 7.32/2
+export const GOAL_HEIGHT = 2.44; // 2.44 m crossbar height
+export const PENALTY_BOX_DEPTH = 16.5; // 16.5 m (18 yards)
+export const PENALTY_BOX_Y_MIN = 13.84; // 68/2 - 40.32/2 (40.32 m width)
+export const PENALTY_BOX_Y_MAX = 54.16; // 68/2 + 40.32/2
+export const GOAL_BOX_DEPTH = 5.5; // 5.5 m (6 yards)
+export const GOAL_BOX_Y_MIN = 24.84; // 68/2 - 18.32/2 (18.32 m width)
+export const GOAL_BOX_Y_MAX = 43.16; // 68/2 + 18.32/2
+export const PENALTY_SPOT_DIST = 11.0; // 11.0 m (12 yards)
+export const CIRCLE_RADIUS = 9.15; // 9.15 m (10 yards)
 
 export type TeamSide = 'home' | 'away';
-export type MatchWeather = 'soleado' | 'noche' | 'lluvia';
+export type MatchWeather = 'soleado' | 'atardecer' | 'noche' | 'lluvia';
 export type SetPieceKind =
   | 'kickoff'
   | 'throw_in'
@@ -83,6 +129,7 @@ export interface PitchActor {
   sentOff: boolean;
   injured: boolean;
   injuryDownTimer: number;
+  anim: ActorAnimState;
 }
 
 export interface BallState {
@@ -269,6 +316,9 @@ export interface ReplayActorSnapshot {
   diveDir: number;
   diveTimer: number;
   slideTimer: number;
+  animAction?: AnimActionId;
+  animProgress?: number;
+  animFoot?: 'right' | 'left';
 }
 
 export interface ReplayFrame {
@@ -345,6 +395,7 @@ export interface MatchRuntimeState {
   cameraX: number;
   cameraY: number;
   cameraMode: CameraMode;
+  preferredPlayCamera: 'pro_3d' | 'broadcast';
   prevCameraMode: CameraMode;
   cameraTransition: number; // 0..1 smooth transition progress
   prevCameraX: number;
@@ -363,6 +414,12 @@ export interface MatchRuntimeState {
   cameraAimX: number; // -1..1 screen left-to-right
   cameraAimY: number; // -0.75..1.0 elevation
   cameraCurve: number; // -1..1 left-to-right ball curl
+  cameraLookY?: number;
+  prevCameraLookY?: number;
+  cameraCinematicBack?: number;
+  cameraCinematicHeight?: number;
+  prevCameraCinematicBack?: number;
+  prevCameraCinematicHeight?: number;
   showTrajectory: boolean;
   gkDiveChoice: -1 | 0 | 1 | null;
   replayBuffer: ReplayFrame[];
@@ -397,6 +454,8 @@ export interface MatchRuntimeState {
     animPhase: number;
     cardTimer: number;
     cardColor: 'yellow' | 'red' | 'double_yellow';
+    gesture: RefereeGestureId;
+    gestureTimer: number;
   };
   assistantFlagTimer: number;
   assistantFlagSide: 'top' | 'bottom';
@@ -419,6 +478,20 @@ export interface MatchRuntimeState {
   awayControlledId?: string | null;
   remoteAwayInput?: MatchInput | null;
   awayShootCharge?: number;
+  stadiumId?: StadiumId;
+  manualReplayActive?: boolean;
+  challengeMode?: ChallengeMode | null;
+  startMinuteOffset?: number;
+  freeKickChallenge?: {
+    attemptsTotal: number;
+    attemptsTaken: number;
+    goalsScored: number;
+    targetGoals: number;
+    resetTimer: number;
+    awaitingOutcome: boolean;
+  } | null;
+  cinematic: MatchCinematicState | null;
+  fulltimeCinematicDone: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -441,6 +514,34 @@ export function setCameraMode(
   }
 ): void {
   futbolCameraSystem.transitionToMode(state, nextMode, opts);
+}
+
+export function returnToPlayCamera(state: MatchRuntimeState, immediate = false): void {
+  if (state.preferredPlayCamera === 'pro_3d') {
+    const ctrl =
+      state.actors.find((a) => a.id === state.controlledId && !a.sentOff) ??
+      state.actors.find((a) => a.team === 'home' && !a.isGk && !a.sentOff);
+    const anchorX = ctrl
+      ? Math.min(ctrl.x + 1.6, state.ball.x * 0.45 + ctrl.x * 0.55 + 1.6)
+      : state.ball.x;
+    const anchorY = ctrl ? ctrl.y * 0.62 + state.ball.y * 0.38 : state.ball.y;
+    futbolCameraSystem.transitionToPro3D(
+      state,
+      clamp(anchorX, 3.5, PITCH_W - 8),
+      clamp(anchorY, 7, PITCH_H - 7),
+      immediate
+    );
+  } else {
+    futbolCameraSystem.transitionToBroadcast(state, immediate);
+  }
+}
+
+export function togglePlayCamera(state: MatchRuntimeState): 'pro_3d' | 'broadcast' {
+  state.preferredPlayCamera = state.preferredPlayCamera === 'pro_3d' ? 'broadcast' : 'pro_3d';
+  if (state.cameraMode === 'broadcast' || state.cameraMode === 'pro_3d') {
+    returnToPlayCamera(state, false);
+  }
+  return state.preferredPlayCamera;
 }
 
 export function isInsidePenaltyBox(x: number, y: number, defendingTeam: TeamSide): boolean {
@@ -503,6 +604,7 @@ function buildTeamActors(club: Club, team: TeamSide): PitchActor[] {
       sentOff: false,
       injured: false,
       injuryDownTimer: 0,
+      anim: createActorAnimState(idx),
     };
   });
 }
@@ -609,9 +711,15 @@ export function createMatchState(params: {
   difficulty: MatchDifficulty;
   durationRealSec: number;
   weather?: MatchWeather;
+  stadiumId?: StadiumId;
   lockToPlayerId?: string | null;
   coachAutoMode?: boolean;
   knockoutTiebreaker?: boolean;
+  initialHomeScore?: number;
+  initialAwayScore?: number;
+  startMinute?: number;
+  challengeMode?: ChallengeMode | null;
+  challengeTargetGoals?: number;
 }): MatchRuntimeState {
   const cloneClub = (club: Club): Club => ({
     ...club,
@@ -691,19 +799,20 @@ export function createMatchState(params: {
     awayTactic: params.awayClub.tactic,
     cameraX: PITCH_W * 0.5,
     cameraY: PITCH_H * 0.5,
-    cameraMode: 'broadcast',
-    prevCameraMode: 'broadcast',
+    cameraMode: 'pro_3d',
+    preferredPlayCamera: 'pro_3d',
+    prevCameraMode: 'pro_3d',
     cameraTransition: 1,
     prevCameraX: PITCH_W * 0.5,
     prevCameraY: PITCH_H * 0.5,
-    prevCameraSpotX: PITCH_W * 0.5,
-    prevCameraSpotY: PITCH_H * 0.5,
+    prevCameraSpotX: clamp(controlled.x + 1.6, 3.5, PITCH_W - 8),
+    prevCameraSpotY: clamp(controlled.y, 7, PITCH_H - 7),
     prevCameraGoalX: PITCH_W,
     prevCameraLateral: 0,
     prevCameraZoom: 0,
     cameraHoldTimer: 0,
-    cameraSpotX: PITCH_W * 0.5,
-    cameraSpotY: PITCH_H * 0.5,
+    cameraSpotX: clamp(controlled.x + 1.6, 3.5, PITCH_W - 8),
+    cameraSpotY: clamp(controlled.y, 7, PITCH_H - 7),
     cameraGoalX: PITCH_W,
     cameraLateral: 0,
     cameraZoom: 0,
@@ -779,6 +888,8 @@ export function createMatchState(params: {
       animPhase: 0,
       cardTimer: 0,
       cardColor: 'yellow',
+      gesture: 'whistle',
+      gestureTimer: 1.2,
     },
     assistantFlagTimer: 0,
     assistantFlagSide: 'top',
@@ -801,12 +912,84 @@ export function createMatchState(params: {
     awayControlledId: awayActors[9]?.id ?? awayActors[awayActors.length - 1]?.id ?? null,
     remoteAwayInput: null,
     awayShootCharge: 0,
+    stadiumId: params.stadiumId ?? 'estadio_pro',
+    manualReplayActive: false,
+    challengeMode: params.challengeMode ?? null,
+    startMinuteOffset: params.startMinute && params.startMinute > 0 ? params.startMinute : 0,
+    freeKickChallenge:
+      params.challengeMode === 'free_kick'
+        ? {
+            attemptsTotal: 5,
+            attemptsTaken: 0,
+            goalsScored: 0,
+            targetGoals: params.challengeTargetGoals ?? 2,
+            resetTimer: 0,
+            awaitingOutcome: false,
+          }
+        : null,
+    cinematic: null,
+    fulltimeCinematicDone: false,
   };
+
+  if (typeof params.initialHomeScore === 'number') state.homeScore = params.initialHomeScore;
+  if (typeof params.initialAwayScore === 'number') state.awayScore = params.initialAwayScore;
+  if (params.startMinute && params.startMinute >= 45) {
+    state.period = 2;
+    state.halftimeTriggered = true;
+    state.matchMinute = params.startMinute;
+  }
 
   actors.forEach((a) => ensureLivePlayerStat(state, a.player, a.team, true));
   refreshLivePlayerRatings(state);
   resetPositionsForKickoff(state, 'home');
+
+  if (params.challengeMode === 'penalty_shootout') {
+    initPenaltyShootout(state);
+  } else if (params.challengeMode === 'free_kick') {
+    setupFreeKickChallengeSpot(state, 0);
+  }
+
   return state;
+}
+
+const FREE_KICK_CHALLENGE_SPOTS: Array<{ x: number; y: number; label: string }> = [
+  { x: PITCH_W - 21.5, y: PITCH_H * 0.5, label: 'TIRO LIBRE 1/5 • FRONTAL' },
+  { x: PITCH_W - 22.5, y: PITCH_H * 0.36, label: 'TIRO LIBRE 2/5 • PERFIL IZQUIERDO' },
+  { x: PITCH_W - 22.5, y: PITCH_H * 0.64, label: 'TIRO LIBRE 3/5 • PERFIL DERECHO' },
+  { x: PITCH_W - 26.5, y: PITCH_H * 0.44, label: 'TIRO LIBRE 4/5 • LARGA DISTANCIA' },
+  { x: PITCH_W - 19.5, y: PITCH_H * 0.56, label: 'TIRO LIBRE 5/5 • DECISIVO' },
+];
+
+function setupFreeKickChallengeSpot(state: MatchRuntimeState, attemptIdx: number): void {
+  const spot = FREE_KICK_CHALLENGE_SPOTS[attemptIdx % FREE_KICK_CHALLENGE_SPOTS.length];
+  setupSetPiece(state, 'free_kick_direct', spot.x, spot.y, 'home', spot.label);
+  if (state.setPiece) {
+    state.setPiece.maxWait = 18;
+  }
+  if (state.freeKickChallenge) {
+    state.freeKickChallenge.awaitingOutcome = true;
+    state.freeKickChallenge.resetTimer = 0;
+  }
+}
+
+export function triggerInstantReplay(state: MatchRuntimeState): boolean {
+  if (state.manualReplayActive) {
+    state.manualReplayActive = false;
+    state.replayActive = false;
+    returnToPlayCamera(state);
+    return false;
+  }
+  if (state.phase !== 'playing' || state.replayBuffer.length < 10) {
+    return false;
+  }
+  state.manualReplayActive = true;
+  state.replayActive = true;
+  state.replayFrameIdx = 0;
+  state.replayGoalX = state.ball.x >= PITCH_W * 0.5 ? PITCH_W : 0;
+  futbolCameraSystem.transitionToReplay(state, state.replayGoalX);
+  state.eventCalloutText = 'REPETICIÓN INSTANTÁNEA';
+  state.eventCalloutTimer = 1.6;
+  return true;
 }
 
 export function resumeFromHalftime(
@@ -898,6 +1081,7 @@ export function substituteHomePlayer(
     sentOff: false,
     injured: false,
     injuryDownTimer: 0,
+    anim: createActorAnimState(starterIdx),
   };
   if (wasControlled) {
     state.controlledId = newId;
@@ -913,6 +1097,16 @@ export function substituteHomePlayer(
     `Cambio en ${state.homeClub.shortName}: entra ${inPlayer.name} por ${outPlayer.name}.`,
     'info'
   );
+  if (!state.freeKickChallenge && state.phase !== 'penalty_shootout' && state.phase !== 'fulltime') {
+    startMatchCinematic(state, {
+      type: 'substitution',
+      team: 'home',
+      subOutPlayer: outPlayer,
+      subInPlayer: inPlayer,
+      subClub: state.homeClub,
+      restoreSetPieceCamera: state.phase === 'set_piece',
+    });
+  }
   return true;
 }
 
@@ -977,6 +1171,7 @@ function tryAiSubstitution(state: MatchRuntimeState): void {
       sentOff: false,
       injured: false,
       injuryDownTimer: 0,
+      anim: createActorAnimState(starterIdx),
     };
     ensureLivePlayerStat(state, inPlayer, 'away', false);
   }
@@ -988,6 +1183,19 @@ function tryAiSubstitution(state: MatchRuntimeState): void {
     `Cambio en ${state.awayClub.shortName}: ingresa ${inPlayer.name} por ${outPlayer.name}.`,
     'info'
   );
+  if (
+    !state.freeKickChallenge &&
+    !state.cinematic &&
+    state.phase === 'playing'
+  ) {
+    startMatchCinematic(state, {
+      type: 'substitution',
+      team: 'away',
+      subOutPlayer: outPlayer,
+      subInPlayer: inPlayer,
+      subClub: state.awayClub,
+    });
+  }
 }
 
 function findEligibleBenchIndex(
@@ -1088,6 +1296,7 @@ function triggerPlayerInjury(
           sentOff: false,
           injured: false,
           injuryDownTimer: 0,
+          anim: createActorAnimState(victim.slotIndex),
         };
       }
       state.aiSubsUsed += 1;
@@ -1140,9 +1349,20 @@ function triggerPlayerInjury(
         state.forfeitedBy = 'away';
         state.homeScore = Math.max(state.homeScore, state.awayScore + 3);
         refreshLivePlayerRatings(state);
-        state.phase = 'fulltime';
-        futbolAudio.playWhistle('fulltime');
+        enterFulltimePhase(state);
+        return;
       }
+    }
+    if (!state.freeKickChallenge) {
+      startMatchCinematic(state, {
+        type: 'injury',
+        team: 'away',
+        primaryActor: victim,
+        spotX: victim.x,
+        spotY: victim.y,
+        injuryReason,
+        injurySeverity: severity,
+      });
     }
     return;
   }
@@ -1240,10 +1460,33 @@ function triggerPlayerInjury(
       state.forfeitedBy = 'home';
       state.awayScore = Math.max(state.awayScore, state.homeScore + 3);
       refreshLivePlayerRatings(state);
-      state.phase = 'fulltime';
-      futbolAudio.playWhistle('fulltime');
+      enterFulltimePhase(state);
+      return;
     }
   }
+  if (!state.freeKickChallenge) {
+    startMatchCinematic(state, {
+      type: 'injury',
+      team: 'home',
+      primaryActor: victim,
+      spotX: victim.x,
+      spotY: victim.y,
+      injuryReason,
+      injurySeverity: severity,
+    });
+  }
+}
+
+function enterFulltimePhase(state: MatchRuntimeState): void {
+  state.phase = 'fulltime';
+  futbolAudio.playWhistle('fulltime');
+  if (state.freeKickChallenge) {
+    state.fulltimeCinematicDone = true;
+    state.cinematic = null;
+    return;
+  }
+  state.fulltimeCinematicDone = false;
+  startMatchCinematic(state, { type: 'fulltime' });
 }
 
 function resetPositionsForKickoff(state: MatchRuntimeState, kickoffTeam: TeamSide): void {
@@ -1301,7 +1544,7 @@ function resetPositionsForKickoff(state: MatchRuntimeState, kickoffTeam: TeamSid
   state.ball.offsideSuspectIds = [];
   state.ball.gkHoldTimer = 0;
   state.advantageState = null;
-  setCameraMode(state, 'broadcast');
+  returnToPlayCamera(state);
   state.cameraHoldTimer = 0;
   state.cameraCurve = 0;
   state.gkDiveChoice = null;
@@ -1407,19 +1650,19 @@ function setupSetPiece(
     }
     const pushX =
       team === 'home'
-        ? PITCH_W - (PENALTY_BOX_DEPTH + 2.2)
-        : PENALTY_BOX_DEPTH + 2.2;
+        ? PITCH_W - (PENALTY_BOX_DEPTH + 1.8)
+        : PENALTY_BOX_DEPTH + 1.8;
     [...activeTeam, ...activeOpp].forEach((a, idx) => {
       if (a.id === taker.id || a.id === oppGk?.id || a.isGk) return;
       a.x = clamp(
-        pushX + (team === 'home' ? -1 : 1) * (1.8 + (idx % 4) * 2.4),
-        PENALTY_BOX_DEPTH + 2.5,
-        PITCH_W - (PENALTY_BOX_DEPTH + 2.5)
+        pushX + (team === 'home' ? -1 : 1) * (1.2 + (idx % 4) * 1.8),
+        PENALTY_BOX_DEPTH + 2.0,
+        PITCH_W - (PENALTY_BOX_DEPTH + 2.0)
       );
       a.y = clamp(
-        PENALTY_BOX_Y_MIN + ((idx * 10) % (PENALTY_BOX_Y_MAX - PENALTY_BOX_Y_MIN)),
-        10,
-        PITCH_H - 10
+        PENALTY_BOX_Y_MIN + ((idx * 6.5) % (PENALTY_BOX_Y_MAX - PENALTY_BOX_Y_MIN)),
+        6,
+        PITCH_H - 6
       );
       a.facing = team === 'home' ? 0 : Math.PI;
     });
@@ -1447,30 +1690,45 @@ function setupSetPiece(
       .filter((a) => a.id !== taker.id && !a.isGk && (a.player.pos === 'DEL' || a.player.pos === 'MED'))
       .slice(0, 4)
       .forEach((att, idx) => {
-        att.x = team === 'home' ? PITCH_W - 12 - (idx % 2) * 3.2 : 12 + (idx % 2) * 3.2;
-        att.y = clamp(PITCH_H * 0.5 + (idx - 1.5) * 5.2, PENALTY_BOX_Y_MIN + 4, PENALTY_BOX_Y_MAX - 4);
+        att.x = team === 'home' ? PITCH_W - 9.5 - (idx % 2) * 2.6 : 9.5 + (idx % 2) * 2.6;
+        att.y = clamp(PITCH_H * 0.5 + (idx - 1.5) * 3.8, PENALTY_BOX_Y_MIN + 3, PENALTY_BOX_Y_MAX - 3);
       });
   } else if (kind === 'free_kick_direct' || kind === 'free_kick_indirect') {
-    // 9.15m wall (barrera) when within 42m of opponent goal on expanded pitch
+    // 9.15m wall (barrera) when within 38m of opponent goal on 105m FIFA pitch
     const goalDist = dist(cx, cy, atkGoalX, PITCH_H * 0.5);
     const dirX = (atkGoalX - cx) / Math.max(1, goalDist);
     const dirY = (PITCH_H * 0.5 - cy) / Math.max(1, goalDist);
     const perpX = -dirY;
     const perpY = dirX;
 
-    const wallSize = goalDist < 37 ? 4 : goalDist < 50 ? 3 : 0;
+    const wallSize = goalDist < 26 ? 4 : goalDist < 34 ? 3 : goalDist < 40 ? 2 : 0;
     const candidates = [...activeOpp]
       .filter((a) => !a.isGk)
       .sort((a, c) => dist(a.x, a.y, cx, cy) - dist(c.x, c.y, cx, cy));
 
     if (wallSize > 0) {
       candidates.slice(0, wallSize).forEach((def, idx) => {
-        const offset = (idx - (wallSize - 1) / 2) * 0.95;
-        def.x = clamp(cx + dirX * (CIRCLE_RADIUS + 0.25) + perpX * offset, 2, PITCH_W - 2);
-        def.y = clamp(cy + dirY * (CIRCLE_RADIUS + 0.25) + perpY * offset, 2, PITCH_H - 2);
+        const offset = (idx - (wallSize - 1) / 2) * 0.72;
+        def.x = clamp(cx + dirX * (CIRCLE_RADIUS + 0.2) + perpX * offset, 2, PITCH_W - 2);
+        def.y = clamp(cy + dirY * (CIRCLE_RADIUS + 0.2) + perpY * offset, 2, PITCH_H - 2);
         def.facing = Math.atan2(cy - def.y, cx - def.x);
         wallIds.push(def.id);
       });
+    }
+
+    // Position defending GK intelligently on the unwalled/far side of the goal so GK sees around wall
+    const defGk = activeOpp.find((a) => a.isGk);
+    if (defGk) {
+      const defGoalX = atkGoalX;
+      const gkDepth = defGoalX === 0 ? 1.4 : PITCH_W - 1.4;
+      // Wall covers near post (side of cy relative to goal center); GK shifts toward far/open post
+      const ballSideSign = Math.abs(cy - PITCH_H * 0.5) > 1.8 ? Math.sign(cy - PITCH_H * 0.5) : 0;
+      const openPostShift = wallSize > 0 ? -ballSideSign * 1.05 : ballSideSign * 0.72;
+      defGk.x = gkDepth;
+      defGk.y = clamp(PITCH_H * 0.5 + openPostShift, GOAL_Y_MIN + 0.85, GOAL_Y_MAX - 0.85);
+      defGk.vx = 0;
+      defGk.vy = 0;
+      defGk.facing = Math.atan2(cy - defGk.y, cx - defGk.x);
     }
 
     // Ensure all other opponents respect 9.15m distance
@@ -1589,7 +1847,7 @@ function setupSetPiece(
     state.cameraCurve = 0;
     state.gkDiveChoice = null;
     state.cameraHoldTimer = 0;
-    futbolCameraSystem.transitionToBroadcast(state);
+    returnToPlayCamera(state);
   }
 
   state.setPiece = {
@@ -1637,7 +1895,11 @@ function spawnParticles(
   color: string,
   speed = 4
 ): void {
-  for (let i = 0; i < count; i++) {
+  const profile = PerformanceManager.getProfile();
+  const maxAllowed = Math.max(48, profile.maxParticles);
+  const scaledCount = Math.max(1, Math.round(count * profile.particleScale));
+  for (let i = 0; i < scaledCount; i++) {
+    if (state.particles.length >= maxAllowed) break;
     const ang = Math.random() * Math.PI * 2;
     const spd = speed * (0.4 + Math.random() * 0.8);
     state.particles.push({
@@ -1912,16 +2174,16 @@ function stepFreeKickSupportAI(
     } else if (idx >= 2 && idx <= 4) {
       // Forward & attacking-mid runners making peeling runs along the onside line
       const channel = idx === 2 ? -1 : idx === 3 ? 0 : 1;
-      const latOsc = Math.sin(sp.timer * 1.45 + idx * 1.9) * 4.6;
-      const fwdOsc = Math.cos(sp.timer * 1.1 + idx * 1.3) * 2.2;
-      const aheadDist = Math.min(goalDist - 6.5, 16.5 + (idx - 2) * 3.8 + fwdOsc);
+      const latOsc = Math.sin(sp.timer * 1.45 + idx * 1.9) * 3.4;
+      const fwdOsc = Math.cos(sp.timer * 1.1 + idx * 1.3) * 1.8;
+      const aheadDist = Math.min(goalDist - 4.5, 12.5 + (idx - 2) * 3.0 + fwdOsc);
       targetX = clampOnsideX(
-        sp.x + dirX * Math.max(8.5, aheadDist) + perpX * (channel * 8.8 + latOsc * 0.45)
+        sp.x + dirX * Math.max(7.0, aheadDist) + perpX * (channel * 6.5 + latOsc * 0.45)
       );
       targetY = clamp(
-        PITCH_H * 0.5 + channel * 12.2 + latOsc + (sp.y - PITCH_H * 0.5) * 0.22,
-        5.5,
-        PITCH_H - 5.5
+        PITCH_H * 0.5 + channel * 8.6 + latOsc + (sp.y - PITCH_H * 0.5) * 0.22,
+        4.5,
+        PITCH_H - 4.5
       );
       maxSpd = 6.1;
     } else {
@@ -2151,6 +2413,25 @@ function executePass(
   b.gkHoldTimer = 0;
   passer.hasBall = false;
   passer.kickTimer = 0.26;
+  const isOneTouch =
+    passer.anim.action.startsWith('ctrl_receive_') && passer.anim.actionTime < 0.28;
+  const inFinalThirdWide =
+    (passer.team === 'home' ? passer.x > PITCH_W - 28 : passer.x < 28) &&
+    (passer.y < 16 || passer.y > PITCH_H - 16);
+  const passAnim = choosePassAnimation({
+    passer,
+    dx,
+    dy,
+    distMeters: d,
+    throughBall,
+    lofted,
+    isOneTouch,
+    inFinalThirdWide,
+    origin,
+  });
+  triggerActorAnimation(passer.anim, passAnim.action, passAnim.duration, {
+    foot: passAnim.foot,
+  });
 
   const pStat = ensureLivePlayerStat(state, passer.player, passer.team, true);
   pStat.passesAttempted += 1;
@@ -2175,7 +2456,8 @@ function executeShot(
   aimYOffset: number,
   driven = false,
   origin: PlayOrigin = 'open',
-  aimElevation?: number
+  aimElevation?: number,
+  isHeader = false
 ): void {
   const b = state.ball;
   const isHome = shooter.team === 'home';
@@ -2190,7 +2472,7 @@ function executeShot(
     (origin === 'penalty'
       ? (1 - shoAcc) * 1.15 * (Math.random() - 0.5)
       : (1 - shoAcc) * 2.8 * (Math.random() - 0.5)) * fatigueErr;
-  const targetY = clamp(rawTargetY + inaccuracy, GOAL_Y_MIN - 1.1, GOAL_Y_MAX + 1.1);
+  const targetY = clamp(rawTargetY + inaccuracy, GOAL_Y_MIN - 0.85, GOAL_Y_MAX + 0.85);
 
   const offsideEval = evaluateOffsideAtKick(state, shooter, origin);
 
@@ -2201,19 +2483,19 @@ function executeShot(
   const clampedPower = clamp(power, 0.35, 1);
   const cannonBoost = shooter.player.trait === 'Cañonero' ? 1.08 : 1.0;
   const shotSpeed =
-    (29 + clampedPower * 22) * (0.88 + shoAcc * 0.18) * (driven ? 1.09 : 1) * cannonBoost;
+    (27 + clampedPower * 20) * (0.88 + shoAcc * 0.18) * (driven ? 1.09 : 1) * cannonBoost;
 
   b.vx = (dx / d) * shotSpeed;
   b.vy = (dy / d) * shotSpeed;
   const elevFactor = aimElevation !== undefined ? clamp((aimElevation + 0.75) / 1.75, 0.08, 1) : 0.45;
   b.vz =
     origin === 'penalty'
-      ? 1.1 + elevFactor * (2.6 + clampedPower * 2.1)
+      ? 0.95 + elevFactor * (2.2 + clampedPower * 1.8)
       : origin === 'free_kick_direct'
-      ? 2.8 + elevFactor * (4.6 + clampedPower * 2.8)
+      ? 2.4 + elevFactor * (4.0 + clampedPower * 2.4)
       : driven
-      ? 1.8 + clampedPower * 2.1
-      : 2.6 + clampedPower * 4.4;
+      ? 1.5 + clampedPower * 1.8
+      : 2.1 + clampedPower * 3.7;
   const footSpinBias = shooter.player.preferredFoot === 'Izq' ? -0.9 : 0.9;
   if (origin === 'free_kick_direct' || origin === 'penalty') {
     b.spin =
@@ -2235,7 +2517,30 @@ function executeShot(
   b.offsideLineX = offsideEval.lineX;
   b.gkHoldTimer = 0;
   shooter.hasBall = false;
-  shooter.kickTimer = 0.32;
+  shooter.kickTimer = 0.34;
+  const shotAnim = chooseShotAnimation({
+    shooter,
+    power: clampedPower,
+    distMeters: d,
+    ballZ: b.z,
+    driven,
+    hasCurve: Math.abs(b.spin) > 2.4,
+    isHeader,
+    aimYOffset,
+    origin,
+  });
+  triggerActorAnimation(shooter.anim, shotAnim.action, shotAnim.duration, {
+    foot: shotAnim.foot,
+    force: true,
+  });
+  if (origin === 'free_kick_direct' && state.setPiece?.wallIds?.length) {
+    for (const wallId of state.setPiece.wallIds) {
+      const wallActor = state.actors.find((a) => a.id === wallId && !a.sentOff);
+      if (wallActor) {
+        triggerActorAnimation(wallActor.anim, 'sp_wall_jump', 0.58, { force: true });
+      }
+    }
+  }
   state.crowdExcitement = Math.min(1, state.crowdExcitement + 0.35);
   if (clampedPower > 0.78) {
     state.cameraShake = Math.max(state.cameraShake, 0.28);
@@ -2287,7 +2592,7 @@ function evaluateTackleFoulSeverity(
   commentaryDetail: string;
 } {
   const isVictimAttackingHome = victim.team === 'home';
-  const inOppHalfZone = isVictimAttackingHome ? victim.x > PITCH_W - 40 : victim.x < 40;
+  const inOppHalfZone = isVictimAttackingHome ? victim.x > PITCH_W - 35 : victim.x < 35;
   const coveringDefenders = getActiveActors(state, offender.team).filter(
     (a) =>
       !a.isGk &&
@@ -2466,6 +2771,11 @@ function issueFoulAndCard(
     );
   }
 
+  state.referee.gesture =
+    cardType !== 'none' ? 'card' : inPenaltyBox ? 'penalty_point' : 'point_foul';
+  state.referee.gestureTimer = cardType !== 'none' || inPenaltyBox ? 2.5 : 1.9;
+  triggerActorAnimation(offender.anim, 'foul_complain', 0.95);
+
   // If controlled home player got sent off, switch to an active teammate
   if (offender.sentOff && offender.id === state.controlledId) {
     const nextCtrl = getActiveActors(state, 'home').find((a) => !a.isGk);
@@ -2481,10 +2791,9 @@ function issueFoulAndCard(
       state.homeScore = Math.max(state.homeScore, state.awayScore + 3);
     }
     refreshLivePlayerRatings(state);
-    state.phase = 'fulltime';
     state.eventCalloutText = 'PARTIDO SUSPENDIDO (<7 JUGADORES)';
     state.eventCalloutTimer = 3.0;
-    futbolAudio.playWhistle('fulltime');
+    enterFulltimePhase(state);
     pushCommentary(
       state,
       `Regla 3: ${offender.team === 'home' ? state.homeClub.name : state.awayClub.name} queda con menos de 7 jugadores. Partido finalizado.`,
@@ -2508,9 +2817,73 @@ function issueFoulAndCard(
       'info'
     );
     setupSetPiece(state, 'penalty', penX, penY, victimTeam, callout);
+    if (!state.freeKickChallenge) {
+      if (cardType !== 'none') {
+        startMatchCinematic(state, {
+          type: isSecondYellow
+            ? 'double_yellow_card'
+            : cardType === 'red'
+            ? 'red_card'
+            : 'yellow_card',
+          team: offender.team,
+          primaryActor: offender,
+          spotX,
+          spotY,
+          reasonText: reasonLabel || 'Falta en el área (Penalti)',
+          restoreSetPieceCamera: true,
+          followUpType: 'penalty_prep',
+        });
+      } else {
+        startMatchCinematic(state, {
+          type: 'penalty_prep',
+          team: victimTeam,
+          spotX: penX,
+          spotY: penY,
+          restoreSetPieceCamera: true,
+        });
+      }
+    }
   } else {
     const callout = finalCardText || reasonLabel || 'TIRO LIBRE DIRECTO';
     setupSetPiece(state, 'free_kick_direct', spotX, spotY, victimTeam, callout);
+    if (!state.freeKickChallenge) {
+      const atkGoalX = victimTeam === 'home' ? PITCH_W : 0;
+      const goalDist = dist(spotX, spotY, atkGoalX, PITCH_H * 0.5);
+      if (cardType !== 'none') {
+        startMatchCinematic(state, {
+          type: isSecondYellow
+            ? 'double_yellow_card'
+            : cardType === 'red'
+            ? 'red_card'
+            : 'yellow_card',
+          team: offender.team,
+          primaryActor: offender,
+          spotX,
+          spotY,
+          reasonText: reasonLabel || 'Entrada imprudente',
+          restoreSetPieceCamera: true,
+          followUpType: goalDist < 32 ? 'free_kick_prep' : null,
+        });
+      } else if (goalDist < 36) {
+        startMatchCinematic(state, {
+          type: 'free_kick_prep',
+          team: victimTeam,
+          spotX,
+          spotY,
+          restoreSetPieceCamera: true,
+        });
+      } else {
+        startMatchCinematic(state, {
+          type: 'foul',
+          team: offender.team,
+          primaryActor: offender,
+          spotX,
+          spotY,
+          reasonText: reasonLabel || 'Tiro libre directo',
+          restoreSetPieceCamera: true,
+        });
+      }
+    }
   }
 }
 
@@ -2526,29 +2899,78 @@ function getDynamicTargetPos(
   const ballY = state.ball.y;
 
   if (actor.isGk) {
-    const goalX = isHome ? 3.2 : PITCH_W - 3.2;
+    const goalLineX = isHome ? 0 : PITCH_W;
+    const goalCenterY = PITCH_H * 0.5;
+    const towardField = isHome ? 1 : -1;
+    const distBallToGoal = Math.hypot(ballX - goalLineX, ballY - goalCenterY);
+
+    // Angle bisector between the ball and both goalposts (real goalkeeper positioning geometry)
+    const vTopX = goalLineX - ballX;
+    const vTopY = GOAL_Y_MIN - ballY;
+    const vBotX = goalLineX - ballX;
+    const vBotY = GOAL_Y_MAX - ballY;
+    const lenTop = Math.max(0.1, Math.hypot(vTopX, vTopY));
+    const lenBot = Math.max(0.1, Math.hypot(vBotX, vBotY));
+    const bisX = vTopX / lenTop + vBotX / lenBot;
+    const bisY = vTopY / lenTop + vBotY / lenBot;
+    const bisLen = Math.max(0.01, Math.hypot(bisX, bisY));
+    const uBisX = bisX / bisLen;
+    const uBisY = bisY / bisLen;
+
+    // Adaptive depth off the goal line:
+    // - Sweeper-keeper high position when ball is far upfield
+    // - Mid-box angle narrowing when opponent approaches
+    // - Tighter near-post coverage when ball is near the byline/wings
+    const wideAngleFactor = clamp((Math.abs(ballY - goalCenterY) - 8) / 14, 0, 1);
+    let desiredDepth: number;
+    if (distBallToGoal > 45) {
+      desiredDepth = 9.5 + (possessingTeam === actor.team ? 2.0 : 0);
+    } else if (distBallToGoal > 28) {
+      desiredDepth = 5.0 + ((distBallToGoal - 28) / 17) * 4.5;
+    } else if (distBallToGoal > 14) {
+      desiredDepth = 2.6 + ((distBallToGoal - 14) / 14) * 2.4;
+    } else {
+      desiredDepth = 1.4 + (distBallToGoal / 14) * 1.2;
+    }
+    // Pull closer to the line when ball is wide near the byline to prevent near-post chips/cutbacks
+    desiredDepth = Math.max(1.25, desiredDepth * (1 - wideAngleFactor * 0.34));
+    desiredDepth = Math.min(desiredDepth, PENALTY_BOX_DEPTH - 1.0);
+
+    // Project along inverse bisector from goal center toward the ball to stand squarely on the shot bisector
+    const targetX = goalLineX + towardField * desiredDepth;
+    const dxFromBall = targetX - ballX;
+    let bisectorY = goalCenterY + (ballY - goalCenterY) * 0.44;
+    if (Math.abs(uBisX) > 0.15) {
+      const t = dxFromBall / uBisX;
+      if (t > 0 && t < 70) {
+        bisectorY = ballY + uBisY * t;
+      }
+    }
+
+    // Clamp inside goalmouth margin (slightly wider when stepping out as sweeper-keeper)
+    const yMargin = desiredDepth > 6.5 ? 2.2 : 0.35;
     const trackY = clamp(
-      PITCH_H * 0.5 + (ballY - PITCH_H * 0.5) * 0.42,
-      GOAL_Y_MIN + 0.4,
-      GOAL_Y_MAX - 0.4
+      bisectorY,
+      GOAL_Y_MIN - yMargin,
+      GOAL_Y_MAX + yMargin
     );
-    return { x: goalX, y: trackY };
+    return { x: targetX, y: trackY };
   }
 
-  const ballShiftX = (ballX - PITCH_W * 0.5) * 0.44;
+  const ballShiftX = (ballX - PITCH_W * 0.5) * 0.42;
   const ballShiftY = (ballY - PITCH_H * 0.5) * 0.25;
   const attackPush =
     possessingTeam === actor.team
-      ? (isHome ? 1 : -1) * 13 * tMeta.attackBias
+      ? (isHome ? 1 : -1) * 10 * tMeta.attackBias
       : possessingTeam && possessingTeam !== actor.team
-      ? (isHome ? -1 : 1) * 8 * (2 - tMeta.pressBias)
+      ? (isHome ? -1 : 1) * 6 * (2 - tMeta.pressBias)
       : 0;
 
   let tx = actor.homeAnchorX + ballShiftX + attackPush;
   let ty = actor.homeAnchorY + ballShiftY;
 
   if (possessingTeam === actor.team && actor.player.pos === 'DEL') {
-    tx += (isHome ? 1 : -1) * 9.0;
+    tx += (isHome ? 1 : -1) * 6.5;
     // Slight offside-line awareness (still leaves realistic occasional mistimed runs!)
     const opps = getActiveActors(state, isHome ? 'away' : 'home');
     const sorted = [...opps].sort((a, b) => (isHome ? b.x - a.x : a.x - b.x));
@@ -2563,70 +2985,464 @@ function getDynamicTargetPos(
   };
 }
 
+interface GkBallPrediction {
+  reachesPlane: boolean;
+  predY: number;
+  predZ: number;
+  timeToPlane: number;
+  landingX: number;
+  landingY: number;
+  landingTime: number;
+  isCross: boolean;
+}
+
+/**
+ * Predicts curved 3D ball trajectory (including Magnus spin, gravity, and air drag)
+ * for intelligent goalkeeper diving, shot anticipation, and cross claiming.
+ */
+function predictBallInterceptForGk(
+  state: MatchRuntimeState,
+  gk: PitchActor
+): GkBallPrediction {
+  const b = state.ball;
+  const isHome = gk.team === 'home';
+  const planeX = isHome ? Math.max(1.4, Math.min(gk.x, 4.5)) : Math.min(PITCH_W - 1.4, Math.max(gk.x, PITCH_W - 4.5));
+
+  let px = b.x;
+  let py = b.y;
+  let pz = b.z;
+  let vx = b.vx;
+  let vy = b.vy;
+  let vz = b.vz;
+  let spin = b.spin;
+
+  const stepDt = 0.04;
+  let reachesPlane = false;
+  let predY = b.y;
+  let predZ = b.z;
+  let timeToPlane = 99;
+  let landingX = b.x;
+  let landingY = b.y;
+  let landingTime = 99;
+  let landed = pz <= 0.15;
+
+  for (let i = 1; i <= 30; i++) {
+    const prevX = px;
+    const prevY = py;
+    const prevZ = pz;
+    px += vx * stepDt;
+    py += vy * stepDt;
+    pz += vz * stepDt;
+
+    if (Math.abs(spin) > 0.05) {
+      const spd = Math.hypot(vx, vy);
+      if (spd > 5) {
+        const perpX = -vy / spd;
+        const perpY = vx / spd;
+        vx += perpX * spin * stepDt * 2.4;
+        vy += perpY * spin * stepDt * 2.4;
+      }
+      spin *= Math.pow(0.96, stepDt * 60);
+    }
+
+    if (pz > 0) {
+      vz -= 15.5 * stepDt;
+      if (pz <= 0) {
+        pz = 0;
+        if (!landed) {
+          landed = true;
+          landingX = px;
+          landingY = py;
+          landingTime = i * stepDt;
+        }
+        vz = Math.abs(vz) > 2.1 ? -vz * 0.48 : 0;
+      }
+    }
+
+    const drag = pz > 0.15 ? 0.992 : state.weather === 'lluvia' ? 0.982 : 0.972;
+    const dragPow = Math.pow(drag, stepDt * 60);
+    vx *= dragPow;
+    vy *= dragPow;
+
+    if (!reachesPlane) {
+      const crossed = isHome
+        ? prevX >= planeX && px <= planeX
+        : prevX <= planeX && px >= planeX;
+      if (crossed) {
+        const frac = Math.abs(px - prevX) > 0.001 ? (planeX - prevX) / (px - prevX) : 0;
+        reachesPlane = true;
+        predY = prevY + (py - prevY) * frac;
+        predZ = Math.max(0, prevZ + (pz - prevZ) * frac);
+        timeToPlane = (i - 1 + frac) * stepDt;
+      }
+    }
+  }
+
+  if (!landed) {
+    landingX = px;
+    landingY = py;
+    landingTime = 1.2;
+  }
+
+  const isCross =
+    b.z > 1.15 &&
+    Math.abs(b.vy) > 5.5 &&
+    isInsidePenaltyBox(landingX, landingY, gk.team);
+
+  return {
+    reachesPlane,
+    predY,
+    predZ,
+    timeToPlane,
+    landingX,
+    landingY,
+    landingTime,
+    isCross,
+  };
+}
+
+/**
+ * Evaluates all teammates to pick the smartest goalkeeper distribution:
+ * fast counter-attack launches, safe open fullbacks, or pressure-relief clearances.
+ */
+function chooseSmartGkDistributionTarget(
+  state: MatchRuntimeState,
+  gk: PitchActor,
+  underHeavyPressure: boolean
+): { target: PitchActor | null; lofted: boolean; throughBall: boolean } {
+  const isHome = gk.team === 'home';
+  const forwardDir = isHome ? 1 : -1;
+  const mates = getActiveActors(state, gk.team).filter((a) => !a.isGk);
+  const opps = getActiveActors(state, isHome ? 'away' : 'home');
+
+  let bestTarget: PitchActor | null = null;
+  let bestScore = -9999;
+  let bestLofted = false;
+  let bestThrough = false;
+
+  for (const mate of mates) {
+    const d = dist(gk.x, gk.y, mate.x, mate.y);
+    if (d < 5) continue;
+
+    // Nearest opponent marking this teammate
+    let minOppToMate = 99;
+    for (const opp of opps) {
+      const od = dist(opp.x, opp.y, mate.x, mate.y);
+      if (od < minOppToMate) minOppToMate = od;
+    }
+
+    // Check if passing lane is blocked by an opponent (relevant for ground/low passes)
+    let laneBlocked = false;
+    const dx = mate.x - gk.x;
+    const dy = mate.y - gk.y;
+    const lenSq = Math.max(1, dx * dx + dy * dy);
+    for (const opp of opps) {
+      const t = clamp(((opp.x - gk.x) * dx + (opp.y - gk.y) * dy) / lenSq, 0, 1);
+      if (t > 0.08 && t < 0.92) {
+        const projX = gk.x + dx * t;
+        const projY = gk.y + dy * t;
+        if (dist(opp.x, opp.y, projX, projY) < 2.6) {
+          laneBlocked = true;
+          break;
+        }
+      }
+    }
+
+    const forwardGain = (mate.x - gk.x) * forwardDir;
+    const openSpaceBonus = clamp(minOppToMate, 0, 14) * 2.6;
+    const dangerPenalty = minOppToMate < 4.5 ? -36 : minOppToMate < 7.5 ? -14 : 0;
+    const isLongBall = d > 27;
+    const lanePenalty = laneBlocked && !isLongBall ? -28 : 0;
+
+    // Counter-attack opportunity: fast winger/striker in space upfield!
+    const isCounter =
+      (mate.player.pos === 'DEL' || mate.player.pos === 'MED') &&
+      forwardGain > 26 &&
+      minOppToMate > 6.5;
+    const counterBonus = isCounter ? 18 : 0;
+
+    // Wide fullbacks/midfielders are safer outlets than crowded central defenders
+    const widthBonus = Math.abs(mate.y - PITCH_H * 0.5) > 12 ? 7 : 0;
+    const pressureLongBonus = underHeavyPressure && isLongBall ? 15 : 0;
+
+    const score =
+      openSpaceBonus +
+      dangerPenalty +
+      lanePenalty +
+      counterBonus +
+      widthBonus +
+      pressureLongBonus +
+      forwardGain * 0.32 -
+      Math.abs(d - 22) * 0.28;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestTarget = mate;
+      bestLofted = isLongBall || laneBlocked || underHeavyPressure;
+      bestThrough = isCounter && minOppToMate > 8.5;
+    }
+  }
+
+  return { target: bestTarget, lofted: bestLofted, throughBall: bestThrough };
+}
+
 function updateGoalkeeper(
   state: MatchRuntimeState,
   gk: PitchActor,
   dt: number
 ): void {
   const isHome = gk.team === 'home';
+  const oppTeam: TeamSide = isHome ? 'away' : 'home';
   const b = state.ball;
+  const goalLineX = isHome ? 0 : PITCH_W;
+  const towardField = isHome ? 1 : -1;
 
+  // Skill scaling (stats + Felino trait + match difficulty)
+  const felinoBonus = gk.player.trait === 'Felino' ? 0.14 : 0;
+  const defNorm = clamp((gk.player.stats.def - 60) / 39, 0, 1);
+  const pacNorm = clamp((gk.player.stats.pac - 50) / 49, 0, 1);
+  const diffSkill =
+    state.difficulty === 'leyenda'
+      ? 1.14
+      : state.difficulty === 'aficionado'
+      ? 0.88
+      : 1.02;
+  const gkReflexFactor = clamp((0.86 + defNorm * 0.24 + felinoBonus) * diffSkill, 0.78, 1.32);
+
+  // 1. Active Dive Steering — move explosively toward intercept plane without overshooting
   if (gk.diveTimer > 0) {
     gk.diveTimer -= dt;
-    gk.y = clamp(gk.y + gk.diveDir * 7.5 * dt, GOAL_Y_MIN - 1, GOAL_Y_MAX + 1);
+    const diveSpeed = (8.6 + pacNorm * 2.2 + (gk.player.trait === 'Felino' ? 0.8 : 0)) * (isHome ? 1.04 : diffSkill);
+    const pred = b.ownerId === null ? predictBallInterceptForGk(state, gk) : null;
+    if (pred && pred.reachesPlane && pred.timeToPlane < 0.7) {
+      const targetY = clamp(pred.predY, GOAL_Y_MIN - 0.8, GOAL_Y_MAX + 0.8);
+      const remDy = targetY - gk.y;
+      const stepY = Math.sign(remDy) * Math.min(Math.abs(remDy), diveSpeed * dt);
+      gk.y = clamp(gk.y + stepY, GOAL_Y_MIN - 1.1, GOAL_Y_MAX + 1.1);
+    } else {
+      gk.y = clamp(gk.y + gk.diveDir * diveSpeed * dt, GOAL_Y_MIN - 1.1, GOAL_Y_MAX + 1.1);
+    }
+    gk.vx = 0;
+    gk.vy = gk.diveDir * diveSpeed;
     return;
   }
 
+  // 2. Intelligent Ball Distribution when GK has possession
   if (b.ownerId === gk.id) {
+    const gkInBox = isInsidePenaltyBox(gk.x, gk.y, gk.team);
+    const opps = getActiveActors(state, oppTeam);
+    const nearestOppDist = opps.reduce(
+      (minD, o) => Math.min(minD, dist(gk.x, gk.y, o.x, o.y)),
+      99
+    );
+    const underHeavyPressure = nearestOppDist < 6.5 || !gkInBox;
+
+    // Step slightly forward inside the box before distributing (like a real keeper scanning the pitch)
+    if (gkInBox && !underHeavyPressure && Math.abs(gk.x - goalLineX) < 11.5) {
+      gk.x += towardField * 2.8 * dt;
+      gk.facing = isHome ? 0 : Math.PI;
+    }
+
     gk.kickTimer += dt;
-    if (gk.kickTimer > 0.7) {
-      const target =
-        getActiveActors(state, gk.team)
-          .filter((a) => !a.isGk)
-          .sort((a, c) => dist(gk.x, gk.y, a.x, a.y) - dist(gk.x, gk.y, c.x, c.y))[1] ??
-        null;
-      executePass(state, gk, target, isHome ? 1 : -1, 0, false, 'open', false);
-      gk.kickTimer = 0.2;
+    const releaseDelay = underHeavyPressure ? 0.28 : 0.72;
+    if (gk.kickTimer > releaseDelay) {
+      const distPlan = chooseSmartGkDistributionTarget(state, gk, underHeavyPressure);
+      const fallbackAimX = towardField;
+      const fallbackAimY = gk.y < PITCH_H * 0.5 ? -0.35 : 0.35;
+      executePass(
+        state,
+        gk,
+        distPlan.target,
+        fallbackAimX,
+        fallbackAimY,
+        distPlan.throughBall,
+        'open',
+        distPlan.lofted
+      );
+      gk.kickTimer = 0.16;
     }
     return;
   }
 
   // Can only dive with hands INSIDE own penalty area (IFAB Law 12)
   const gkInBox = isInsidePenaltyBox(gk.x, gk.y, gk.team);
-  const movingTowardUs = isHome ? b.vx < -10 : b.vx > 10;
-  const closeToBox = isHome
-    ? b.x < PENALTY_BOX_DEPTH + 4
-    : b.x > PITCH_W - (PENALTY_BOX_DEPTH + 4);
-  if (gkInBox && movingTowardUs && closeToBox && b.ownerId === null) {
-    const timeToGoal = Math.abs(((isHome ? 2.5 : PITCH_W - 2.5) - b.x) / b.vx);
-    const predY = clamp(b.y + b.vy * timeToGoal, GOAL_Y_MIN - 0.5, GOAL_Y_MAX + 0.5);
-    const dy = predY - gk.y;
-    if (Math.abs(dy) > 0.7 && Math.abs(dy) < 6.0 && dist(gk.x, gk.y, b.x, b.y) < 13) {
-      gk.diveDir = Math.sign(dy);
-      gk.diveTimer = 0.42;
-      return;
+  const movingTowardUs = isHome ? b.vx < -6.5 : b.vx > 6.5;
+  const ballSpeed = Math.hypot(b.vx, b.vy);
+
+  // 3. Curved-Trajectory Shot Prediction & Reflex Diving
+  if (gkInBox && b.ownerId === null && movingTowardUs && ballSpeed > 10) {
+    const pred = predictBallInterceptForGk(state, gk);
+    const onFrame =
+      pred.reachesPlane &&
+      pred.predY >= GOAL_Y_MIN - 1.45 &&
+      pred.predY <= GOAL_Y_MAX + 1.45 &&
+      pred.predZ <= GOAL_HEIGHT + 0.75;
+
+    if (onFrame && pred.timeToPlane > 0.02 && pred.timeToPlane < 1.05) {
+      const clampedTargetY = clamp(pred.predY, GOAL_Y_MIN - 0.5, GOAL_Y_MAX + 0.5);
+      const dy = clampedTargetY - gk.y;
+      const absDy = Math.abs(dy);
+      const maxDiveReach = 5.4 + defNorm * 1.4 + (gk.player.trait === 'Felino' ? 0.6 : 0);
+
+      // Dive aggressively when shot is arriving soon and requires a stretch
+      const reactionWindow = 0.58 * gkReflexFactor;
+      if (absDy > 0.55 && absDy < maxDiveReach && pred.timeToPlane <= reactionWindow) {
+        gk.diveDir = Math.sign(dy);
+        gk.diveTimer = clamp(pred.timeToPlane + 0.12, 0.28, 0.48);
+        const diveAction: AnimActionId =
+          pred.predZ > 2.05
+            ? 'gk_dive_up'
+            : pred.predZ > 1.2
+            ? gk.diveDir < 0
+              ? 'gk_dive_high_left'
+              : 'gk_dive_high_right'
+            : pred.predZ < 0.55
+            ? gk.diveDir < 0
+              ? 'gk_dive_low_left'
+              : 'gk_dive_low_right'
+            : gk.diveDir < 0
+            ? 'gk_dive_left'
+            : 'gk_dive_right';
+        triggerActorAnimation(gk.anim, diveAction, gk.diveTimer + 0.14, { force: true });
+        return;
+      }
+
+      // If shot is further away (> reactionWindow), sprint laterally to get set behind the line of the ball!
+      const sprintYSpd = (8.8 + pacNorm * 2.2) * gkReflexFactor;
+      if (absDy > 0.2) {
+        gk.vy = Math.sign(dy) * Math.min(sprintYSpd, absDy * 8.5);
+        gk.vx = 0;
+        gk.y = clamp(gk.y + gk.vy * dt, GOAL_Y_MIN - 0.8, GOAL_Y_MAX + 0.8);
+        gk.facing = Math.atan2(b.y - gk.y, b.x - gk.x);
+        gk.animPhase += dt * 9;
+        return;
+      }
     }
   }
 
-  const target = getDynamicTargetPos(
-    state,
-    gk,
-    b.ownerId ? state.actors.find((a) => a.id === b.ownerId)?.team ?? null : null
-  );
-  const dx = target.x - gk.x;
-  const dy = target.y - gk.y;
+  // Determine active tactical target: Cross Claim -> 1v1 Rush-Out -> Sweeper Loose Ball -> Bisector Positioning
+  let targetX: number;
+  let targetY: number;
+  let urgencyBoost = 1.0;
+
+  const owner = b.ownerId ? state.actors.find((a) => a.id === b.ownerId && !a.sentOff) ?? null : null;
+  const activeOpps = getActiveActors(state, oppTeam);
+  const activeMates = getActiveActors(state, gk.team).filter((a) => !a.isGk);
+
+  let handledSpecial = false;
+
+  // 4. Aerial Cross Claiming (Salida por alto en centros al área chica)
+  if (!owner && b.z > 1.15 && b.lastTouchTeam !== gk.team) {
+    const pred = predictBallInterceptForGk(state, gk);
+    const landingInClaimZone =
+      pred.isCross &&
+      Math.abs(pred.landingX - goalLineX) < 11.5 &&
+      pred.landingY > GOAL_Y_MIN - 6.5 &&
+      pred.landingY < GOAL_Y_MAX + 6.5;
+
+    if (landingInClaimZone && pred.landingTime < 1.05) {
+      const gkDistToLand = dist(gk.x, gk.y, pred.landingX, pred.landingY);
+      const nearestOppToLand = activeOpps.reduce(
+        (m, o) => Math.min(m, dist(o.x, o.y, pred.landingX, pred.landingY)),
+        99
+      );
+      const gkReachTime = gkDistToLand / (8.4 + pacNorm * 1.8);
+      if (gkReachTime <= pred.landingTime + 0.14 && gkDistToLand < nearestOppToLand + 2.4) {
+        targetX = pred.landingX;
+        targetY = pred.landingY;
+        urgencyBoost = 1.24;
+        handledSpecial = true;
+      }
+    }
+  }
+
+  // 5. 1v1 Breakaway Rush-Out (Achique en mano a mano)
+  if (!handledSpecial && owner && owner.team === oppTeam) {
+    const ownerDistToGoal = Math.hypot(owner.x - goalLineX, owner.y - PITCH_H * 0.5);
+    const ownerInThreatZone =
+      Math.abs(owner.x - goalLineX) < PENALTY_BOX_DEPTH + 4.5 &&
+      Math.abs(owner.y - PITCH_H * 0.5) < 20;
+
+    // Check if any outfield defender is goal-side of the attacker
+    const hasDefenderBetween = activeMates.some((def) => {
+      const defGoalDist = Math.abs(def.x - goalLineX);
+      const ownGoalDist = Math.abs(owner.x - goalLineX);
+      return defGoalDist < ownGoalDist + 1.5 && dist(def.x, def.y, owner.x, owner.y) < 7.5;
+    });
+
+    if (ownerInThreatZone && !hasDefenderBetween && ownerDistToGoal < 23) {
+      // Rush out aggressively along the ball-to-goal line to cut down the shooting angle!
+      const rushFrac = ownerDistToGoal < 12 ? 0.58 : 0.42;
+      const rawRushX = goalLineX + (owner.x - goalLineX) * rushFrac;
+      const rawRushY = PITCH_H * 0.5 + (owner.y - PITCH_H * 0.5) * rushFrac;
+      // Stay inside penalty box while rushing so hands remain legal
+      targetX = isHome
+        ? clamp(rawRushX, 2.2, PENALTY_BOX_DEPTH - 1.0)
+        : clamp(rawRushX, PITCH_W - (PENALTY_BOX_DEPTH - 1.0), PITCH_W - 2.2);
+      targetY = clamp(rawRushY, PENALTY_BOX_Y_MIN + 2.5, PENALTY_BOX_Y_MAX - 2.5);
+      urgencyBoost = 1.26;
+      handledSpecial = true;
+    }
+  }
+
+  // 6. Sweeper-Keeper Loose Ball Interception (inside box or clear sweeper ball just outside)
+  if (!handledSpecial && !owner && ballSpeed < 19) {
+    const ballInOwnBox = isInsidePenaltyBox(b.x, b.y, gk.team);
+    const ballInSweeperZone =
+      Math.abs(b.x - goalLineX) < PENALTY_BOX_DEPTH + 10 &&
+      Math.abs(b.y - PITCH_H * 0.5) < 24;
+
+    if (ballInOwnBox || ballInSweeperZone) {
+      const gkDist = dist(gk.x, gk.y, b.x, b.y);
+      const nearestOppDist = activeOpps.reduce(
+        (m, o) => Math.min(m, dist(o.x, o.y, b.x, b.y)),
+        99
+      );
+      const nearestMateDist = activeMates.reduce(
+        (m, a) => Math.min(m, dist(a.x, a.y, b.x, b.y)),
+        99
+      );
+
+      const canSafelyClaim =
+        (ballInOwnBox && gkDist < nearestOppDist + 1.8 && gkDist < 14) ||
+        (!ballInOwnBox && gkDist < nearestOppDist - 3.5 && gkDist < nearestMateDist - 2.0 && gkDist < 16);
+
+      if (canSafelyClaim) {
+        targetX = b.x + b.vx * 0.16;
+        targetY = b.y + b.vy * 0.16;
+        urgencyBoost = 1.22;
+        handledSpecial = true;
+      }
+    }
+  }
+
+  // 7. Default Smart Angle-Bisector Positioning
+  if (!handledSpecial) {
+    const baseTarget = getDynamicTargetPos(
+      state,
+      gk,
+      owner ? owner.team : null
+    );
+    targetX = baseTarget.x;
+    targetY = baseTarget.y;
+  }
+
+  const dx = targetX! - gk.x;
+  const dy = targetY! - gk.y;
   const d = Math.hypot(dx, dy);
-  const maxSpd = 6.8 + (gk.player.stats.pac / 100) * 1.8;
-  if (d > 0.25) {
-    gk.vx = (dx / d) * Math.min(maxSpd, d * 5);
-    gk.vy = (dy / d) * Math.min(maxSpd, d * 5);
-    gk.x += gk.vx * dt;
-    gk.y += gk.vy * dt;
-    gk.facing = isHome ? 0 : Math.PI;
-    gk.animPhase += dt * 7;
+  const maxSpd = (7.4 + pacNorm * 2.2) * urgencyBoost * (isHome ? 1.02 : diffSkill);
+  if (d > 0.18) {
+    const spd = Math.min(maxSpd, d * 6.2);
+    gk.vx = (dx / d) * spd;
+    gk.vy = (dy / d) * spd;
+    gk.x = clamp(gk.x + gk.vx * dt, 1.1, PITCH_W - 1.1);
+    gk.y = clamp(gk.y + gk.vy * dt, 2.5, PITCH_H - 2.5);
+    gk.facing = Math.atan2(b.y - gk.y, b.x - gk.x);
+    gk.animPhase += dt * (6 + spd * 0.55);
   } else {
     gk.vx = 0;
     gk.vy = 0;
+    gk.facing = Math.atan2(b.y - gk.y, b.x - gk.x);
   }
 }
 
@@ -2654,8 +3470,8 @@ function updateOutfieldAi(
     const goalX = isHome ? PITCH_W : 0;
     const goalY = PITCH_H * 0.5;
     const distGoal = dist(actor.x, actor.y, goalX, goalY);
-    const inFinalThird = isHome ? actor.x > PITCH_W - 26 : actor.x < 26;
-    const onWing = actor.y < 19 || actor.y > PITCH_H - 19;
+    const inFinalThird = isHome ? actor.x > PITCH_W - 22 : actor.x < 22;
+    const onWing = actor.y < 14 || actor.y > PITCH_H - 14;
 
     // Realistic wing cross toward penalty spot when deep on flanks
     if (inFinalThird && onWing && Math.random() < 0.065) {
@@ -2737,6 +3553,11 @@ function updateOutfieldAi(
       actor.vx = Math.cos(ang) * 14.5;
       actor.vy = Math.sin(ang) * 14.5;
       actor.facing = ang;
+      triggerActorAnimation(actor.anim, 'def_slide_tackle', 0.38, {
+        force: true,
+        nextAction: 'def_recover',
+        nextDuration: 0.36,
+      });
       state.skidMarks.push({
         x1: actor.x,
         y1: actor.y,
@@ -2837,6 +3658,24 @@ function executeSetPieceKick(
         defGk.diveDir = manualChoice;
         defGk.diveTimer = manualChoice === 0 ? 0.48 : 0.55;
       }
+      if (defGk.diveDir !== 0) {
+        const isHighPen = state.cameraAimY > 0.32;
+        const isLowPen = state.cameraAimY < -0.22;
+        const penDiveAction: AnimActionId = isHighPen
+          ? defGk.diveDir < 0
+            ? 'gk_dive_high_left'
+            : 'gk_dive_high_right'
+          : isLowPen
+          ? defGk.diveDir < 0
+            ? 'gk_dive_low_left'
+            : 'gk_dive_low_right'
+          : defGk.diveDir < 0
+          ? 'gk_dive_left'
+          : 'gk_dive_right';
+        triggerActorAnimation(defGk.anim, penDiveAction, defGk.diveTimer + 0.14, { force: true });
+      } else {
+        triggerActorAnimation(defGk.anim, 'gk_close_save', 0.44, { force: true });
+      }
     }
 
     state.setPiece = null;
@@ -2874,30 +3713,33 @@ function executeSetPieceKick(
     state.setPiece = null;
     state.phase = 'playing';
     state.passTargetId = null;
-    setCameraMode(state, 'broadcast');
+    returnToPlayCamera(state);
     futbolAudio.playWhistle('kickoff');
     return;
   }
 
   if (sp.kind === 'goal_kick') {
-    const target = findBestPassTarget(state, taker, forwardDir, input.moveY);
-    executePass(state, taker, target, forwardDir, input.moveY * 0.4, mode === 'shoot', 'goal_kick', mode === 'shoot');
+    const kickAimY = state.cameraMode === 'pro_3d' ? input.moveX : input.moveY;
+    const target = findBestPassTarget(state, taker, forwardDir, kickAimY);
+    executePass(state, taker, target, forwardDir, kickAimY * 0.4, mode === 'shoot', 'goal_kick', mode === 'shoot');
     state.setPiece = null;
     state.phase = 'playing';
     state.passTargetId = null;
-    setCameraMode(state, 'broadcast');
+    returnToPlayCamera(state);
     return;
   }
 
   if (sp.kind === 'throw_in') {
-    const aimX = isHome && !state.coachAutoMode && Math.hypot(input.moveX, input.moveY) > 0.2 ? input.moveX : forwardDir;
-    const aimY = isHome && !state.coachAutoMode && Math.hypot(input.moveX, input.moveY) > 0.2 ? input.moveY : sp.y < PITCH_H * 0.5 ? 0.8 : -0.8;
+    const rawInX = state.cameraMode === 'pro_3d' ? -input.moveY : input.moveX;
+    const rawInY = state.cameraMode === 'pro_3d' ? input.moveX : input.moveY;
+    const aimX = isHome && !state.coachAutoMode && Math.hypot(rawInX, rawInY) > 0.2 ? rawInX : forwardDir;
+    const aimY = isHome && !state.coachAutoMode && Math.hypot(rawInX, rawInY) > 0.2 ? rawInY : sp.y < PITCH_H * 0.5 ? 0.8 : -0.8;
     const target = findBestPassTarget(state, taker, aimX, aimY);
     executePass(state, taker, target, aimX, aimY, false, 'throw_in', false);
     state.setPiece = null;
     state.phase = 'playing';
     state.passTargetId = null;
-    setCameraMode(state, 'broadcast');
+    returnToPlayCamera(state);
     return;
   }
 
@@ -3020,7 +3862,7 @@ function prepareShootoutKickPositions(
   state.ball.spin = 0;
   state.ball.ownerId = null;
   state.ball.trail = [];
-  state.cameraX = PITCH_W - 21;
+  state.cameraX = PITCH_W - 14;
   state.cameraY = PITCH_H * 0.5;
   if (state.shootout?.turnTeam === 'away' && !state.coachAutoMode) {
     futbolCameraSystem.transitionToGoalkeeper(state, {
@@ -3065,11 +3907,10 @@ function advanceShootoutTurn(state: MatchRuntimeState): void {
 
   if (so.winner) {
     refreshLivePlayerRatings(state);
-    state.phase = 'fulltime';
     const winClub = so.winner === 'home' ? state.homeClub : state.awayClub;
     state.eventCalloutText = `¡CAMPEÓN EN PENALTIS: ${winClub.shortName}!`;
     state.eventCalloutTimer = 3.0;
-    futbolAudio.playWhistle('fulltime');
+    enterFulltimePhase(state);
     futbolAudio.playGoalCheer();
     pushCommentary(
       state,
@@ -3188,7 +4029,13 @@ function stepPenaltyShootout(
         so.turnTeam === 'home' && !state.coachAutoMode
           ? state.cameraCurve * 9.5
           : (Math.random() - 0.5) * 4.5;
-      shooter.kickTimer = 0.3;
+      shooter.kickTimer = 0.34;
+      triggerActorAnimation(
+        shooter.anim,
+        pwr > 0.8 ? 'shot_power' : 'shot_placed',
+        0.54,
+        { foot: shooter.player.preferredFoot === 'Izq' ? 'left' : 'right', force: true }
+      );
 
       // GK Dive choice: on right goal, rightY = -1 in goalkeeper view (or +1 in penalty view)
       if (so.turnTeam === 'away' && !state.coachAutoMode) {
@@ -3217,6 +4064,25 @@ function stepPenaltyShootout(
           gk.diveDir = shotSign === 0 ? (Math.random() < 0.5 ? -1 : 1) : -shotSign;
         }
         gk.diveTimer = gk.diveDir === 0 ? 0.18 : 0.52;
+      }
+      if (gk.diveDir !== 0) {
+        const soDiveAction: AnimActionId =
+          aimHeight > 0.78
+            ? 'gk_dive_up'
+            : aimHeight > 0.42
+            ? gk.diveDir < 0
+              ? 'gk_dive_high_left'
+              : 'gk_dive_high_right'
+            : aimHeight < 0.22
+            ? gk.diveDir < 0
+              ? 'gk_dive_low_left'
+              : 'gk_dive_low_right'
+            : gk.diveDir < 0
+            ? 'gk_dive_left'
+            : 'gk_dive_right';
+        triggerActorAnimation(gk.anim, soDiveAction, gk.diveTimer + 0.14, { force: true });
+      } else {
+        triggerActorAnimation(gk.anim, 'gk_close_save', 0.38, { force: true });
       }
       so.kickPhase = 'flight';
       so.phaseTimer = 1.65;
@@ -3312,6 +4178,108 @@ function stepPenaltyShootout(
   }
 }
 
+// Reusable zero-allocation animation context updated per actor each frame
+const SHARED_ANIM_CTX: AnimContextInfo = {
+  ballX: 0,
+  ballY: 0,
+  ballZ: 0,
+  ballVx: 0,
+  ballVy: 0,
+  ballOwnerId: null,
+  ballLastTouchTeam: null,
+  actorTeam: 'home',
+  isCelebrating: false,
+  isPassTarget: false,
+  nearestOppDist: 99,
+  nearestOppAngle: 0,
+  ballIncomingToActor: false,
+  shotIncomingToGk: false,
+  isSetPieceWall: false,
+  setPieceKind: null,
+  isSetPieceTaker: false,
+  isPenaltyGk: false,
+};
+
+function updateAllActorAnimations(state: MatchRuntimeState, dt: number): void {
+  const b = state.ball;
+  const ballSpd = Math.hypot(b.vx, b.vy);
+  const lastGoalTeam =
+    state.phase === 'goal_celebration' && state.goals.length > 0
+      ? state.goals[state.goals.length - 1].team
+      : null;
+  const sp = state.phase === 'set_piece' ? state.setPiece : null;
+  const wallIds = sp?.wallIds ?? null;
+  const so = state.phase === 'penalty_shootout' ? state.shootout : null;
+
+  for (let i = 0; i < state.actors.length; i++) {
+    const actor = state.actors[i];
+    if (actor.sentOff) continue;
+
+    let nearestOppDist = 99;
+    let nearestOppAngle = actor.facing;
+    for (let j = 0; j < state.actors.length; j++) {
+      const opp = state.actors[j];
+      if (opp.sentOff || opp.team === actor.team) continue;
+      const d = Math.hypot(opp.x - actor.x, opp.y - actor.y);
+      if (d < nearestOppDist) {
+        nearestOppDist = d;
+        nearestOppAngle = Math.atan2(opp.y - actor.y, opp.x - actor.x);
+      }
+    }
+
+    let ballIncoming = false;
+    if (b.ownerId === null && ballSpd > 3.5) {
+      const dx = actor.x - b.x;
+      const dy = actor.y - b.y;
+      const dBall = Math.hypot(dx, dy);
+      if (dBall > 1.2 && dBall < 24) {
+        const dot = (dx * b.vx + dy * b.vy) / (dBall * ballSpd);
+        if (dot > 0.84) ballIncoming = true;
+      }
+    }
+
+    let shotIncomingToGk = false;
+    if (actor.isGk && b.ownerId === null && ballSpd > 10) {
+      const towardOurGoal = actor.team === 'home' ? b.vx < -6.5 : b.vx > 6.5;
+      const goalX = actor.team === 'home' ? 0 : PITCH_W;
+      if (towardOurGoal && Math.abs(b.x - goalX) < 34) {
+        shotIncomingToGk = true;
+      }
+    }
+
+    const isSetPieceTaker =
+      (sp !== null && sp.takerId === actor.id) ||
+      (so !== null && so.kickPhase === 'aim' && so.shooterId === actor.id);
+    const activeSpKind =
+      sp !== null ? sp.kind : so !== null && so.kickPhase === 'aim' ? 'penalty' : null;
+    const isPenaltyGk =
+      actor.isGk &&
+      ((sp !== null && sp.kind === 'penalty' && sp.team !== actor.team) ||
+        (so !== null && so.kickPhase === 'aim' && so.gkId === actor.id));
+
+    SHARED_ANIM_CTX.ballX = b.x;
+    SHARED_ANIM_CTX.ballY = b.y;
+    SHARED_ANIM_CTX.ballZ = b.z;
+    SHARED_ANIM_CTX.ballVx = b.vx;
+    SHARED_ANIM_CTX.ballVy = b.vy;
+    SHARED_ANIM_CTX.ballOwnerId = b.ownerId;
+    SHARED_ANIM_CTX.ballLastTouchTeam = b.lastTouchTeam;
+    SHARED_ANIM_CTX.actorTeam = actor.team;
+    SHARED_ANIM_CTX.isCelebrating = lastGoalTeam === actor.team;
+    SHARED_ANIM_CTX.isPassTarget = state.passTargetId === actor.id;
+    SHARED_ANIM_CTX.nearestOppDist = nearestOppDist;
+    SHARED_ANIM_CTX.nearestOppAngle = nearestOppAngle;
+    SHARED_ANIM_CTX.ballIncomingToActor = ballIncoming;
+    SHARED_ANIM_CTX.shotIncomingToGk = shotIncomingToGk;
+    SHARED_ANIM_CTX.isSetPieceWall = wallIds ? wallIds.includes(actor.id) : false;
+    SHARED_ANIM_CTX.setPieceKind = activeSpKind;
+    SHARED_ANIM_CTX.isSetPieceTaker = isSetPieceTaker;
+    SHARED_ANIM_CTX.isPenaltyGk = isPenaltyGk;
+
+    updateActorAnimation(actor, SHARED_ANIM_CTX, dt);
+  }
+}
+
 export function stepMatchSimulation(
   state: MatchRuntimeState,
   input: MatchInput,
@@ -3327,6 +4295,10 @@ export function stepMatchSimulation(
   state.cameraShake = Math.max(0, state.cameraShake - dt * 2.5);
   state.crowdExcitement = Math.max(0.28, state.crowdExcitement - dt * 0.18);
   if (state.referee.cardTimer > 0) state.referee.cardTimer = Math.max(0, state.referee.cardTimer - dt);
+  if (state.referee.gestureTimer > 0) {
+    state.referee.gestureTimer = Math.max(0, state.referee.gestureTimer - dt);
+    if (state.referee.gestureTimer === 0) state.referee.gesture = 'idle';
+  }
   if (state.assistantFlagTimer > 0) state.assistantFlagTimer = Math.max(0, state.assistantFlagTimer - dt);
   if (state.offsideFlash) {
     state.offsideFlash.timer -= dt;
@@ -3349,26 +4321,54 @@ export function stepMatchSimulation(
     }
   }
 
-  state.skidMarks = state.skidMarks.filter((sk) => {
+  for (let i = state.skidMarks.length - 1; i >= 0; i--) {
+    const sk = state.skidMarks[i];
     sk.life -= dt;
-    return sk.life > 0;
-  });
+    if (sk.life <= 0) {
+      swapRemove(state.skidMarks, i);
+    }
+  }
 
-  state.particles = state.particles.filter((p) => {
+  for (let i = state.particles.length - 1; i >= 0; i--) {
+    const p = state.particles[i];
     p.life -= dt;
+    if (p.life <= 0) {
+      swapRemove(state.particles, i);
+      continue;
+    }
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.z = Math.max(0, p.z + p.vz * dt);
     p.vz -= 9.8 * dt;
-    return p.life > 0;
-  });
+  }
 
-  state.impactRipples = state.impactRipples.filter((r) => {
+  for (let i = state.impactRipples.length - 1; i >= 0; i--) {
+    const r = state.impactRipples[i];
     r.life -= dt;
+    if (r.life <= 0) {
+      swapRemove(state.impactRipples, i);
+      continue;
+    }
     const progress = 1 - Math.max(0, r.life / r.maxLife);
     r.radius = 0.25 + (r.maxRadius - 0.25) * progress;
-    return r.life > 0;
-  });
+  }
+
+  // Step active match-event cinematic (also runs during fulltime & injury forced-sub waits!)
+  if (state.cinematic) {
+    if (
+      (input.passPressed || input.shootReleased) &&
+      state.cinematic.type !== 'goal' &&
+      state.cinematic.elapsed >= state.cinematic.skippableAfter
+    ) {
+      skipMatchCinematic(state);
+    } else {
+      const blocksSim = stepMatchCinematic(state, dt);
+      if (blocksSim || state.phase === 'fulltime') {
+        updateAllActorAnimations(state, dt);
+        return;
+      }
+    }
+  }
 
   if (
     state.phase === 'fulltime' ||
@@ -3379,15 +4379,37 @@ export function stepMatchSimulation(
     return;
   }
 
+  // On-demand Instant Replay playback ("Repetición")
+  if (state.manualReplayActive && state.replayActive && state.replayBuffer.length > 0) {
+    state.replayFrameIdx = Math.min(
+      state.replayBuffer.length - 1,
+      state.replayFrameIdx + dt * 20
+    );
+    if (
+      state.replayFrameIdx >= state.replayBuffer.length - 1 ||
+      input.passPressed ||
+      input.shootReleased
+    ) {
+      state.manualReplayActive = false;
+      state.replayActive = false;
+      returnToPlayCamera(state);
+    }
+    return;
+  }
+
   if (state.phase === 'penalty_shootout') {
     stepPenaltyShootout(state, input, dt);
+    updateAllActorAnimations(state, dt);
     return;
   }
 
   if (state.phase === 'kickoff') {
     state.phaseTimer -= dt;
+    updateAllActorAnimations(state, dt);
     if (state.phaseTimer <= 0) {
       state.phase = 'playing';
+      state.referee.gesture = 'whistle';
+      state.referee.gestureTimer = 1.25;
       futbolAudio.playWhistle('kickoff');
     }
     return;
@@ -3419,6 +4441,49 @@ export function stepMatchSimulation(
       b.y = clamp(b.y, GOAL_Y_MIN + 0.35, GOAL_Y_MAX - 0.35);
     }
 
+    // Dynamic living goal celebration movement (scorer knee-slides / sprints; teammates converge to embrace!)
+    const lastGoal = state.goals[state.goals.length - 1];
+    if (lastGoal) {
+      const scorerActor = state.actors.find(
+        (a) => a.team === lastGoal.team && a.player.id === lastGoal.scorerId && !a.sentOff
+      );
+      if (scorerActor) {
+        const slideAct = scorerActor.anim.action === 'celeb_knee_slide';
+        const runAct = scorerActor.anim.action === 'celeb_run';
+        if (slideAct || runAct) {
+          const celebSpd = slideAct ? Math.max(0.4, state.phaseTimer * 1.4) : 4.2;
+          scorerActor.vx = Math.cos(scorerActor.facing) * celebSpd;
+          scorerActor.vy = Math.sin(scorerActor.facing) * celebSpd;
+          scorerActor.x = clamp(scorerActor.x + scorerActor.vx * dt, 3, PITCH_W - 3);
+          scorerActor.y = clamp(scorerActor.y + scorerActor.vy * dt, 3, PITCH_H - 3);
+          scorerActor.animPhase += dt * (slideAct ? 0 : 9.5);
+          if (slideAct && Math.random() < 0.32) {
+            spawnParticles(state, scorerActor.x, scorerActor.y, 2, '#4ade80', 1.8);
+          }
+        }
+        // Nearest 3 teammates jog toward the scorer to form an authentic group embrace!
+        for (const mate of state.actors) {
+          if (mate.sentOff || mate.team !== lastGoal.team || mate.id === scorerActor.id || mate.isGk) continue;
+          const mdx = scorerActor.x - mate.x;
+          const mdy = scorerActor.y - mate.y;
+          const md = Math.hypot(mdx, mdy);
+          if (md > 1.8 && md < 22) {
+            const jogSpd = 3.8;
+            mate.vx = (mdx / md) * jogSpd;
+            mate.vy = (mdy / md) * jogSpd;
+            mate.x = clamp(mate.x + mate.vx * dt, 3, PITCH_W - 3);
+            mate.y = clamp(mate.y + mate.vy * dt, 3, PITCH_H - 3);
+            mate.facing = Math.atan2(mdy, mdx);
+            mate.animPhase += dt * 7.8;
+          } else if (md <= 1.8 && mate.anim.action !== 'celeb_embrace') {
+            mate.vx = 0;
+            mate.vy = 0;
+            triggerActorAnimation(mate.anim, 'celeb_embrace', 1.4, { force: true });
+          }
+        }
+      }
+    }
+
     // Trigger smooth cinematic replay camera midway through goal celebration
     if (
       !state.replayActive &&
@@ -3438,7 +4503,7 @@ export function stepMatchSimulation(
       );
       if (state.phaseTimer <= 0.35 || input.passPressed || input.shootReleased) {
         state.replayActive = false;
-        futbolCameraSystem.transitionToBroadcast(state);
+        returnToPlayCamera(state);
         if (input.passPressed || input.shootReleased) {
           state.phaseTimer = Math.min(state.phaseTimer, 0.25);
         }
@@ -3446,13 +4511,29 @@ export function stepMatchSimulation(
     }
 
     if (state.phaseTimer <= 0) {
+      if (state.freeKickChallenge) {
+        const fk = state.freeKickChallenge;
+        fk.goalsScored = state.homeScore;
+        fk.attemptsTaken += 1;
+        state.goalBannerText = '';
+        state.cinematic = null;
+        if (fk.attemptsTaken >= fk.attemptsTotal) {
+          refreshLivePlayerRatings(state);
+          enterFulltimePhase(state);
+        } else {
+          setupFreeKickChallengeSpot(state, fk.attemptsTaken);
+        }
+        return;
+      }
       const kickoffSide: TeamSide =
         state.goals[state.goals.length - 1]?.team === 'home' ? 'away' : 'home';
+      state.cinematic = null;
       resetPositionsForKickoff(state, kickoffSide);
       state.phase = 'kickoff';
       state.phaseTimer = 0.55;
       state.goalBannerText = '';
     }
+    updateAllActorAnimations(state, dt);
     return;
   }
 
@@ -3510,9 +4591,9 @@ export function stepMatchSimulation(
       }
     }
 
-    // Smooth broadcast camera tracking target in case transitioning
-    const camTargetX = clamp(sp.x, PITCH_W * 0.15, PITCH_W * 0.85);
-    const camTargetY = clamp(sp.y, PITCH_H * 0.21, PITCH_H * 0.79);
+    // Smooth broadcast camera tracking target across full 2100 × 1360 pitch
+    const camTargetX = clamp(sp.x, 4, PITCH_W - 4);
+    const camTargetY = clamp(sp.y, 3, PITCH_H - 3);
     state.cameraX += (camTargetX - state.cameraX) * Math.min(1, dt * 6);
     state.cameraY += (camTargetY - state.cameraY) * Math.min(1, dt * 6);
 
@@ -3552,16 +4633,53 @@ export function stepMatchSimulation(
           : 'pass';
       executeSetPieceKick(state, sp, input, aiMode);
     }
+    updateAllActorAnimations(state, dt);
     return;
   }
 
-  // Smoothly return from Free Kick / Penalty / Goalkeeper Camera to Broadcast after shot flight
-  if (state.cameraMode !== 'broadcast' && state.cameraMode !== 'replay') {
+  // Smoothly return from Free Kick / Penalty / Goalkeeper Camera to preferred play camera after shot flight
+  if (
+    state.cameraMode !== 'broadcast' &&
+    state.cameraMode !== 'pro_3d' &&
+    state.cameraMode !== 'replay' &&
+    state.cameraMode !== 'cinematic'
+  ) {
     if (state.cameraHoldTimer > 0) {
       state.cameraHoldTimer = Math.max(0, state.cameraHoldTimer - dt);
     }
     if (state.cameraHoldTimer <= 0) {
-      futbolCameraSystem.transitionToBroadcast(state);
+      returnToPlayCamera(state);
+    }
+  }
+
+  // Free-kick challenge progression: once shot is taken and ball is saved/cleared/slows, move to next spot
+  if (state.freeKickChallenge && state.freeKickChallenge.awaitingOutcome) {
+    const fk = state.freeKickChallenge;
+    fk.resetTimer += dt;
+    const ballSpeed = Math.hypot(state.ball.vx, state.ball.vy);
+    const ownedByAway =
+      state.ball.ownerId !== null &&
+      state.actors.find((a) => a.id === state.ball.ownerId)?.team === 'away';
+    const outOfDanger =
+      state.ball.x < PITCH_W - 44 ||
+      state.ball.x > PITCH_W + 0.4 ||
+      state.ball.y < 1 ||
+      state.ball.y > PITCH_H - 1;
+    if (
+      fk.resetTimer >= 2.85 ||
+      (fk.resetTimer >= 0.7 && (ownedByAway || outOfDanger || (ballSpeed < 2.2 && state.ball.z < 0.2)))
+    ) {
+      fk.attemptsTaken += 1;
+      fk.awaitingOutcome = false;
+      if (fk.attemptsTaken >= fk.attemptsTotal) {
+        refreshLivePlayerRatings(state);
+        enterFulltimePhase(state);
+      } else {
+        state.eventCalloutText = 'SIGUIENTE TIRO LIBRE';
+        state.eventCalloutTimer = 1.2;
+        setupFreeKickChallengeSpot(state, fk.attemptsTaken);
+      }
+      return;
     }
   }
 
@@ -3569,11 +4687,28 @@ export function stepMatchSimulation(
   state.elapsedRealSec += dt;
   state.periodElapsedSec += dt;
 
+  const scenarioStart = state.startMinuteOffset ?? 0;
+  const isScenarioSecondHalf = state.period === 2 && scenarioStart >= 45 && scenarioStart < 90;
   const halfRealDur = state.durationRealSec * 0.5;
-  const periodRealDur = state.period <= 2 ? halfRealDur : halfRealDur * 0.34;
-  const periodGameMins = state.period <= 2 ? 45 : 15;
-  const baseMin =
-    state.period === 1 ? 0 : state.period === 2 ? 45 : state.period === 3 ? 90 : 105;
+  const periodRealDur = isScenarioSecondHalf
+    ? state.durationRealSec
+    : state.period <= 2
+    ? halfRealDur
+    : halfRealDur * 0.34;
+  const periodGameMins = isScenarioSecondHalf
+    ? Math.max(5, 90 - scenarioStart)
+    : state.period <= 2
+    ? 45
+    : 15;
+  const baseMin = isScenarioSecondHalf
+    ? scenarioStart
+    : state.period === 1
+    ? 0
+    : state.period === 2
+    ? 45
+    : state.period === 3
+    ? 90
+    : 105;
   const targetRegulationMin = baseMin + periodGameMins;
 
   // Accumulate live minutes played for active players on the pitch
@@ -3589,6 +4724,10 @@ export function stepMatchSimulation(
     state.matchMinute = Math.min(targetRegulationMin - 1, baseMin + Math.floor(rawPeriodMins));
     state.matchSecond = Math.floor((rawPeriodMins - Math.floor(rawPeriodMins)) * 60);
   } else {
+    if (!state.inAddedTime) {
+      state.referee.gesture = 'added_time';
+      state.referee.gestureTimer = 3.2;
+    }
     state.inAddedTime = true;
     state.matchMinute = targetRegulationMin;
     state.matchSecond = Math.min(59, Math.floor((rawPeriodMins - periodGameMins) * 60));
@@ -3634,8 +4773,7 @@ export function stepMatchSimulation(
       refreshLivePlayerRatings(state);
       state.matchMinute = 90;
       state.matchSecond = 0;
-      state.phase = 'fulltime';
-      futbolAudio.playWhistle('fulltime');
+      enterFulltimePhase(state);
       pushCommentary(
         state,
         `¡Pitido final! Marcador definitivo: ${state.homeClub.shortName} ${state.homeScore}-${state.awayScore} ${state.awayClub.shortName}.`,
@@ -3668,8 +4806,7 @@ export function stepMatchSimulation(
       refreshLivePlayerRatings(state);
       state.matchMinute = 120;
       state.matchSecond = 0;
-      state.phase = 'fulltime';
-      futbolAudio.playWhistle('fulltime');
+      enterFulltimePhase(state);
       pushCommentary(
         state,
         `¡Final de la prórroga! ${state.homeClub.shortName} ${state.homeScore}-${state.awayScore} ${state.awayClub.shortName}.`,
@@ -3799,8 +4936,23 @@ export function stepMatchSimulation(
     ? findClosestChaser('away', awayControlled.id)
     : findClosestChaser('away');
 
+  // Map directional controls into camera-relative world coordinates in Pro 3D perspective
+  let moveWorldX = input.moveX;
+  let moveWorldY = input.moveY;
+  if (state.cameraMode === 'pro_3d') {
+    const basis = futbolCameraSystem.computeGoalFocusBasis(
+      state.cameraSpotX,
+      state.cameraSpotY,
+      state.cameraGoalX,
+      0,
+      'pro_3d'
+    );
+    moveWorldX = -input.moveY * basis.fwdX + input.moveX * basis.rightX;
+    moveWorldY = -input.moveY * basis.fwdY + input.moveX * basis.rightY;
+  }
+
   if (!state.coachAutoMode && b.ownerId === homeControlled.id) {
-    const target = findBestPassTarget(state, homeControlled, input.moveX, input.moveY);
+    const target = findBestPassTarget(state, homeControlled, moveWorldX, moveWorldY);
     state.passTargetId = target ? target.id : null;
   } else {
     state.passTargetId = null;
@@ -3822,7 +4974,7 @@ export function stepMatchSimulation(
         spawnParticles(state, homeControlled.x, homeControlled.y, 1, '#4ade80', 2);
       }
     } else {
-      const mag = Math.hypot(input.moveX, input.moveY);
+      const mag = Math.hypot(moveWorldX, moveWorldY);
       const isSprinting = input.sprint && homeControlled.stamina > 6 && mag > 0.1;
       const fatigueScale = 0.8 + 0.2 * (homeControlled.stamina / 100);
       const pacFactor = (7.4 + (homeControlled.player.stats.pac / 100) * 3.4) * fatigueScale;
@@ -3839,8 +4991,8 @@ export function stepMatchSimulation(
       }
 
       if (mag > 0.08) {
-        const nx = input.moveX / Math.max(1, mag);
-        const ny = input.moveY / Math.max(1, mag);
+        const nx = moveWorldX / Math.max(1, mag);
+        const ny = moveWorldY / Math.max(1, mag);
         const accelBlend = Math.min(
           1,
           dt * (9.2 + (homeControlled.player.stats.dri / 100) * 4.0) * rainScale
@@ -3871,8 +5023,8 @@ export function stepMatchSimulation(
 
       if (input.passPressed) {
         if (hasBall) {
-          const target = findBestPassTarget(state, homeControlled, input.moveX, input.moveY);
-          executePass(state, homeControlled, target, input.moveX, input.moveY, input.sprint);
+          const target = findBestPassTarget(state, homeControlled, moveWorldX, moveWorldY);
+          executePass(state, homeControlled, target, moveWorldX, moveWorldY, input.sprint);
         } else if (!state.lockToPlayerId) {
           const candidate = activeHome
             .filter((a) => !a.isGk && a.id !== homeControlled.id)
@@ -3888,7 +5040,8 @@ export function stepMatchSimulation(
       }
       if (hasBall && input.shootReleased) {
         const pwr = Math.max(0.42, state.shootCharge);
-        executeShot(state, homeControlled, pwr, input.moveY, input.sprint);
+        const shotAimY = state.cameraMode === 'pro_3d' ? input.moveX : input.moveY;
+        executeShot(state, homeControlled, pwr, shotAimY, input.sprint);
         state.shootCharge = 0;
       } else if (!hasBall && input.shootReleased) {
         state.shootCharge = 0;
@@ -3897,9 +5050,38 @@ export function stepMatchSimulation(
       if (input.tacklePressed && homeControlled.slideCooldown <= 0) {
         if (hasBall) {
           homeControlled.slideCooldown = 0.85;
-          const ang = homeControlled.facing;
-          homeControlled.x = clamp(homeControlled.x + Math.cos(ang) * 2.2, 1.5, PITCH_W - 1.5);
-          homeControlled.y = clamp(homeControlled.y + Math.sin(ang) * 2.2, 1.5, PITCH_H - 1.5);
+          const nearestOppDist = activeAway.reduce(
+            (m, o) => Math.min(m, dist(homeControlled.x, homeControlled.y, o.x, o.y)),
+            99
+          );
+          const skill = pickSkillMoveAction(
+            homeControlled,
+            moveWorldX,
+            moveWorldY,
+            nearestOppDist,
+            input.sprint
+          );
+          const moveMag = Math.hypot(moveWorldX, moveWorldY);
+          const skillAng =
+            skill.action === 'skill_drag_back'
+              ? homeControlled.facing + Math.PI
+              : moveMag > 0.2
+              ? Math.atan2(moveWorldY, moveWorldX)
+              : homeControlled.facing;
+          const skillDir = Math.sin(skillAng - homeControlled.facing) >= 0 ? 1 : -1;
+          triggerActorAnimation(homeControlled.anim, skill.action, skill.duration, {
+            skillDir,
+            force: true,
+          });
+          homeControlled.facing = skillAng;
+          homeControlled.vx = Math.cos(skillAng) * skill.burstSpeed;
+          homeControlled.vy = Math.sin(skillAng) * skill.burstSpeed;
+          homeControlled.x = clamp(homeControlled.x + Math.cos(skillAng) * 0.85, 1.5, PITCH_W - 1.5);
+          homeControlled.y = clamp(homeControlled.y + Math.sin(skillAng) * 0.85, 1.5, PITCH_H - 1.5);
+          if (state.eventCalloutTimer <= 0.15) {
+            state.eventCalloutText = `✨ ${skill.label}`;
+            state.eventCalloutTimer = 0.9;
+          }
           spawnParticles(state, homeControlled.x, homeControlled.y, 5, '#86efac', 3);
         } else {
           homeControlled.slideTimer = 0.36;
@@ -3911,6 +5093,11 @@ export function stepMatchSimulation(
           homeControlled.vx = Math.cos(ang) * 15.5;
           homeControlled.vy = Math.sin(ang) * 15.5;
           homeControlled.facing = ang;
+          triggerActorAnimation(homeControlled.anim, 'def_slide_tackle', 0.38, {
+            force: true,
+            nextAction: 'def_recover',
+            nextDuration: 0.36,
+          });
           state.skidMarks.push({
             x1: homeControlled.x,
             y1: homeControlled.y,
@@ -4014,9 +5201,34 @@ export function stepMatchSimulation(
       if (aIn.tacklePressed && awayControlled.slideCooldown <= 0) {
         if (awayHasBall) {
           awayControlled.slideCooldown = 0.85;
-          const ang = awayControlled.facing;
-          awayControlled.x = clamp(awayControlled.x + Math.cos(ang) * 2.2, 1.5, PITCH_W - 1.5);
-          awayControlled.y = clamp(awayControlled.y + Math.sin(ang) * 2.2, 1.5, PITCH_H - 1.5);
+          const nearestOppDist = activeHome.reduce(
+            (m, o) => Math.min(m, dist(awayControlled.x, awayControlled.y, o.x, o.y)),
+            99
+          );
+          const skill = pickSkillMoveAction(
+            awayControlled,
+            aIn.moveX,
+            aIn.moveY,
+            nearestOppDist,
+            aIn.sprint
+          );
+          const moveMag = Math.hypot(aIn.moveX, aIn.moveY);
+          const skillAng =
+            skill.action === 'skill_drag_back'
+              ? awayControlled.facing + Math.PI
+              : moveMag > 0.2
+              ? Math.atan2(aIn.moveY, aIn.moveX)
+              : awayControlled.facing;
+          const skillDir = Math.sin(skillAng - awayControlled.facing) >= 0 ? 1 : -1;
+          triggerActorAnimation(awayControlled.anim, skill.action, skill.duration, {
+            skillDir,
+            force: true,
+          });
+          awayControlled.facing = skillAng;
+          awayControlled.vx = Math.cos(skillAng) * skill.burstSpeed;
+          awayControlled.vy = Math.sin(skillAng) * skill.burstSpeed;
+          awayControlled.x = clamp(awayControlled.x + Math.cos(skillAng) * 0.85, 1.5, PITCH_W - 1.5);
+          awayControlled.y = clamp(awayControlled.y + Math.sin(skillAng) * 0.85, 1.5, PITCH_H - 1.5);
           spawnParticles(state, awayControlled.x, awayControlled.y, 5, '#38bdf8', 3);
         } else {
           awayControlled.slideTimer = 0.36;
@@ -4028,6 +5240,11 @@ export function stepMatchSimulation(
           awayControlled.vx = Math.cos(ang) * 15.5;
           awayControlled.vy = Math.sin(ang) * 15.5;
           awayControlled.facing = ang;
+          triggerActorAnimation(awayControlled.anim, 'def_slide_tackle', 0.38, {
+            force: true,
+            nextAction: 'def_recover',
+            nextDuration: 0.36,
+          });
           futbolAudio.playTackle();
         }
       }
@@ -4039,7 +5256,8 @@ export function stepMatchSimulation(
     aIn.diveInput = null;
   }
 
-  // Update AI actors
+  // Update AI actors (timed for real PerformanceMonitor AI telemetry)
+  const aiStartMs = performance.now();
   for (const actor of state.actors) {
     if (actor.sentOff) continue;
     if (actor.kickTimer > 0) actor.kickTimer -= dt;
@@ -4071,6 +5289,7 @@ export function stepMatchSimulation(
       updateOutfieldAi(state, actor, chaserId, dt);
     }
   }
+  PerformanceMonitor.recordAiTime(performance.now() - aiStartMs);
 
   // Open-play strong player-to-player collision detection & injury system
   state.collisionCheckTimer -= dt;
@@ -4088,8 +5307,9 @@ export function stepMatchSimulation(
 
         const dx = ha.x - aa.x;
         const dy = ha.y - aa.y;
-        const d = Math.hypot(dx, dy);
-        if (d >= 1.08) continue;
+        const dSq = dx * dx + dy * dy;
+        if (dSq >= 1.1664) continue; // 1.08 * 1.08
+        const d = Math.sqrt(dSq);
 
         const relVx = ha.vx - aa.vx;
         const relVy = ha.vy - aa.vy;
@@ -4106,6 +5326,35 @@ export function stepMatchSimulation(
           aa.y = clamp(aa.y - ny * 0.42, 1, PITCH_H - 1);
           ha.stunTimer = Math.max(ha.stunTimer, 0.36);
           aa.stunTimer = Math.max(aa.stunTimer, 0.36);
+          const haPhy = ha.player.stats.phy + (ha.slideTimer > 0 ? 18 : 0);
+          const aaPhy = aa.player.stats.phy + (aa.slideTimer > 0 ? 18 : 0);
+          const heavier = haPhy >= aaPhy ? ha : aa;
+          const lighter = haPhy >= aaPhy ? aa : ha;
+          if (heavier.slideTimer <= 0) {
+            triggerActorAnimation(heavier.anim, 'def_shoulder_challenge', 0.42);
+          }
+          if (anySliding || relV > 14.2) {
+            const hitFromFront =
+              Math.cos(lighter.facing) * (heavier.x - lighter.x) +
+                Math.sin(lighter.facing) * (heavier.y - lighter.y) >
+              0;
+            triggerActorAnimation(
+              lighter.anim,
+              hitFromFront ? 'foul_fall_backward' : 'foul_fall_forward',
+              0.56,
+              {
+                force: true,
+                nextAction: 'foul_get_up',
+                nextDuration: 0.45,
+              }
+            );
+          } else {
+            triggerActorAnimation(
+              lighter.anim,
+              relV > 12.8 ? 'foul_trip' : 'foul_shoulder_hit',
+              0.44
+            );
+          }
           spawnParticles(state, (ha.x + aa.x) * 0.5, (ha.y + aa.y) * 0.5, 6, '#86efac', 3.4);
           state.cameraShake = Math.max(state.cameraShake, 0.28);
 
@@ -4193,8 +5442,9 @@ export function stepMatchSimulation(
       if (p2.injured || p2.slideTimer > 0) continue;
       const dx = p1.x - p2.x;
       const dy = p1.y - p2.y;
-      const d = Math.hypot(dx, dy);
-      if (d > 0.01 && d < 0.72) {
+      const dSq = dx * dx + dy * dy;
+      if (dSq > 0.0001 && dSq < 0.5184) {
+        const d = Math.sqrt(dSq);
         const push = (0.72 - d) * 0.35;
         const nx = dx / d;
         const ny = dy / d;
@@ -4228,9 +5478,9 @@ export function stepMatchSimulation(
       b.ownerId = null;
     } else {
       const reach = 0.85;
-      b.x = owner.x + Math.cos(owner.facing) * reach;
-      b.y = owner.y + Math.sin(owner.facing) * reach;
-      b.z = 0;
+      b.x = clamp(owner.x + Math.cos(owner.facing) * reach + owner.anim.ballSyncOffsetX, 0.4, PITCH_W - 0.4);
+      b.y = clamp(owner.y + Math.sin(owner.facing) * reach + owner.anim.ballSyncOffsetY, 0.4, PITCH_H - 0.4);
+      b.z = owner.anim.ballSyncOffsetZ;
       b.vx = owner.vx;
       b.vy = owner.vy;
       b.vz = 0;
@@ -4238,8 +5488,49 @@ export function stepMatchSimulation(
       for (const opp of state.actors) {
         if (opp.sentOff || opp.team === owner.team || opp.stunTimer > 0) continue;
         const d = dist(opp.x, opp.y, b.x, b.y);
-        const stealRadius = opp.slideTimer > 0 ? 1.85 : 1.1;
+        const gkSmotherBox = opp.isGk && isInsidePenaltyBox(opp.x, opp.y, opp.team);
+        const stealRadius = gkSmotherBox ? 1.65 : opp.slideTimer > 0 ? 1.85 : 1.1;
         if (d < stealRadius) {
+          // 1v1 Goalkeeper Smothering Save inside own penalty box!
+          if (gkSmotherBox) {
+            const gkDef = opp.player.stats.def + (opp.player.trait === 'Felino' ? 6 : 0);
+            const smotherChance = clamp(0.62 + (gkDef - owner.player.stats.dri) * 0.012, 0.42, 0.88);
+            if (Math.random() < smotherChance) {
+              owner.hasBall = false;
+              owner.stunTimer = 0.35;
+              b.ownerId = opp.id;
+              opp.hasBall = true;
+              b.lastTouchTeam = opp.team;
+              b.lastTouchPlayerId = opp.player.id;
+              b.assisterPlayerId = null;
+              b.touchedSinceRestart = true;
+              b.offsideSuspectIds = [];
+              b.gkHoldTimer = 0;
+              opp.kickTimer = 0;
+              triggerActorAnimation(opp.anim, 'gk_one_on_one', 0.48, {
+                force: true,
+                nextAction: 'gk_celebrate_save',
+                nextDuration: 0.55,
+              });
+              triggerActorAnimation(owner.anim, 'foul_lose_balance', 0.42);
+              const gkStat = ensureLivePlayerStat(state, opp.player, opp.team, true);
+              gkStat.saves += 1;
+              if (opp.team === 'home') state.stats.homeSaves += 1;
+              else state.stats.awaySaves += 1;
+              state.crowdExcitement = Math.min(1, state.crowdExcitement + 0.32);
+              spawnImpactRipple(state, b.x, b.y, 0.2, 2.4, '#38bdf8');
+              futbolAudio.playSave();
+              futbolAudio.playCrowdReaction('ooh');
+              state.eventCalloutText = `¡ACHIQUE DE ${opp.player.name.split(' ')[0].toUpperCase()}!`;
+              state.eventCalloutTimer = 1.6;
+              pushCommentary(
+                state,
+                `¡Extraordinario achique en mano a mano de ${opp.player.name}!`,
+                'save'
+              );
+              break;
+            }
+          }
           const bodyDist = dist(opp.x, opp.y, owner.x, owner.y);
           // Tackle foul check (slide hits player before/without clean ball contact)
           const lateSlideFoul =
@@ -4248,6 +5539,11 @@ export function stepMatchSimulation(
           if (lateSlideFoul) {
             opp.slideTimer = 0;
             opp.stunTimer = 0.85;
+            triggerActorAnimation(owner.anim, 'foul_slide_fall', 0.56, {
+              force: true,
+              nextAction: 'foul_get_up',
+              nextDuration: 0.45,
+            });
 
             const inBox = isInsidePenaltyBox(owner.x, owner.y, opp.team);
             const slideImpact = Math.hypot(opp.vx - owner.vx, opp.vy - owner.vy);
@@ -4272,6 +5568,8 @@ export function stepMatchSimulation(
                 cardType,
                 timer: 2.3,
               };
+              state.referee.gesture = 'advantage';
+              state.referee.gestureTimer = 1.9;
               state.eventCalloutText = 'LEY DE LA VENTAJA';
               state.eventCalloutTimer = 1.4;
               pushCommentary(state, 'El árbitro aplica la ley de la ventaja.', 'info');
@@ -4311,6 +5609,17 @@ export function stepMatchSimulation(
           if (Math.random() < clamp(0.35 + (defStrength - driStrength) * 0.015, 0.2, 0.85)) {
             owner.hasBall = false;
             owner.stunTimer = opp.slideTimer > 0 ? 0.55 : 0.25;
+            if (opp.slideTimer <= 0) {
+              triggerActorAnimation(opp.anim, 'def_stand_tackle', 0.36);
+            }
+            triggerActorAnimation(
+              owner.anim,
+              opp.slideTimer > 0 ? 'def_fall_contact' : 'ctrl_lose_possession',
+              0.42,
+              opp.slideTimer > 0
+                ? { nextAction: 'def_get_up', nextDuration: 0.4 }
+                : undefined
+            );
             b.ownerId = opp.id;
             opp.hasBall = true;
             b.lastTouchTeam = opp.team;
@@ -4383,49 +5692,155 @@ export function stepMatchSimulation(
       b.trail.shift();
     }
 
-    // Aerial header / volley duels & pickups / blocks
-    if (b.pickupCooldown <= 0 && b.z >= 1.1 && b.z < 2.45) {
+    // Aerial goalkeeper cross claim (inside own box, GK reaches higher with hands than outfield headers!)
+    if (b.pickupCooldown <= 0 && b.z >= 1.1 && b.z <= GOAL_HEIGHT + 0.35) {
+      let claimedByGk = false;
       for (const actor of state.actors) {
-        if (actor.sentOff || actor.stunTimer > 0 || actor.isGk) continue;
-        const headerReach = 1.45 + Math.max(0, ((actor.player.heightCm ?? 180) - 178) * 0.015);
-        if (dist(actor.x, actor.y, b.x, b.y) < headerReach) {
-          const isHomeAtk = actor.team === 'home';
-          const oppTeam: TeamSide = isHomeAtk ? 'away' : 'home';
-          const inOppBox = isInsidePenaltyBox(actor.x, actor.y, oppTeam);
-          const inOwnBox = isInsidePenaltyBox(actor.x, actor.y, actor.team);
+        if (!actor.isGk || actor.sentOff || actor.stunTimer > 0) continue;
+        if (!isInsidePenaltyBox(actor.x, actor.y, actor.team)) continue;
+        const bSpd = Math.hypot(b.vx, b.vy);
+        const gkAerialReach =
+          2.05 +
+          (actor.diveTimer > 0 ? 0.38 : 0) +
+          (actor.player.trait === 'Felino' ? 0.18 : 0) +
+          Math.max(0, ((actor.player.heightCm ?? 188) - 185) * 0.015);
+        if (dist(actor.x, actor.y, b.x, b.y) < gkAerialReach && b.lastTouchTeam !== actor.team) {
+          const gkStat = ensureLivePlayerStat(state, actor.player, actor.team, true);
+          gkStat.saves += 1;
+          if (actor.team === 'home') state.stats.homeSaves += 1;
+          else state.stats.awaySaves += 1;
+          state.crowdExcitement = Math.min(1, state.crowdExcitement + 0.34);
+          spawnImpactRipple(state, b.x, b.y, b.z, 2.8, '#fef08a');
+          futbolAudio.playSave();
+          futbolAudio.playCrowdReaction('ooh');
 
-          if (inOppBox && b.lastTouchTeam === actor.team) {
-            const aimCorner = (Math.random() < 0.5 ? -1 : 1) * (0.45 + Math.random() * 0.35);
-            executeShot(state, actor, 0.72 + Math.random() * 0.2, aimCorner, false, 'open', 0.22);
-            actor.kickTimer = 0.28;
-            state.eventCalloutText = `¡CABEZAZO DE ${actor.player.name.split(' ')[0].toUpperCase()}!`;
-            state.eventCalloutTimer = 1.4;
-            pushCommentary(state, `¡Imponente remate de cabeza de ${actor.player.name}!`, 'info');
-            break;
-          } else if (inOwnBox && b.lastTouchTeam !== actor.team) {
-            const clearX = isHomeAtk ? 1 : -1;
-            b.vx = clearX * (17 + Math.random() * 6);
-            b.vy = (actor.y < PITCH_H * 0.5 ? -1 : 1) * (6 + Math.random() * 6);
-            b.vz = 4.2;
-            b.pickupCooldown = 0.24;
+          // High top-corner rocket -> fingertip tip over crossbar / wide for corner!
+          if (bSpd > 24 && b.z > 1.78) {
+            const clearX = actor.team === 'home' ? -1 : 1; // push past goal line for safe corner
+            const sideY = b.y < PITCH_H * 0.5 ? -1 : 1;
+            b.vx = clearX * (7.5 + Math.random() * 3.5);
+            b.vy = sideY * (9.5 + Math.random() * 4.5);
+            b.vz = 4.6 + Math.random() * 1.4;
+            b.pickupCooldown = 0.28;
             b.lastTouchTeam = actor.team;
             b.lastTouchPlayerId = actor.player.id;
             b.touchedSinceRestart = true;
-            futbolAudio.playKick(0.55);
-            pushCommentary(state, `Despeje de cabeza de ${actor.player.name} alejando el peligro.`, 'info');
-            break;
+            actor.kickTimer = 0.25;
+            triggerActorAnimation(actor.anim, 'gk_dive_up', 0.54, {
+              force: true,
+              nextAction: 'gk_celebrate_save',
+              nextDuration: 0.55,
+            });
+            state.eventCalloutText = `¡VUELO DE ${actor.player.name.split(' ')[0].toUpperCase()}!`;
+            state.eventCalloutTimer = 1.75;
+            pushCommentary(
+              state,
+              `¡Atajada antológica de ${actor.player.name} con la yema de los dedos a córner!`,
+              'save'
+            );
+            spawnParticles(state, b.x, b.y, 6, '#fef08a', 3.8);
+          } else {
+            // Check if under heavy aerial pressure -> punch clearance; otherwise clean high claim
+            const oppPressureCount = getActiveActors(
+              state,
+              actor.team === 'home' ? 'away' : 'home'
+            ).filter((o) => dist(o.x, o.y, actor.x, actor.y) < 3.1).length;
+            if (oppPressureCount >= 2 && bSpd > 14) {
+              const clearX = actor.team === 'home' ? 1 : -1;
+              b.vx = clearX * (15 + Math.random() * 5);
+              b.vy = (actor.y < PITCH_H * 0.5 ? -1 : 1) * (8 + Math.random() * 5);
+              b.vz = 4.2;
+              b.pickupCooldown = 0.24;
+              b.lastTouchTeam = actor.team;
+              b.lastTouchPlayerId = actor.player.id;
+              b.touchedSinceRestart = true;
+              actor.kickTimer = 0.24;
+              triggerActorAnimation(actor.anim, 'gk_punch', 0.48, { force: true });
+              state.eventCalloutText = `¡PUÑOS DE ${actor.player.name.split(' ')[0].toUpperCase()}!`;
+              state.eventCalloutTimer = 1.45;
+              pushCommentary(
+                state,
+                `¡${actor.player.name} despeja de puños entre la multitud!`,
+                'save'
+              );
+            } else {
+              // Confident high-ball claim in the box
+              b.ownerId = actor.id;
+              actor.hasBall = true;
+              b.vx = 0;
+              b.vy = 0;
+              b.vz = 0;
+              b.z = 0;
+              b.lastTouchTeam = actor.team;
+              b.lastTouchPlayerId = actor.player.id;
+              b.touchedSinceRestart = true;
+              b.offsideSuspectIds = [];
+              b.gkHoldTimer = 0;
+              actor.kickTimer = 0;
+              triggerActorAnimation(actor.anim, 'gk_catch', 0.46, { force: true });
+              state.eventCalloutText = `¡POR ALTO ${actor.player.name.split(' ')[0].toUpperCase()}!`;
+              state.eventCalloutTimer = 1.45;
+              pushCommentary(
+                state,
+                `¡${actor.player.name} se impone por arriba y bloca el balón con autoridad!`,
+                'save'
+              );
+            }
+          }
+          claimedByGk = true;
+          break;
+        }
+      }
+
+      if (!claimedByGk && b.z < 2.45) {
+        for (const actor of state.actors) {
+          if (actor.sentOff || actor.stunTimer > 0 || actor.isGk) continue;
+          const headerReach = 1.45 + Math.max(0, ((actor.player.heightCm ?? 180) - 178) * 0.015);
+          if (dist(actor.x, actor.y, b.x, b.y) < headerReach) {
+            const isHomeAtk = actor.team === 'home';
+            const oppTeam: TeamSide = isHomeAtk ? 'away' : 'home';
+            const inOppBox = isInsidePenaltyBox(actor.x, actor.y, oppTeam);
+            const inOwnBox = isInsidePenaltyBox(actor.x, actor.y, actor.team);
+
+            if (inOppBox && b.lastTouchTeam === actor.team) {
+              const aimCorner = (Math.random() < 0.5 ? -1 : 1) * (0.45 + Math.random() * 0.35);
+              executeShot(state, actor, 0.72 + Math.random() * 0.2, aimCorner, false, 'open', 0.22, true);
+              actor.kickTimer = 0.28;
+              state.eventCalloutText = `¡CABEZAZO DE ${actor.player.name.split(' ')[0].toUpperCase()}!`;
+              state.eventCalloutTimer = 1.4;
+              pushCommentary(state, `¡Imponente remate de cabeza de ${actor.player.name}!`, 'info');
+              break;
+            } else if (inOwnBox && b.lastTouchTeam !== actor.team) {
+              const clearX = isHomeAtk ? 1 : -1;
+              b.vx = clearX * (17 + Math.random() * 6);
+              b.vy = (actor.y < PITCH_H * 0.5 ? -1 : 1) * (6 + Math.random() * 6);
+              b.vz = 4.2;
+              b.pickupCooldown = 0.24;
+              b.lastTouchTeam = actor.team;
+              b.lastTouchPlayerId = actor.player.id;
+              b.touchedSinceRestart = true;
+              triggerActorAnimation(actor.anim, 'def_jump_block', 0.52, { force: true });
+              futbolAudio.playKick(0.55);
+              pushCommentary(state, `Despeje de cabeza de ${actor.player.name} alejando el peligro.`, 'info');
+              break;
+            }
           }
         }
       }
     }
 
     // Check pickups, deflections, offside, GK box rule & rare handball
-    if (b.pickupCooldown <= 0 && b.z < 1.9) {
+    if (b.pickupCooldown <= 0 && b.z < 2.25 && b.ownerId === null) {
       for (const actor of state.actors) {
         if (actor.sentOff || actor.stunTimer > 0) continue;
         const gkInOwnBox = actor.isGk && isInsidePenaltyBox(actor.x, actor.y, actor.team);
-        const traitReachBonus = actor.isGk && actor.player.trait === 'Felino' ? 0.16 : 0;
-        const reach = gkInOwnBox ? 1.78 + traitReachBonus : 1.22;
+        if (!gkInOwnBox && b.z >= 1.9) continue;
+        const traitReachBonus = actor.isGk && actor.player.trait === 'Felino' ? 0.2 : 0;
+        const diveReachBonus = gkInOwnBox && actor.diveTimer > 0 ? 0.38 : 0;
+        const defReachBonus = gkInOwnBox ? Math.max(0, (actor.player.stats.def - 75) * 0.008) : 0;
+        const reach = gkInOwnBox
+          ? 1.88 + traitReachBonus + diveReachBonus + defReachBonus
+          : 1.22;
 
         if (dist(actor.x, actor.y, b.x, b.y) < reach) {
           // Law 11: Offside check when flagged suspect touches pass from same team
@@ -4446,14 +5861,30 @@ export function stepMatchSimulation(
               `¡Fuera de juego de ${actor.player.name}! Tiro libre indirecto.`,
               'info'
             );
+            const offsideSpotX = clamp(actor.x, 4, PITCH_W - 4);
+            const offsideSpotY = clamp(actor.y, 4, PITCH_H - 4);
+            const capturedOffsideLineX = b.offsideLineX;
+            const capturedOffsideSide = state.assistantFlagSide;
             setupSetPiece(
               state,
               'free_kick_indirect',
-              clamp(actor.x, 4, PITCH_W - 4),
-              clamp(actor.y, 4, PITCH_H - 4),
+              offsideSpotX,
+              offsideSpotY,
               oppTeam,
               '¡FUERA DE JUEGO!'
             );
+            if (!state.freeKickChallenge) {
+              startMatchCinematic(state, {
+                type: 'offside',
+                team: actor.team,
+                primaryActor: actor,
+                spotX: offsideSpotX,
+                spotY: offsideSpotY,
+                offsideX: capturedOffsideLineX,
+                offsideSide: capturedOffsideSide,
+                restoreSetPieceCamera: true,
+              });
+            }
             return;
           }
 
@@ -4498,6 +5929,7 @@ export function stepMatchSimulation(
             b.lastTouchTeam = actor.team;
             b.lastTouchPlayerId = actor.player.id;
             b.touchedSinceRestart = true;
+            triggerActorAnimation(actor.anim, 'def_block_shot', 0.44, { force: true });
             spawnParticles(state, b.x, b.y, 4, '#e2e8f0', 3.0);
             futbolAudio.playKick(0.55);
             state.eventCalloutText = '¡BLOQUEO DEFENSIVO!';
@@ -4506,6 +5938,7 @@ export function stepMatchSimulation(
           }
 
           // Completed pass (both teams)
+          let wasInterception = false;
           if (
             b.lastTouchTeam === actor.team &&
             b.lastTouchPlayerId &&
@@ -4522,12 +5955,15 @@ export function stepMatchSimulation(
             b.lastTouchTeam !== actor.team &&
             bSpeed > 8
           ) {
+            wasInterception = true;
             const intStat = ensureLivePlayerStat(state, actor.player, actor.team, true);
             intStat.interceptions += 1;
           }
 
           // GK save / parry rebound realism
+          let gkMadeSave = false;
           if (actor.isGk && bSpeed > 17 && b.lastTouchTeam !== actor.team) {
+            gkMadeSave = true;
             state.crowdExcitement = Math.min(1, state.crowdExcitement + 0.35);
             const gkStat = ensureLivePlayerStat(state, actor.player, actor.team, true);
             gkStat.saves += 1;
@@ -4537,30 +5973,55 @@ export function stepMatchSimulation(
             futbolAudio.playSave();
             futbolAudio.playCrowdReaction('ooh');
 
-            const felinoBonus = actor.player.trait === 'Felino' ? 4 : 0;
-            const parryThreshold = 34 + (actor.player.stats.def + felinoBonus - 75) * 0.25;
-            if (bSpeed > parryThreshold && Math.random() < 0.48) {
+            const felinoBonus = actor.player.trait === 'Felino' ? 5 : 0;
+            const parryThreshold = 33 + (actor.player.stats.def + felinoBonus - 75) * 0.28;
+            if (bSpeed > parryThreshold && Math.random() < 0.44) {
+              // Smart parry direction: deflect AWAY from opposing strikers toward the safer wing!
+              const oppAttackers = getActiveActors(
+                state,
+                actor.team === 'home' ? 'away' : 'home'
+              ).filter((o) => isInsidePenaltyBox(o.x, o.y, actor.team));
+              const topThreat = oppAttackers.filter((o) => o.y < PITCH_H * 0.5).length;
+              const botThreat = oppAttackers.filter((o) => o.y >= PITCH_H * 0.5).length;
               const clearDirX = actor.team === 'home' ? 1 : -1;
-              const sideDirY = actor.y < PITCH_H * 0.5 ? -1 : 1;
-              b.vx = clearDirX * (9 + Math.random() * 6);
-              b.vy = sideDirY * (7 + Math.random() * 6);
-              b.vz = 2.6 + Math.random() * 1.4;
+              const sideDirY =
+                topThreat !== botThreat
+                  ? topThreat > botThreat
+                    ? 1
+                    : -1
+                  : actor.y < PITCH_H * 0.5
+                  ? -1
+                  : 1;
+              b.vx = clearDirX * (9.5 + Math.random() * 5.5);
+              b.vy = sideDirY * (10.5 + Math.random() * 5.5);
+              b.vz = 2.8 + Math.random() * 1.5;
               b.pickupCooldown = 0.24;
               b.lastTouchTeam = actor.team;
               b.lastTouchPlayerId = actor.player.id;
               b.touchedSinceRestart = true;
-              actor.kickTimer = 0.28;
+              actor.kickTimer = 0.22;
+              actor.diveTimer = Math.min(actor.diveTimer, 0.14); // Quick get-up for double saves!
+              triggerActorAnimation(actor.anim, 'gk_parry', 0.44, { force: true });
               state.eventCalloutText = `¡DESPEJE DE ${actor.player.name.split(' ')[0].toUpperCase()}!`;
               state.eventCalloutTimer = 1.6;
               pushCommentary(
                 state,
-                `¡Despeje providencial de ${actor.player.name}! Balón suelto en el área.`,
+                `¡Despeje inteligente al costado de ${actor.player.name} alejando el peligro!`,
                 'save'
               );
               spawnParticles(state, b.x, b.y, 5, '#fef08a', 3.5);
               break;
             }
 
+            const isCloseRangeSave = bSpeed > 23 && Math.abs(b.x - (actor.team === 'home' ? 0 : PITCH_W)) < 11;
+            triggerActorAnimation(
+              actor.anim,
+              isCloseRangeSave ? 'gk_close_save' : 'gk_catch',
+              0.46,
+              bSpeed > 25
+                ? { force: true, nextAction: 'gk_celebrate_save', nextDuration: 0.55 }
+                : { force: true }
+            );
             state.eventCalloutText = `¡PARADÓN DE ${actor.player.name.split(' ')[0].toUpperCase()}!`;
             state.eventCalloutTimer = 1.6;
             pushCommentary(state, `¡Atajada segura de ${actor.player.name}!`, 'save');
@@ -4576,6 +6037,33 @@ export function stepMatchSimulation(
           b.touchedSinceRestart = true;
           b.offsideSuspectIds = [];
           b.gkHoldTimer = 0;
+
+          // Trigger ball reception / interception / loose-ball GK collection animation
+          if (actor.isGk) {
+            if (!gkMadeSave && !isBackPass) {
+              triggerActorAnimation(actor.anim, 'gk_collect', 0.42);
+            }
+          } else if (wasInterception) {
+            triggerActorAnimation(actor.anim, 'def_intercept', 0.36);
+          } else {
+            const approachAng = Math.atan2(b.y - actor.y, b.x - actor.x);
+            const relSide = Math.sin(approachAng - actor.facing);
+            const ctrlFoot: 'right' | 'left' =
+              Math.abs(relSide) > 0.25
+                ? relSide > 0
+                  ? 'left'
+                  : 'right'
+                : actor.player.preferredFoot === 'Izq'
+                ? 'left'
+                : 'right';
+            const recvAction: AnimActionId =
+              b.z > 0.65
+                ? 'ctrl_receive_high'
+                : bSpeed > 15
+                ? 'ctrl_first_touch'
+                : 'ctrl_receive_ground';
+            triggerActorAnimation(actor.anim, recvAction, 0.34, { foot: ctrlFoot });
+          }
 
           // First-touch realism: heavy fast passes carry slight touch lag if player is tired or low dribbling
           if (!actor.isGk && bSpeed > 20 && actor.player.stats.dri < 82 && actor.stamina < 45) {
@@ -4628,6 +6116,15 @@ export function stepMatchSimulation(
       );
       spawnParticles(state, b.x, b.y, 8, '#f8fafc', 4.4);
       spawnImpactRipple(state, b.x, b.y, b.z, 3.2, '#f8fafc');
+      // Shooter reacts in disbelief (hands on head!) after hitting the woodwork
+      if (b.lastTouchPlayerId) {
+        const missedShooter = state.actors.find(
+          (a) => a.player.id === b.lastTouchPlayerId && !a.sentOff
+        );
+        if (missedShooter) {
+          triggerActorAnimation(missedShooter.anim, 'celeb_disappoint', 1.1, { force: true });
+        }
+      }
     } else if (inGoalMouthY && b.z <= GOAL_HEIGHT && (b.x < -0.25 || b.x > PITCH_W + 0.25)) {
       const scoringTeam: TeamSide = b.x > PITCH_W + 0.25 ? 'home' : 'away';
 
@@ -4681,7 +6178,29 @@ export function stepMatchSimulation(
       if (concedingGk) {
         const cGkStat = ensureLivePlayerStat(state, concedingGk.player, concedingTeam, true);
         cGkStat.goalsConceded += 1;
+        triggerActorAnimation(concedingGk.anim, 'gk_concede_react', 2.2, { force: true });
       }
+      const scorerActorObj =
+        getActiveActors(state, scoringTeam).find((a) => a.player.id === scorerObj.id) ?? null;
+      const goalNum = state.goals.length + 1;
+      for (const mate of getActiveActors(state, scoringTeam)) {
+        const isTheScorer = scorerActorObj !== null && mate.id === scorerActorObj.id;
+        const distToScorer = scorerActorObj
+          ? dist(mate.x, mate.y, scorerActorObj.x, scorerActorObj.y)
+          : 12;
+        const celebAction = pickGoalCelebrationAction(
+          isTheScorer,
+          mate.slotIndex,
+          goalNum,
+          distToScorer
+        );
+        triggerActorAnimation(mate.anim, celebAction, 2.5, { force: true });
+        if (isTheScorer && celebAction === 'celeb_knee_slide') {
+          spawnParticles(state, mate.x, mate.y, 6, '#4ade80', 2.4);
+        }
+      }
+      state.referee.gesture = 'goal_point';
+      state.referee.gestureTimer = 2.4;
 
       let assisterName: string | undefined;
       if (b.assisterPlayerId && b.assisterPlayerId !== scorerObj.id) {
@@ -4726,6 +6245,18 @@ export function stepMatchSimulation(
       spawnImpactRipple(state, gxSpot, b.y, 0.4, 4.5, '#facc15');
       futbolAudio.playWhistle('kickoff');
       futbolAudio.playGoalCheer();
+      if (!state.freeKickChallenge) {
+        startMatchCinematic(state, {
+          type: 'goal',
+          team: scoringTeam,
+          primaryActor: scorerActorObj,
+          spotX: scorerActorObj?.x ?? gxSpot,
+          spotY: scorerActorObj?.y ?? b.y,
+          goalScorer: scorerObj,
+          goalAssisterName: assisterName,
+          isPenaltyGoal: b.lastPlayOrigin === 'penalty',
+        });
+      }
       return;
     }
 
@@ -4751,6 +6282,15 @@ export function stepMatchSimulation(
         (!attackingHome && b.lastTouchTeam === 'away');
 
       if (lastWasAttacking) {
+        // Trigger disappointment reaction when an attacker's shot goes narrowly wide/over
+        if (b.lastTouchPlayerId && Math.abs(b.y - PITCH_H * 0.5) < 9.5) {
+          const missedAttacker = state.actors.find(
+            (a) => a.player.id === b.lastTouchPlayerId && !a.sentOff
+          );
+          if (missedAttacker) {
+            triggerActorAnimation(missedAttacker.anim, 'celeb_disappoint', 0.95);
+          }
+        }
         const defTeam: TeamSide = attackingHome ? 'away' : 'home';
         setupSetPiece(
           state,
@@ -4801,19 +6341,39 @@ export function stepMatchSimulation(
     state.referee.vy = 0;
   }
 
-  // Smooth broadcast camera over expanded pitch
+  // Smooth broadcast camera tracking over the full 2100 × 1360 (105m × 68m) stadium pitch
   const camTargetX = clamp(
     b.x * 0.78 + homeControlled.x * 0.22,
-    PITCH_W * 0.15,
-    PITCH_W * 0.85
+    4,
+    PITCH_W - 4
   );
   const camTargetY = clamp(
     b.y * 0.75 + homeControlled.y * 0.25,
-    PITCH_H * 0.21,
-    PITCH_H * 0.79
+    3,
+    PITCH_H - 3
   );
   state.cameraX += (camTargetX - state.cameraX) * Math.min(1, dt * 4.5);
   state.cameraY += (camTargetY - state.cameraY) * Math.min(1, dt * 4.5);
+
+  // Smooth Pro 3D behind-the-player tracking camera (matching Free Kick 3D visual perspective during open play)
+  if (state.cameraMode === 'pro_3d') {
+    const focusX = state.coachAutoMode
+      ? b.x
+      : Math.min(homeControlled.x + 1.6, b.x * 0.45 + homeControlled.x * 0.55 + 1.6);
+    const focusY = state.coachAutoMode
+      ? b.y
+      : homeControlled.y * 0.62 + b.y * 0.38;
+    const targetSpotX = clamp(focusX, 3.0, PITCH_W - 6.5);
+    const targetSpotY = clamp(focusY, 5.5, PITCH_H - 5.5);
+    const blend = Math.min(1, dt * 6.2);
+    state.cameraSpotX += (targetSpotX - state.cameraSpotX) * blend;
+    state.cameraSpotY += (targetSpotY - state.cameraSpotY) * blend;
+    state.cameraGoalX = PITCH_W;
+    state.cameraLateral = 0;
+  }
+
+  // Advance per-actor animation state machine across all active players & goalkeepers
+  updateAllActorAnimations(state, dt);
 
   // Capture lightweight rolling replay buffer (~28 Hz, last ~2.8s)
   state.replaySampleAccum += dt;
@@ -4842,6 +6402,12 @@ export function stepMatchSimulation(
           diveDir: a.diveDir,
           diveTimer: a.diveTimer,
           slideTimer: a.slideTimer,
+          animAction: a.anim.action,
+          animProgress:
+            a.anim.actionDuration > 0
+              ? Math.min(1, a.anim.actionTime / a.anim.actionDuration)
+              : 0.5,
+          animFoot: a.anim.foot,
         })),
     });
     if (state.replayBuffer.length > 82) {

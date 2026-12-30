@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   GAME_MULTIPLAYER_SPECS,
@@ -1353,12 +1354,613 @@ function handleClientMessage(client: ConnectedClient, rawData: string): void {
   }
 }
 
+interface StoredAccountRecord {
+  username: string;
+  passwordSalt: string;
+  passwordHash: string;
+  playerName: string;
+  avatarEmoji: string;
+  profile: Record<string, unknown>;
+  saves: Record<string, string>;
+  createdAt: number;
+  updatedAt: number;
+  lastSyncedFrom?: string;
+}
+
+interface ReleaseConfigFile {
+  appName?: string;
+  packageId?: string;
+  version?: string;
+  versionCode?: number;
+  minAndroid?: string;
+  minWindows?: string;
+  minMacos?: string;
+  minLinux?: string;
+  updatedAt?: string;
+  androidApkFileName?: string;
+  androidApkUrl?: string;
+  windowsExeUrl?: string;
+  windowsPortableUrl?: string;
+  macosDmgUrl?: string;
+  linuxAppImageUrl?: string;
+  linuxDebUrl?: string;
+  linuxRpmUrl?: string;
+  releaseNotes?: string[];
+}
+
+const ACCOUNTS_DATA_DIR = path.join(process.cwd(), 'data');
+const ACCOUNTS_DATA_FILE = path.join(ACCOUNTS_DATA_DIR, 'accounts.json');
+const AUTH_SECRET_FILE = path.join(ACCOUNTS_DATA_DIR, '.auth-secret');
+const PUBLIC_DOWNLOADS_DIR = path.join(process.cwd(), 'public', 'downloads');
+const RELEASE_CONFIG_PATH = path.join(process.cwd(), 'release-config.json');
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(ACCOUNTS_DATA_DIR)) {
+    fs.mkdirSync(ACCOUNTS_DATA_DIR, { recursive: true });
+  }
+}
+
+function loadOrCreateAuthSecret(): string {
+  const fromEnv = process.env.ARCADE_AUTH_SECRET?.trim();
+  if (fromEnv && fromEnv.length >= 16) return fromEnv;
+  try {
+    ensureDataDir();
+    if (fs.existsSync(AUTH_SECRET_FILE)) {
+      const saved = fs.readFileSync(AUTH_SECRET_FILE, 'utf8').trim();
+      if (saved.length >= 32) return saved;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(AUTH_SECRET_FILE, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const ACCOUNT_TOKEN_SECRET = loadOrCreateAuthSecret();
+
+function loadAccountStore(): Record<string, StoredAccountRecord> {
+  try {
+    if (!fs.existsSync(ACCOUNTS_DATA_FILE)) return {};
+    const raw = fs.readFileSync(ACCOUNTS_DATA_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, StoredAccountRecord>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAccountStore(store: Record<string, StoredAccountRecord>): void {
+  ensureDataDir();
+  const tmpPath = `${ACCOUNTS_DATA_FILE}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+  fs.renameSync(tmpPath, ACCOUNTS_DATA_FILE);
+}
+
+const accountStore: Record<string, StoredAccountRecord> = loadAccountStore();
+
+function normalizeUsername(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 24);
+}
+
+function hashPassword(password: string, salt: string): string {
+  return crypto.scryptSync(password, salt, 64).toString('hex');
+}
+
+function verifyPassword(password: string, salt: string, expectedHex: string): boolean {
+  const actual = Buffer.from(hashPassword(password, salt), 'hex');
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+function signAccountToken(username: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({ u: username, iat: Date.now() }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', ACCOUNT_TOKEN_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAccountToken(rawHeader: string | undefined): string | null {
+  if (!rawHeader) return null;
+  const token = rawHeader.startsWith('Bearer ') ? rawHeader.slice(7).trim() : rawHeader.trim();
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', ACCOUNT_TOKEN_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sigB64);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      u?: string;
+    };
+    return typeof parsed.u === 'string' && parsed.u ? parsed.u : null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeSavesMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 40) break;
+    if (typeof k !== 'string' || k.length > 64) continue;
+    if (typeof v !== 'string' || v.length > 200_000) continue;
+    clean[k] = v;
+    count += 1;
+  }
+  return clean;
+}
+
+function serializeAccountSummary(rec: StoredAccountRecord) {
+  return {
+    username: rec.username,
+    playerName: rec.playerName,
+    avatarEmoji: rec.avatarEmoji,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+    lastSyncedFrom: rec.lastSyncedFrom,
+  };
+}
+
+interface ReleaseArtifactSpec {
+  id:
+    | 'androidApk'
+    | 'windowsSetup'
+    | 'windowsPortable'
+    | 'macosDmg'
+    | 'linuxAppImage'
+    | 'linuxDeb'
+    | 'linuxRpm';
+  routeName: string;
+  localFileName: string;
+  downloadFileName: string;
+  mimeType: string;
+  envVar: string;
+  configKey: keyof ReleaseConfigFile;
+  magicPrefix?: number[];
+}
+
+const RELEASE_ARTIFACTS: readonly ReleaseArtifactSpec[] = [
+  {
+    id: 'androidApk',
+    routeName: 'arcade-hub-android.apk',
+    localFileName: 'arcade-hub-android.apk',
+    downloadFileName: 'ArcadeHub-Android.apk',
+    mimeType: 'application/vnd.android.package-archive',
+    envVar: 'ANDROID_APK_URL',
+    configKey: 'androidApkUrl',
+    magicPrefix: [0x50, 0x4b, 0x03, 0x04], // ZIP/APK
+  },
+  {
+    id: 'windowsSetup',
+    routeName: 'arcade-hub-windows.exe',
+    localFileName: 'arcade-hub-windows.exe',
+    downloadFileName: 'ArcadeHub-Windows-Setup.exe',
+    mimeType: 'application/vnd.microsoft.portable-executable',
+    envVar: 'WINDOWS_EXE_URL',
+    configKey: 'windowsExeUrl',
+    magicPrefix: [0x4d, 0x5a], // PE MZ
+  },
+  {
+    id: 'windowsPortable',
+    routeName: 'arcade-hub-windows-portable.exe',
+    localFileName: 'arcade-hub-windows-portable.exe',
+    downloadFileName: 'ArcadeHub-Windows-Portable.exe',
+    mimeType: 'application/vnd.microsoft.portable-executable',
+    envVar: 'WINDOWS_PORTABLE_URL',
+    configKey: 'windowsPortableUrl',
+    magicPrefix: [0x4d, 0x5a], // PE MZ
+  },
+  {
+    id: 'macosDmg',
+    routeName: 'arcade-hub-macos.dmg',
+    localFileName: 'arcade-hub-macos.dmg',
+    downloadFileName: 'ArcadeHub-macOS.dmg',
+    mimeType: 'application/x-apple-diskimage',
+    envVar: 'MACOS_DMG_URL',
+    configKey: 'macosDmgUrl',
+  },
+  {
+    id: 'linuxAppImage',
+    routeName: 'arcade-hub-linux.AppImage',
+    localFileName: 'arcade-hub-linux.AppImage',
+    downloadFileName: 'ArcadeHub-Linux.AppImage',
+    mimeType: 'application/octet-stream',
+    envVar: 'LINUX_APPIMAGE_URL',
+    configKey: 'linuxAppImageUrl',
+    magicPrefix: [0x7f, 0x45, 0x4c, 0x46], // ELF
+  },
+  {
+    id: 'linuxDeb',
+    routeName: 'arcade-hub-linux.deb',
+    localFileName: 'arcade-hub-linux.deb',
+    downloadFileName: 'ArcadeHub-Linux.deb',
+    mimeType: 'application/vnd.debian.binary-package',
+    envVar: 'LINUX_DEB_URL',
+    configKey: 'linuxDebUrl',
+    magicPrefix: [0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e], // !<arch>
+  },
+  {
+    id: 'linuxRpm',
+    routeName: 'arcade-hub-linux.rpm',
+    localFileName: 'arcade-hub-linux.rpm',
+    downloadFileName: 'ArcadeHub-Linux.rpm',
+    mimeType: 'application/x-rpm',
+    envVar: 'LINUX_RPM_URL',
+    configKey: 'linuxRpmUrl',
+    magicPrefix: [0xed, 0xab, 0xee, 0xdb], // RPM lead
+  },
+];
+
+const cachedArtifactHashes = new Map<
+  string,
+  { mtimeMs: number; sizeBytes: number; sha256: string }
+>();
+
+function inspectLocalArtifactBinary(spec: ReleaseArtifactSpec): {
+  valid: boolean;
+  filePath: string;
+  sizeBytes: number | null;
+  sha256: string | null;
+  updatedAt: string | null;
+} {
+  const filePath = path.join(PUBLIC_DOWNLOADS_DIR, spec.localFileName);
+  try {
+    if (!fs.existsSync(filePath)) {
+      cachedArtifactHashes.delete(spec.id);
+      return { valid: false, filePath, sizeBytes: null, sha256: null, updatedAt: null };
+    }
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size < 1024) {
+      return { valid: false, filePath, sizeBytes: null, sha256: null, updatedAt: null };
+    }
+    if (spec.magicPrefix && spec.magicPrefix.length > 0) {
+      const fd = fs.openSync(filePath, 'r');
+      const header = Buffer.alloc(spec.magicPrefix.length);
+      fs.readSync(fd, header, 0, spec.magicPrefix.length, 0);
+      fs.closeSync(fd);
+      const matches = spec.magicPrefix.every((byte, idx) => header[idx] === byte);
+      if (!matches) {
+        return { valid: false, filePath, sizeBytes: null, sha256: null, updatedAt: null };
+      }
+    }
+
+    const cached = cachedArtifactHashes.get(spec.id);
+    if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+      const fileBuf = fs.readFileSync(filePath);
+      const sha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
+      cachedArtifactHashes.set(spec.id, {
+        mtimeMs: stat.mtimeMs,
+        sizeBytes: stat.size,
+        sha256,
+      });
+    }
+    const info = cachedArtifactHashes.get(spec.id)!;
+
+    return {
+      valid: true,
+      filePath,
+      sizeBytes: info.sizeBytes,
+      sha256: info.sha256,
+      updatedAt: new Date(stat.mtimeMs).toISOString().slice(0, 10),
+    };
+  } catch {
+    return { valid: false, filePath, sizeBytes: null, sha256: null, updatedAt: null };
+  }
+}
+
+function resolveArtifactReleaseStatus(spec: ReleaseArtifactSpec, cfg: ReleaseConfigFile) {
+  const local = inspectLocalArtifactBinary(spec);
+  const rawCfgUrl = cfg[spec.configKey];
+  const externalUrl = resolveSafeHttpUrl(
+    process.env[spec.envVar] || (typeof rawCfgUrl === 'string' ? rawCfgUrl : undefined)
+  );
+  const available = local.valid || Boolean(externalUrl);
+  const source: 'local_file' | 'external_url' | 'pending_build' = local.valid
+    ? 'local_file'
+    : externalUrl
+    ? 'external_url'
+    : 'pending_build';
+
+  return {
+    available,
+    source,
+    fileName:
+      spec.id === 'androidApk' && cfg.androidApkFileName
+        ? cfg.androidApkFileName
+        : spec.downloadFileName,
+    downloadUrl: available ? `/downloads/${spec.routeName}` : null,
+    sizeBytes: local.sizeBytes,
+    sha256: local.sha256,
+    updatedAt: local.updatedAt,
+    expectedLocalPath: `public/downloads/${spec.localFileName}`,
+    envVar: spec.envVar,
+  };
+}
+
+function readReleaseConfig(): ReleaseConfigFile {
+  try {
+    if (fs.existsSync(RELEASE_CONFIG_PATH)) {
+      const raw = fs.readFileSync(RELEASE_CONFIG_PATH, 'utf8');
+      return JSON.parse(raw) as ReleaseConfigFile;
+    }
+  } catch {
+    // fallback to defaults
+  }
+  return {};
+}
+
+function resolveSafeHttpUrl(raw: string | undefined): string | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return null;
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
+
+  // Allow Capacitor Android/iOS WebView and Electron desktop app origins to share this exact backend
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    const isNativeOrigin =
+      typeof origin === 'string' &&
+      (origin === 'https://localhost' ||
+        origin === 'http://localhost' ||
+        origin === 'capacitor://localhost' ||
+        origin === 'ionic://localhost' ||
+        origin.startsWith('http://127.0.0.1:') ||
+        origin.startsWith('http://localhost:'));
+    if (isNativeOrigin && origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, rooms: rooms.size, clients: clients.size });
+  });
+
+  // Shared Account & Cloud Progress Sync API (Web Browser <-> Android APK <-> Desktop App)
+  app.post('/api/accounts/register', (req, res) => {
+    const username = normalizeUsername(req.body?.username);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (username.length < 3) {
+      res.status(400).json({ error: 'El usuario debe tener al menos 3 caracteres (letras o números).' });
+      return;
+    }
+    if (password.length < 4 || password.length > 64) {
+      res.status(400).json({ error: 'La contraseña debe tener entre 4 y 64 caracteres.' });
+      return;
+    }
+    if (accountStore[username]) {
+      res.status(409).json({ error: 'Ese nombre de usuario ya existe. Inicia sesión o elige otro.' });
+      return;
+    }
+
+    const now = Date.now();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPassword(password, salt);
+    const playerName = sanitizeText(req.body?.playerName, 20) || username;
+    const avatarEmoji = sanitizeText(req.body?.avatarEmoji, 8) || '🎮';
+    const profile =
+      req.body?.profile && typeof req.body.profile === 'object'
+        ? (req.body.profile as Record<string, unknown>)
+        : { playerName, avatarEmoji, favorites: ['futbol-pro', 'guardianes-reino'], recent: [], totalSessions: 0 };
+    const saves = sanitizeSavesMap(req.body?.saves);
+    const clientPlatform = sanitizeText(req.body?.clientPlatform, 24) || 'web_browser';
+
+    const record: StoredAccountRecord = {
+      username,
+      passwordSalt: salt,
+      passwordHash,
+      playerName,
+      avatarEmoji,
+      profile,
+      saves,
+      createdAt: now,
+      updatedAt: now,
+      lastSyncedFrom: clientPlatform,
+    };
+
+    accountStore[username] = record;
+    saveAccountStore(accountStore);
+
+    res.status(201).json({
+      token: signAccountToken(username),
+      account: serializeAccountSummary(record),
+      profile: record.profile,
+      saves: record.saves,
+    });
+  });
+
+  app.post('/api/accounts/login', (req, res) => {
+    const username = normalizeUsername(req.body?.username);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const record = accountStore[username];
+    if (!record || !verifyPassword(password, record.passwordSalt, record.passwordHash)) {
+      res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      return;
+    }
+    res.json({
+      token: signAccountToken(username),
+      account: serializeAccountSummary(record),
+      profile: record.profile,
+      saves: record.saves,
+    });
+  });
+
+  app.get('/api/accounts/me', (req, res) => {
+    const username = verifyAccountToken(req.headers.authorization);
+    if (!username || !accountStore[username]) {
+      res.status(401).json({ error: 'Sesión no válida o expirada.' });
+      return;
+    }
+    const record = accountStore[username];
+    res.json({
+      account: serializeAccountSummary(record),
+      profile: record.profile,
+      saves: record.saves,
+    });
+  });
+
+  app.put('/api/accounts/sync', (req, res) => {
+    const username = verifyAccountToken(req.headers.authorization);
+    if (!username || !accountStore[username]) {
+      res.status(401).json({ error: 'Sesión no válida o expirada.' });
+      return;
+    }
+    const record = accountStore[username];
+    const incomingProfile =
+      req.body?.profile && typeof req.body.profile === 'object'
+        ? (req.body.profile as Record<string, unknown>)
+        : null;
+    const incomingSaves = sanitizeSavesMap(req.body?.saves);
+    const clientPlatform = sanitizeText(req.body?.clientPlatform, 24) || record.lastSyncedFrom;
+
+    if (incomingProfile) {
+      record.profile = incomingProfile;
+      if (typeof incomingProfile.playerName === 'string' && incomingProfile.playerName.trim()) {
+        record.playerName = sanitizeText(incomingProfile.playerName, 20);
+      }
+      if (typeof incomingProfile.avatarEmoji === 'string' && incomingProfile.avatarEmoji.trim()) {
+        record.avatarEmoji = sanitizeText(incomingProfile.avatarEmoji, 8);
+      }
+    }
+    record.saves = {
+      ...record.saves,
+      ...incomingSaves,
+    };
+    record.updatedAt = Date.now();
+    record.lastSyncedFrom = clientPlatform;
+    saveAccountStore(accountStore);
+
+    res.json({
+      ok: true,
+      account: serializeAccountSummary(record),
+    });
+  });
+
+  // Real Multi-Platform App Release Metadata Endpoint (Android, Windows, macOS, Linux)
+  app.get('/api/app-release', (req, res) => {
+    const cfg = readReleaseConfig();
+    const statuses = Object.fromEntries(
+      RELEASE_ARTIFACTS.map((spec) => [spec.id, resolveArtifactReleaseStatus(spec, cfg)])
+    ) as Record<ReleaseArtifactSpec['id'], ReturnType<typeof resolveArtifactReleaseStatus>>;
+
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+    const webUrl = `${proto}://${host}`;
+
+    const latestUpdated =
+      statuses.androidApk.updatedAt ||
+      statuses.linuxAppImage.updatedAt ||
+      statuses.macosDmg.updatedAt ||
+      statuses.windowsSetup.updatedAt ||
+      cfg.updatedAt ||
+      new Date().toISOString().slice(0, 10);
+
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      appName: cfg.appName || 'Arcade Hub',
+      packageId: cfg.packageId || 'com.arcadehub.app',
+      version: process.env.APP_RELEASE_VERSION || cfg.version || '1.0.0',
+      versionCode: Number(process.env.APP_RELEASE_VERSION_CODE) || cfg.versionCode || 1,
+      minAndroid: cfg.minAndroid || 'Android 8.0+ (API 26)',
+      minWindows: cfg.minWindows || 'Windows 10 / 11 (64-bit)',
+      minMacos: cfg.minMacos || 'macOS 11 Big Sur+ (Apple Silicon & Intel)',
+      minLinux: cfg.minLinux || 'Ubuntu 20.04+ / Debian / Fedora / Arch (64-bit)',
+      updatedAt: latestUpdated,
+      webUrl,
+      backendUrl: webUrl,
+      releaseNotes: Array.isArray(cfg.releaseNotes) ? cfg.releaseNotes : [],
+      android: statuses.androidApk,
+      desktop: {
+        windowsUrl: statuses.windowsSetup.downloadUrl,
+        macosUrl: statuses.macosDmg.downloadUrl,
+        linuxUrl: statuses.linuxAppImage.downloadUrl,
+        windows: {
+          setup: statuses.windowsSetup,
+          portable: statuses.windowsPortable,
+        },
+        macos: {
+          dmg: statuses.macosDmg,
+        },
+        linux: {
+          appImage: statuses.linuxAppImage,
+          deb: statuses.linuxDeb,
+          rpm: statuses.linuxRpm,
+        },
+      },
+    });
+  });
+
+  // Real Multi-OS Binary Download Endpoint (strict whitelist, never serves fake/placeholder files)
+  app.get('/downloads/:artifactFile', (req, res) => {
+    const requested = req.params.artifactFile;
+    const spec = RELEASE_ARTIFACTS.find((a) => a.routeName === requested);
+    if (!spec) {
+      res.status(404).json({ error: 'UNKNOWN_DOWNLOAD_ARTIFACT' });
+      return;
+    }
+
+    const cfg = readReleaseConfig();
+    const local = inspectLocalArtifactBinary(spec);
+    const fileName =
+      spec.id === 'androidApk' && cfg.androidApkFileName
+        ? cfg.androidApkFileName
+        : spec.downloadFileName;
+
+    if (local.valid) {
+      res.setHeader('Content-Type', spec.mimeType);
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.sendFile(local.filePath);
+      return;
+    }
+
+    const rawCfgUrl = cfg[spec.configKey];
+    const externalUrl = resolveSafeHttpUrl(
+      process.env[spec.envVar] || (typeof rawCfgUrl === 'string' ? rawCfgUrl : undefined)
+    );
+    if (externalUrl) {
+      res.redirect(302, externalUrl);
+      return;
+    }
+
+    res.status(404).json({
+      error: 'BINARY_NOT_PUBLISHED_YET',
+      message: `Aún no se ha publicado ${fileName}. Coloca el binario compilado en public/downloads/${spec.localFileName} o configura ${spec.envVar}.`,
+      expectedLocalPath: `public/downloads/${spec.localFileName}`,
+      envVar: spec.envVar,
+    });
   });
 
   app.get('/api/multiplayer/network-info', (req, res) => {
@@ -1471,14 +2073,132 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'));
 
   if (isProd) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (base === 'sw.js' || base === 'registerSW.js') {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
+          } else if (base === 'manifest.webmanifest') {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    // Serve Web App Manifest and a lightweight live Service Worker in dev mode
+    // so Chrome/Edge/Android/Windows recognize Arcade Hub as a genuine installable App
+    // even when Vite HMR (and VitePWA devOptions) is disabled.
+    const publicDir = path.join(process.cwd(), 'public');
+    app.get('/manifest.webmanifest', (_req, res) => {
+      const manifestPath = path.join(publicDir, 'manifest.webmanifest');
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      if (fs.existsSync(manifestPath)) {
+        res.sendFile(manifestPath);
+      } else {
+        res.status(404).end();
+      }
+    });
+
+    app.get('/sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+      const devSw = `
+const CACHE_NAME = 'arcade-hub-live-v1';
+const CORE_URLS = ['/', '/manifest.webmanifest', '/icon.svg', '/pwa-192x192.png', '/pwa-512x512.png'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_URLS).catch(() => {})).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws') || url.pathname.startsWith('/downloads/') || url.pathname.startsWith('/@')) return;
+
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+          return res;
+        })
+        .catch(() => caches.match(req).then((r) => r || caches.match('/')))
+    );
+    return;
+  }
+
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200 && res.type === 'basic') {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
+  );
+});
+`.trim();
+      res.send(devSw);
+    });
+
     const { createServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: disableHmr ? false : { server },
+      },
+      plugins: disableHmr
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              transform(code, id) {
+                if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+                  return code
+                    .replace(
+                      'transport.connect(createHMRHandler(handleMessage));',
+                      '/* HMR disabled: skip WebSocket connect */'
+                    )
+                    .replace(
+                      'throw new Error("send was called before connect");',
+                      'return; /* HMR disabled: ignore send before connect */'
+                    );
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
       appType: 'spa',
     });
     app.use(vite.middlewares);

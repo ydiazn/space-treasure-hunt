@@ -1,0 +1,83 @@
+{
+  "appId": "com.arcadehub.app",
+  "productName": "Arcade Hub",
+  "copyright": "Copyright © 2026 Arcade Hub",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "public/pwa-512x512.png"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Arcade Hub",
+    "artifactName": "ArcadeHub-Windows-Setup.exe"
+  },
+  "portable": {
+    "artifactName": "ArcadeHub-Windows-Portable.exe"
+  },
+  "mac": {
+    "category": "public.app-category.games",
+    "target": [
+      {
+        "target": "dmg",
+        "arch": ["universal"]
+      },
+      {
+        "target": "zip",
+        "arch": ["universal"]
+      }
+    ],
+    "icon": "public/pwa-512x512.png",
+    "artifactName": "ArcadeHub-macOS.${ext}"
+  },
+  "dmg": {
+    "title": "Arcade Hub",
+    "artifactName": "ArcadeHub-macOS.dmg"
+  },
+  "linux": {
+    "category": "Game",
+    "maintainer": "Arcade Hub <support@arcadehub.app>",
+    "synopsis": "Plataforma Arcade Hub con 12+ juegos y multijugador online",
+    "description": "Aplicación de escritorio oficial de Arcade Hub para Linux con cuentas sincronizadas, modo local sin conexión y multijugador online.",
+    "desktop": {
+      "Name": "Arcade Hub",
+      "Comment": "Plataforma de juegos Arcade Hub",
+      "Categories": "Game;ArcadeGame;"
+    },
+    "target": [
+      {
+        "target": "AppImage",
+        "arch": ["x64"]
+      },
+      {
+        "target": "deb",
+        "arch": ["x64"]
+      },
+      {
+        "target": "rpm",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "public/pwa-512x512.png",
+    "artifactName": "ArcadeHub-Linux.${ext}"
+  }
+}

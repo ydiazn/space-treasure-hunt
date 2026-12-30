@@ -6,6 +6,9 @@ import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { deriveSubSeed } from '../multiplayer/gameRules';
 import { multiplayerClient } from '../../services/multiplayerClient';
+import { DirtyHudTracker, swapRemove } from '../performance/GamePerfUtils';
+import { PerformanceManager } from '../performance/PerformanceManager';
+import { PerformanceMonitor } from '../performance/PerformanceMonitor';
 import {
   ArenaHazardDef,
   ArenaPlatformDef,
@@ -189,6 +192,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
   private starbursts: ImpactStarburst[] = [];
   private ragdolls: RagdollPiece[] = [];
   private labels: FloatingLabel[] = [];
+  private hudDirty = new DirtyHudTracker();
 
   private bgGraphics!: Phaser.GameObjects.Graphics;
   private animBgGraphics!: Phaser.GameObjects.Graphics;
@@ -1175,7 +1179,9 @@ export class StickmanDuelistScene extends Phaser.Scene {
       if (this.isOnlineMatch && this.isOnlineHost) {
         this.updateRemoteP2Controls(dt);
       } else if (this.p2.isAI) {
+        const aiStartMs = performance.now();
         this.updateAI(this.p2, this.p1, dt);
+        PerformanceMonitor.recordAiTime(performance.now() - aiStartMs);
       } else {
         this.updatePlayer2Controls(dt);
       }
@@ -2050,9 +2056,14 @@ export class StickmanDuelistScene extends Phaser.Scene {
       }
     }
 
-    // Running dust puffs
+    // Running dust puffs (capped by quality tier)
     if (f.dustCooldown > 0) f.dustCooldown -= dt;
-    if (f.grounded && Math.abs(f.vx) > 155 && f.dustCooldown <= 0) {
+    if (
+      f.grounded &&
+      Math.abs(f.vx) > 155 &&
+      f.dustCooldown <= 0 &&
+      this.particles.length < PerformanceManager.getProfile().maxParticles
+    ) {
       f.dustCooldown = 0.08;
       this.particles.push({
         x: f.x - f.facing * 12,
@@ -2126,27 +2137,30 @@ export class StickmanDuelistScene extends Phaser.Scene {
   private resolveCombat(): void {
     if (!this.p1.alive || !this.p2.alive) return;
 
-    // 1. Weapon-vs-Weapon Clash Check
-    const clashDist = this.segmentToSegmentDist(
-      this.p1.handX,
-      this.p1.handY,
-      this.p1.tipX,
-      this.p1.tipY,
-      this.p2.handX,
-      this.p2.handY,
-      this.p2.tipX,
-      this.p2.tipY
-    );
+    // 1. Lightweight Weapon-vs-Weapon Clash Check (midpoint distance-squared, no segment solver)
+    const p1MidX = (this.p1.handX + this.p1.tipX) * 0.5;
+    const p1MidY = (this.p1.handY + this.p1.tipY) * 0.5;
+    const p2MidX = (this.p2.handX + this.p2.tipX) * 0.5;
+    const p2MidY = (this.p2.handY + this.p2.tipY) * 0.5;
+    const clashDx = this.p1.tipX - this.p2.tipX;
+    const clashDy = this.p1.tipY - this.p2.tipY;
+    const midDx = p1MidX - p2MidX;
+    const midDy = p1MidY - p2MidY;
 
-    const clashThreshold = this.p1.weapon.bladeRadius + this.p2.weapon.bladeRadius + 6;
-    if (clashDist < clashThreshold && this.clashCooldown <= 0) {
+    const clashThreshold = this.p1.weapon.bladeRadius + this.p2.weapon.bladeRadius + 10;
+    const clashThreshSq = clashThreshold * clashThreshold;
+    if (
+      this.clashCooldown <= 0 &&
+      (clashDx * clashDx + clashDy * clashDy < clashThreshSq ||
+        midDx * midDx + midDy * midDy < clashThreshSq)
+    ) {
       this.clashCooldown = 0.24;
       const mx = (this.p1.tipX + this.p2.tipX) * 0.5;
       const my = (this.p1.tipY + this.p2.tipY) * 0.5;
 
       SoundSystem.getInstance().playStickClash();
       AchievementManager.recordStat('stickman_duelist', 'sd_parries', 1);
-      this.spawnBurst(mx, my, 0xfef08a, 20, 340);
+      this.spawnBurst(mx, my, 0xfef08a, 14, 320);
       this.starbursts.push({
         x: mx,
         y: my,
@@ -2180,37 +2194,30 @@ export class StickmanDuelistScene extends Phaser.Scene {
   private checkWeaponHitOnFighter(attacker: FighterState, defender: FighterState): void {
     if (defender.invulnTimer > 0 || !defender.alive) return;
 
-    const tipSpeed = Math.hypot(attacker.tipX - attacker.prevTipX, attacker.tipY - attacker.prevTipY) * 60;
+    const tdx = attacker.tipX - attacker.prevTipX;
+    const tdy = attacker.tipY - attacker.prevTipY;
     const isActiveAttack = attacker.swingTimer > 0 || attacker.whirlTimer > 0 || attacker.dashTimer > 0;
-    if (!isActiveAttack && tipSpeed < 160) return;
+    if (!isActiveAttack && tdx * tdx + tdy * tdy < 7.5) return;
 
-    const headX = defender.x + Math.sin(defender.tilt) * 16;
-    const headY = defender.y - 58;
-    const torsoX = defender.x + Math.sin(defender.tilt) * 6;
-    const torsoY = defender.y - 26;
+    // Simple forgiving single-body circle check (replaces exact head/torso point-to-segment math)
+    const bodyX = defender.x;
+    const bodyY = defender.y - 34;
+    const midX = (attacker.handX + attacker.tipX) * 0.5;
+    const midY = (attacker.handY + attacker.tipY) * 0.5;
+    const hitR = attacker.weapon.bladeRadius + 28;
+    const hitRSq = hitR * hitR;
 
-    const distHead = this.pointToSegmentDist(
-      headX,
-      headY,
-      attacker.handX,
-      attacker.handY,
-      attacker.tipX,
-      attacker.tipY
-    );
-    const distTorso = this.pointToSegmentDist(
-      torsoX,
-      torsoY,
-      attacker.handX,
-      attacker.handY,
-      attacker.tipX,
-      attacker.tipY
-    );
+    const tipDx = attacker.tipX - bodyX;
+    const tipDy = attacker.tipY - bodyY;
+    const midDx = midX - bodyX;
+    const midDy = midY - bodyY;
+    const hit =
+      tipDx * tipDx + tipDy * tipDy <= hitRSq ||
+      midDx * midDx + midDy * midDy <= hitRSq;
+    if (!hit) return;
 
-    const hitHead = distHead <= attacker.weapon.bladeRadius + 15;
-    const hitTorso = distTorso <= attacker.weapon.bladeRadius + 18;
-    if (!hitHead && !hitTorso) return;
-
-    const mult = hitHead ? 1.35 : 1.0;
+    const hitHead = attacker.tipY < defender.y - 46;
+    const mult = hitHead ? 1.25 : 1.0;
     const baseDmg = Math.round(attacker.weapon.damage * mult * (attacker.whirlTimer > 0 ? 0.8 : 1));
     const pushDir = defender.x >= attacker.x ? 1 : -1;
     const kbX = pushDir * attacker.weapon.knockback;
@@ -2415,11 +2422,13 @@ export class StickmanDuelistScene extends Phaser.Scene {
     for (const h of this.hazards) {
       let hit = false;
       if (h.type === 'saw') {
-        const dist = Phaser.Math.Distance.Between(f.x, f.y - 26, h.currX, h.currY);
-        hit = dist < h.radius + 20;
+        const dx = f.x - h.currX;
+        const dy = f.y - 26 - h.currY;
+        const r = h.radius + 12; // forgiving hazard core
+        hit = dx * dx + dy * dy < r * r;
       } else if (h.type === 'spikes') {
-        const hw = (h.w ?? 24) * 0.5 + 14;
-        const hh = (h.h ?? 200) * 0.5;
+        const hw = (h.w ?? 24) * 0.5 + 6;
+        const hh = (h.h ?? 200) * 0.5 - 8;
         hit = Math.abs(f.x - h.currX) < hw && Math.abs(f.y - 26 - h.currY) < hh;
       }
 
@@ -2688,14 +2697,14 @@ export class StickmanDuelistScene extends Phaser.Scene {
       sw.radius += 620 * dt;
       sw.alpha = Math.max(0, 1 - sw.radius / sw.maxRadius);
       if (sw.radius >= sw.maxRadius) {
-        this.shockwaves.splice(i, 1);
+        swapRemove(this.shockwaves, i);
       }
     }
 
     for (let i = this.starbursts.length - 1; i >= 0; i--) {
       this.starbursts[i].life -= dt;
       if (this.starbursts[i].life <= 0) {
-        this.starbursts.splice(i, 1);
+        swapRemove(this.starbursts, i);
       }
     }
 
@@ -2707,7 +2716,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
       p.y += p.vy * dt;
       p.alpha = Math.max(0, p.life / p.maxLife);
       if (p.life <= 0) {
-        this.particles.splice(i, 1);
+        swapRemove(this.particles, i);
       }
     }
 
@@ -2734,7 +2743,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
         }
       }
       if (r.y > 760) {
-        this.ragdolls.splice(i, 1);
+        swapRemove(this.ragdolls, i);
       }
     }
 
@@ -2745,7 +2754,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
       lb.text.setAlpha(Math.min(1, lb.life * 2.2));
       if (lb.life <= 0) {
         lb.text.destroy();
-        this.labels.splice(i, 1);
+        swapRemove(this.labels, i);
       }
     }
   }
@@ -2756,8 +2765,8 @@ export class StickmanDuelistScene extends Phaser.Scene {
 
     this.p1HpFill.width = 274 * p1Ratio;
     this.p2HpFill.width = 274 * p2Ratio;
-    this.p1HpText.setText(`${Math.ceil(this.p1.hp)} HP`);
-    this.p2HpText.setText(`${Math.ceil(this.p2.hp)} HP`);
+    this.hudDirty.setText('p1Hp', this.p1HpText, `${Math.ceil(this.p1.hp)} HP`);
+    this.hudDirty.setText('p2Hp', this.p2HpText, `${Math.ceil(this.p2.hp)} HP`);
 
     const p1SpecReady =
       1 - Math.min(1, this.p1.specialCooldown / (this.p1.weapon.specialCooldownMs * 0.001));
@@ -2781,7 +2790,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
     if (this.p1.comboCount >= 2 && this.p1.comboTimer > 0) {
       const m1 = this.getComboMultiplier(this.p1.comboCount);
       this.p1ComboBox.setVisible(true);
-      this.p1ComboText.setText(`COMBO x${this.p1.comboCount} • x${m1.toFixed(2)}`);
+      this.hudDirty.setText('p1Combo', this.p1ComboText, `COMBO x${this.p1.comboCount} • x${m1.toFixed(2)}`);
       this.p1ComboTimerFill.width = 164 * Phaser.Math.Clamp(this.p1.comboTimer / 3.2, 0, 1);
     } else {
       this.p1ComboBox.setVisible(false);
@@ -2790,7 +2799,7 @@ export class StickmanDuelistScene extends Phaser.Scene {
     if (this.p2.comboCount >= 2 && this.p2.comboTimer > 0) {
       const m2 = this.getComboMultiplier(this.p2.comboCount);
       this.p2ComboBox.setVisible(true);
-      this.p2ComboText.setText(`COMBO x${this.p2.comboCount} • x${m2.toFixed(2)}`);
+      this.hudDirty.setText('p2Combo', this.p2ComboText, `COMBO x${this.p2.comboCount} • x${m2.toFixed(2)}`);
       this.p2ComboTimerFill.width = 164 * Phaser.Math.Clamp(this.p2.comboTimer / 3.2, 0, 1);
     } else {
       this.p2ComboBox.setVisible(false);
@@ -3092,7 +3101,11 @@ export class StickmanDuelistScene extends Phaser.Scene {
   }
 
   private spawnBurst(x: number, y: number, color: number, count: number, speed: number): void {
-    for (let i = 0; i < count; i++) {
+    const profile = PerformanceManager.getProfile();
+    const scaled = Math.max(2, Math.round(count * profile.particleScale));
+    const maxAllowed = Math.max(48, profile.maxParticles);
+    for (let i = 0; i < scaled; i++) {
+      if (this.particles.length >= maxAllowed) break;
       const ang = Math.random() * Math.PI * 2;
       const spd = speed * (0.35 + Math.random() * 0.75);
       const life = 0.25 + Math.random() * 0.28;

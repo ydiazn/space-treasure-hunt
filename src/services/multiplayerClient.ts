@@ -1,5 +1,6 @@
 import { getGameMultiplayerSpec } from '../game/multiplayer/gameRules';
 import type { MpRoomMode, MpWinCondition } from '../game/multiplayer/gameRules';
+import { buildApiUrl, buildWsUrl, getPublicWebOrigin } from './backendConfig';
 
 export type { MpRoomMode, MpWinCondition };
 export type MpRoomStatus = 'lobby' | 'playing' | 'finished';
@@ -188,6 +189,39 @@ class MultiplayerClient {
   private matchStartListeners = new Set<MatchStartListener>();
   private actionRelayListeners = new Set<ActionRelayListener>();
   private matchResultsListeners = new Set<MatchResultsListener>();
+  private networkListenersBound = false;
+
+  private bindNetworkListeners(): void {
+    if (this.networkListenersBound || typeof window === 'undefined') return;
+    this.networkListenersBound = true;
+
+    window.addEventListener('offline', () => {
+      if (this.reconnectTimer !== null) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.stopHeartbeat();
+      if (this.ws) {
+        try {
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        this.ws = null;
+      }
+      this.connectionStatus = 'disconnected';
+      this.matchmakingActive = false;
+      this.emitSnapshot();
+    });
+
+    window.addEventListener('online', () => {
+      this.reconnectAttempts = 0;
+      this.lastError = null;
+      if (this.snapshotListeners.size > 0 || this.reconnectRoomCode) {
+        this.connect();
+      }
+    });
+  }
 
   private loadOrCreateSessionToken(): string {
     try {
@@ -313,6 +347,12 @@ class MultiplayerClient {
 
   public connect(): void {
     if (typeof window === 'undefined') return;
+    this.bindNetworkListeners();
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.connectionStatus = 'disconnected';
+      this.emitSnapshot();
+      return;
+    }
     if (
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
@@ -320,8 +360,7 @@ class MultiplayerClient {
       return;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws`;
+    const wsUrl = buildWsUrl('/ws');
     this.connectionStatus = 'connecting';
     this.emitSnapshot();
 
@@ -358,6 +397,10 @@ class MultiplayerClient {
       this.ws = null;
       this.connectionStatus = 'disconnected';
       this.emitSnapshot();
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return;
+      }
 
       const delay = Math.min(8000, 1200 + this.reconnectAttempts * 1200);
       this.reconnectAttempts += 1;
@@ -744,13 +787,14 @@ class MultiplayerClient {
   }
 
   public buildInviteUrl(code: string, baseOrigin?: string): string {
-    const origin = baseOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+    const origin = baseOrigin || getPublicWebOrigin();
     return `${origin.replace(/\/$/, '')}/?sala=${encodeURIComponent(code.toUpperCase())}`;
   }
 
   public async fetchNetworkInfo(): Promise<MpNetworkInfo | null> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
     try {
-      const res = await fetch('/api/multiplayer/network-info');
+      const res = await fetch(buildApiUrl('/api/multiplayer/network-info'));
       if (!res.ok) return null;
       return (await res.json()) as MpNetworkInfo;
     } catch {
@@ -759,8 +803,9 @@ class MultiplayerClient {
   }
 
   public async fetchPublicRooms(): Promise<MpPublicRoomSummary[]> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
     try {
-      const res = await fetch('/api/multiplayer/rooms');
+      const res = await fetch(buildApiUrl('/api/multiplayer/rooms'));
       if (!res.ok) return [];
       const data = (await res.json()) as { rooms?: MpPublicRoomSummary[] };
       return Array.isArray(data.rooms) ? data.rooms : [];

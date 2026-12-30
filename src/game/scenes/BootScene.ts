@@ -19,7 +19,8 @@ export class BootScene extends Phaser.Scene {
     // Generate all procedural sprite textures with neon canvas bloom glow
     SpriteFactory.generateAllTextures(this);
 
-    // Transition to WelcomeScene
-    this.scene.start('WelcomeScene');
+    const targetScene = (this.registry.get('initialSceneKey') as string | undefined) || 'WelcomeScene';
+    this.registry.set('bootReady', true);
+    this.scene.start(targetScene);
   }
 }

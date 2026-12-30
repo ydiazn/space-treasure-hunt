@@ -1,8 +1,55 @@
-import React, { useState, useEffect } from 'react';
-import { Play, Sparkles, Shield, Eye, Zap, Crosshair, Award, Info, Rocket, Gamepad2, ChevronRight, Activity, Grid, Swords, GraduationCap, Target, Box, Flag, Crown, Trophy, Wifi } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Play,
+  Sparkles,
+  Shield,
+  Eye,
+  Zap,
+  Crosshair,
+  Award,
+  Info,
+  Rocket,
+  Gamepad2,
+  ChevronRight,
+  Activity,
+  Grid,
+  Swords,
+  GraduationCap,
+  Target,
+  Box,
+  Flag,
+  Crown,
+  Trophy,
+  Wifi,
+  Star,
+  Clock,
+  Search,
+  Gauge,
+  Edit3,
+  Check,
+  Cloud,
+  LogOut,
+  RefreshCw,
+} from 'lucide-react';
 import { GameConfig } from '../game/config/GameConfig';
 import { TutorialGameId, TutorialModeManager } from '../game/systems/TutorialModeManager';
+import { AchievementManager } from '../game/systems/AchievementManager';
 import { DeviceType } from '../hooks/useResponsiveDevice';
+import {
+  AVATAR_OPTIONS,
+  getGameRecordSummary,
+  HubUserProfile,
+  loadHubProfile,
+  toggleFavoriteGame,
+  updateHubIdentity,
+} from '../game/performance/HubProfileStore';
+import {
+  PerformanceManager,
+  QualityPreference,
+  QualityProfile,
+} from '../game/performance/PerformanceManager';
+import { PWACatalogInstallBanner } from './PWAControls';
+import { accountSyncService, AccountSyncSnapshot } from '../services/accountSync';
 
 export interface GameCatalogItem {
   id: string;
@@ -491,6 +538,7 @@ export const CATALOG_GAMES: GameCatalogItem[] = [
 interface GamesCatalogProps {
   onSelectGame: (sceneKey: string) => void;
   onOpenMultiplayer?: (sceneKey: string) => void;
+  onOpenDownloadPage?: () => void;
   activeSceneKey?: string;
   deviceType?: DeviceType;
 }
@@ -498,17 +546,112 @@ interface GamesCatalogProps {
 export const GamesCatalog: React.FC<GamesCatalogProps> = ({
   onSelectGame,
   onOpenMultiplayer,
+  onOpenDownloadPage,
   activeSceneKey,
   deviceType = 'desktop',
 }) => {
   const [selectedGameDetail, setSelectedGameDetail] = useState<GameCatalogItem | null>(null);
   const [, setTutorialTick] = useState(0);
+  const [profile, setProfile] = useState<HubUserProfile>(() => loadHubProfile());
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [draftName, setDraftName] = useState(profile.playerName);
+  const [draftAvatar, setDraftAvatar] = useState(profile.avatarEmoji);
+  const [filterMode, setFilterMode] = useState<'ALL' | 'FAVORITES' | 'RECENT'>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [qualityProfile, setQualityProfile] = useState<QualityProfile>(() =>
+    PerformanceManager.getProfile()
+  );
+  const [accountSnap, setAccountSnap] = useState<AccountSyncSnapshot>(() =>
+    accountSyncService.getSnapshot()
+  );
+  const [showAccountPanel, setShowAccountPanel] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
 
   useEffect(() => {
     const onTutorialChange = () => setTutorialTick((t) => t + 1);
+    const onAccountSynced = () => {
+      setProfile(loadHubProfile());
+      setTutorialTick((t) => t + 1);
+    };
+    const unsubQuality = PerformanceManager.subscribe(setQualityProfile);
+    const unsubAccount = accountSyncService.subscribe(setAccountSnap);
     window.addEventListener('tutorial-mode-changed', onTutorialChange);
-    return () => window.removeEventListener('tutorial-mode-changed', onTutorialChange);
+    window.addEventListener('arcade-hub-account-synced', onAccountSynced);
+    return () => {
+      unsubQuality();
+      unsubAccount();
+      window.removeEventListener('tutorial-mode-changed', onTutorialChange);
+      window.removeEventListener('arcade-hub-account-synced', onAccountSynced);
+    };
   }, []);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res =
+      authMode === 'register'
+        ? await accountSyncService.register(authUsername, authPassword)
+        : await accountSyncService.login(authUsername, authPassword);
+    if (res.ok) {
+      setAuthPassword('');
+      setShowAccountPanel(false);
+      setProfile(loadHubProfile());
+    }
+  };
+
+  const { unlockedCount, totalAchievements } = useMemo(
+    () => ({
+      unlockedCount: AchievementManager.getUnlockedCount(),
+      totalAchievements: AchievementManager.getTotalCount(),
+    }),
+    [profile.totalSessions]
+  );
+
+  const recordSummaries = useMemo(() => {
+    const map: Record<string, string | null> = {};
+    for (const game of CATALOG_GAMES) {
+      map[game.tutorialGameId] = getGameRecordSummary(game.tutorialGameId);
+    }
+    return map;
+  }, [profile.totalSessions, activeSceneKey]);
+
+  const recentGames = useMemo(() => {
+    return profile.recent
+      .map((entry) => CATALOG_GAMES.find((g) => g.sceneKey === entry.sceneKey))
+      .filter((g): g is GameCatalogItem => Boolean(g))
+      .slice(0, 5);
+  }, [profile.recent]);
+
+  const filteredGames = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return CATALOG_GAMES.filter((game) => {
+      if (filterMode === 'FAVORITES' && !profile.favorites.includes(game.id)) return false;
+      if (filterMode === 'RECENT' && !profile.recent.some((r) => r.sceneKey === game.sceneKey)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        game.title.toLowerCase().includes(q) ||
+        game.genre.toLowerCase().includes(q) ||
+        game.subtitle.toLowerCase().includes(q)
+      );
+    });
+  }, [filterMode, profile.favorites, profile.recent, searchQuery]);
+
+  const handleSaveProfile = () => {
+    const updated = updateHubIdentity(draftName, draftAvatar);
+    setProfile(updated);
+    setEditingProfile(false);
+  };
+
+  const handleToggleFavorite = (gameId: string) => {
+    setProfile(toggleFavoriteGame(gameId));
+  };
+
+  const handleSelectQuality = (pref: QualityPreference) => {
+    PerformanceManager.setPreference(pref);
+  };
 
   const gridColsClass =
     deviceType === 'phone'
@@ -519,33 +662,336 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Catalog Title Banner */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 sm:gap-4 p-3.5 sm:p-5 rounded-2xl bg-gradient-to-r from-blue-950/40 via-slate-900 to-indigo-950/40 border border-blue-900/30">
-        <div>
-          <div className="flex items-center space-x-2 text-blue-400 text-xs font-bold uppercase tracking-wider mb-1">
-            <Sparkles className="w-4 h-4" />
-            <span>Catálogo de Terapias Activas</span>
+      {/* Arcade Hub Profile, Global Stats & Adaptive Quality Panel */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
+        {/* Player Profile & Global Stats */}
+        <div className="lg:col-span-2 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-blue-950/50 via-slate-900 to-indigo-950/40 border border-blue-900/40 flex flex-col justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-slate-950 border border-blue-500/40 flex items-center justify-center text-2xl shadow-inner shrink-0">
+                {profile.avatarEmoji}
+              </div>
+              <div>
+                <div className="flex items-center gap-2 text-blue-400 text-[11px] font-bold uppercase tracking-wider">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Perfil Arcade Hub</span>
+                </div>
+                {editingProfile ? (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                    <input
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      maxLength={20}
+                      className="px-2.5 py-1 rounded-lg bg-slate-950 border border-blue-500/50 text-xs font-bold text-white w-36"
+                    />
+                    <div className="flex items-center gap-1">
+                      {AVATAR_OPTIONS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => setDraftAvatar(em)}
+                          className={`w-7 h-7 rounded-lg text-sm border transition ${
+                            draftAvatar === em
+                              ? 'bg-blue-600/30 border-blue-400'
+                              : 'bg-slate-950 border-slate-800 hover:border-slate-600'
+                          }`}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveProfile}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Guardar</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <h2 className="text-base sm:text-xl font-bold text-slate-100">
+                      {profile.playerName}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftName(profile.playerName);
+                        setDraftAvatar(profile.avatarEmoji);
+                        setEditingProfile(true);
+                      }}
+                      className="p-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-slate-400 hover:text-slate-100 transition"
+                      title="Editar perfil de jugador"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {accountSnap.authenticated && accountSnap.account ? (
+                <div className="flex items-center gap-1.5 bg-emerald-950/60 px-2.5 py-1.5 rounded-xl border border-emerald-500/40 text-xs">
+                  <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="text-emerald-200 font-bold">@{accountSnap.account.username}</span>
+                  <button
+                    type="button"
+                    onClick={() => void accountSyncService.syncNow()}
+                    disabled={accountSnap.syncing}
+                    title="Sincronizar progreso con el servidor"
+                    className="p-1 rounded-md hover:bg-emerald-900/60 text-emerald-300 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${accountSnap.syncing ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => accountSyncService.logout()}
+                    title="Cerrar sesión de cuenta sincronizada"
+                    className="p-1 rounded-md hover:bg-slate-800 text-slate-400 hover:text-rose-300 cursor-pointer"
+                  >
+                    <LogOut className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    accountSyncService.clearError();
+                    setShowAccountPanel((prev) => !prev);
+                  }}
+                  className="flex items-center gap-1.5 bg-cyan-600/20 hover:bg-cyan-600/30 px-3 py-1.5 rounded-xl border border-cyan-400/45 text-xs font-bold text-cyan-200 transition cursor-pointer"
+                  title="Sincroniza tu cuenta y partidas entre Web y la App Android"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>Cuenta Web ↔ App</span>
+                </button>
+              )}
+
+              <div className="flex items-center space-x-2 bg-slate-950/80 px-3 py-1.5 rounded-xl border border-slate-800 text-xs shrink-0">
+                <Eye className="w-4 h-4 text-emerald-400" />
+                <span className="text-slate-300">
+                  Contraste Sano: <strong className="text-emerald-400 font-mono">{GameConfig.clinical.fellowEyeContrast}%</strong>
+                </span>
+              </div>
+            </div>
           </div>
-          <h2 className="text-base sm:text-xl font-bold text-slate-100">
-            Videojuegos Dicópticos de Tratamiento Binocular
-          </h2>
-          <p className="hidden sm:block text-xs text-slate-400 mt-1 max-w-2xl">
-            Cada juego aplica estimulación separada por canal visual: el ojo ambliope recibe blancos críticos con 100% de luminancia mientras el ojo dominante recibe elementos secundarios atenuados para reeducar la corteza visual y eliminar la supresión interocular.
-          </p>
+
+          {showAccountPanel && !accountSnap.authenticated && (
+            <form
+              onSubmit={handleAuthSubmit}
+              className="rounded-xl bg-slate-950/90 border border-cyan-500/35 p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode('login')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      authMode === 'login'
+                        ? 'bg-cyan-600 text-white'
+                        : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Iniciar sesión
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode('register')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      authMode === 'register'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Crear cuenta
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Comparte logros y partidas entre el navegador y el APK Android
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                  placeholder="Usuario (ej. jugador1)"
+                  required
+                  minLength={3}
+                  maxLength={24}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                />
+                <input
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="Contraseña"
+                  required
+                  minLength={4}
+                  maxLength={64}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={accountSnap.syncing}
+                  className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {accountSnap.syncing
+                    ? 'Sincronizando...'
+                    : authMode === 'register'
+                    ? 'Crear y guardar nube'
+                    : 'Entrar y sincronizar'}
+                </button>
+              </div>
+              {accountSnap.error && (
+                <p className="text-[11px] text-rose-300 font-semibold">{accountSnap.error}</p>
+              )}
+            </form>
+          )}
+
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 pt-2 border-t border-slate-800/80 text-center sm:text-left">
+            <div className="px-3 py-2 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Logros</div>
+              <div className="text-sm sm:text-base font-extrabold text-amber-300 tabular-nums mt-0.5">
+                {unlockedCount} / {totalAchievements}
+              </div>
+            </div>
+            <div className="px-3 py-2 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Partidas</div>
+              <div className="text-sm sm:text-base font-extrabold text-cyan-300 tabular-nums mt-0.5">
+                {profile.totalSessions}
+              </div>
+            </div>
+            <div className="px-3 py-2 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Favoritos</div>
+              <div className="text-sm sm:text-base font-extrabold text-emerald-300 tabular-nums mt-0.5">
+                {profile.favorites.length} / {CATALOG_GAMES.length}
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center space-x-2 bg-slate-950/80 px-3 py-1.5 rounded-xl border border-slate-800 text-xs shrink-0">
-          <Eye className="w-4 h-4 text-emerald-400" />
-          <span className="text-slate-300">
-            Contraste Sano: <strong className="text-emerald-400 font-mono">{GameConfig.clinical.fellowEyeContrast}%</strong>
+        {/* Graphics Quality Control Card (HIGH / MEDIUM / LOW / AUTO) */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-3">
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-cyan-300">
+                <Gauge className="w-4 h-4" />
+                <span>Rendimiento Gráfico</span>
+              </span>
+              <span className="text-[11px] font-mono text-slate-400">
+                {qualityProfile.targetFps} FPS · {qualityProfile.maxDpr}x
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+              Ajusta la calidad global para todos los juegos sin perder mecánicas ni detalle esencial.
+            </p>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {(
+              [
+                { id: 'AUTO', label: 'Auto' },
+                { id: 'HIGH', label: 'Alta' },
+                { id: 'MEDIUM', label: 'Media' },
+                { id: 'LOW', label: 'Baja' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleSelectQuality(opt.id)}
+                className={`py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                  qualityProfile.preference === opt.id
+                    ? 'bg-cyan-600 text-white border-cyan-400 shadow-md shadow-cyan-950'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Download App CTA -> opens dedicated /descargar page */}
+      <PWACatalogInstallBanner onOpenDownloadPage={onOpenDownloadPage} />
+
+      {/* Recent Games Quick Strip */}
+      {recentGames.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 shrink-0 mr-1">
+            <Clock className="w-3.5 h-3.5 text-blue-400" />
+            <span>Recientes:</span>
           </span>
+          {recentGames.map((rg) => (
+            <button
+              key={rg.id}
+              type="button"
+              onClick={() => onSelectGame(rg.sceneKey)}
+              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-blue-500/50 text-xs font-semibold text-slate-200 flex items-center gap-2 shrink-0 transition cursor-pointer"
+            >
+              <Play className="w-3 h-3 text-emerald-400 fill-current" />
+              <span>{rg.title.split(':')[0]}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Filter Tabs & Search Bar */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+        <div className="flex items-center gap-1.5">
+          {(
+            [
+              { id: 'ALL', label: `Todos (${CATALOG_GAMES.length})` },
+              { id: 'FAVORITES', label: `Favoritos (${profile.favorites.length})` },
+              { id: 'RECENT', label: `Recientes (${recentGames.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilterMode(tab.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                filterMode === tab.id
+                  ? 'bg-blue-600 text-white border-blue-400'
+                  : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative sm:w-64">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Buscar juego o género..."
+            className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-slate-900 border border-slate-800 focus:border-blue-500/60 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Limpiar búsqueda"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100 text-xs px-1 cursor-pointer"
+            >
+              ×
+            </button>
+          )}
         </div>
       </div>
 
       {/* Games Grid */}
       <div className={`grid ${gridColsClass}`}>
-        {CATALOG_GAMES.map((game) => {
+        {filteredGames.map((game) => {
           const isCurrentActive = activeSceneKey === game.sceneKey;
+          const isFavorite = profile.favorites.includes(game.id);
+          const recordSummary = recordSummaries[game.tutorialGameId];
 
           // Theme button colors matching each game's aesthetic
           const buttonThemeClass =
@@ -587,78 +1033,107 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
                   : 'border-slate-800 hover:border-blue-500/50 shadow-lg hover:shadow-2xl hover:shadow-blue-950/30'
               }`}
             >
-              {/* Card Top / Header */}
-              <div className="p-6 space-y-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex items-center space-x-3">
-                    <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 shadow-inner group-hover:scale-110 transition-transform">
-                      {game.icon}
-                    </div>
-                    <div>
-                      <div className="flex items-center space-x-2">
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${game.badgeColor}`}>
-                          {game.era}
-                        </span>
-                        <span className="text-slate-500 text-xs">•</span>
-                        <span className="text-xs text-slate-400">{game.genre}</span>
-                      </div>
-                      <h3 className="text-lg font-bold text-slate-100 group-hover:text-blue-400 transition-colors mt-0.5">
-                        {game.title}
-                      </h3>
-                    </div>
+              {/* Visual Game Thumbnail Banner */}
+              <div className="relative h-24 px-5 flex items-center justify-between border-b border-slate-800/80 bg-gradient-to-r from-slate-950/80 via-slate-900/50 to-slate-950/80 overflow-hidden">
+                <div className="absolute -right-6 -bottom-6 opacity-15 scale-[2.6] pointer-events-none">
+                  {game.icon}
+                </div>
+                <div className="flex items-center gap-3 z-10 min-w-0">
+                  <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-700/80 shadow-lg group-hover:scale-110 transition-transform shrink-0">
+                    {game.icon}
                   </div>
-
-                  <span className="text-xs px-2.5 py-1 rounded-lg bg-slate-950/70 border border-slate-800 text-slate-300 font-medium">
+                  <div className="min-w-0">
+                    <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-md border ${game.badgeColor}`}>
+                      {game.era}
+                    </span>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-100 group-hover:text-blue-400 transition-colors mt-0.5 truncate">
+                      {game.title}
+                    </h3>
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1.5 z-10 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleFavorite(game.id);
+                    }}
+                    title={isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+                    className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                      isFavorite
+                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                        : 'bg-slate-950/80 border-slate-800 text-slate-500 hover:text-amber-300'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+                  </button>
+                  <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-950/80 border border-slate-800 text-slate-300 font-medium">
                     {game.difficulty}
                   </span>
+                </div>
+              </div>
+
+              {/* Card Body */}
+              <div className={`${deviceType === 'phone' ? 'p-3.5 space-y-2.5' : 'p-5 space-y-3.5'} flex-1`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-400 font-medium">{game.genre}</span>
+                  {recordSummary && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] font-semibold">
+                      <Award className="w-3 h-3 text-amber-400" />
+                      <span>{recordSummary}</span>
+                    </span>
+                  )}
                 </div>
 
                 <p className="text-xs text-slate-300 leading-relaxed">
                   {game.tagline}
                 </p>
 
-                {/* Clinical Focus List */}
-                <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Crosshair className="w-3.5 h-3.5 text-blue-400" />
-                    <span>Objetivo Terapéutico Principal:</span>
-                  </span>
-                  <ul className="space-y-1 text-xs text-slate-300 pl-1">
-                    {game.clinicalFocus.map((focus, idx) => (
-                      <li key={idx} className="flex items-start space-x-2">
-                        <span className="text-blue-400 font-bold">•</span>
-                        <span>{focus}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                {/* Clinical Focus & Dichoptic Channels (Expanded on Tablet/Desktop; accessible in Detalles modal on Phones to keep cards clean) */}
+                {deviceType !== 'phone' && (
+                  <>
+                    <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <Crosshair className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Objetivo Terapéutico Principal:</span>
+                      </span>
+                      <ul className="space-y-1 text-xs text-slate-300 pl-1">
+                        {game.clinicalFocus.map((focus, idx) => (
+                          <li key={idx} className="flex items-start space-x-2">
+                            <span className="text-blue-400 font-bold">•</span>
+                            <span>{focus}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
 
-                {/* Dichoptic Channel Presentation Summary */}
-                <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800/90 text-xs space-y-1.5 font-sans">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
-                    <span>División de Canales Ópticos:</span>
-                  </div>
-                  <div className="text-[11px] text-slate-300 space-y-0.5">
-                    <div>
-                      <strong className="text-red-400">Ojo Ambliope:</strong> {game.visualChannels.amblyopic}
+                    <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800/90 text-xs space-y-1.5 font-sans">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
+                        <span>División de Canales Ópticos:</span>
+                      </div>
+                      <div className="text-[11px] text-slate-300 space-y-0.5">
+                        <div>
+                          <strong className="text-red-400">Ojo Ambliope:</strong> {game.visualChannels.amblyopic}
+                        </div>
+                        <div>
+                          <strong className="text-cyan-400">Ojo Sano (Atenuado):</strong> {game.visualChannels.fellow}
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <strong className="text-cyan-400">Ojo Sano (Atenuado):</strong> {game.visualChannels.fellow}
-                    </div>
-                  </div>
-                </div>
+                  </>
+                )}
               </div>
 
               {/* Card Actions Footer */}
-              <div className="p-4 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <div className={`${deviceType === 'phone' ? 'p-3' : 'p-4'} bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2`}>
+                <div className="flex items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       setSelectedGameDetail(game);
                     }}
-                    className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 bg-slate-900 hover:bg-slate-800 border border-slate-800 transition flex items-center space-x-1.5"
+                    className="min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-slate-100 bg-slate-900 hover:bg-slate-800 border border-slate-800 transition flex items-center space-x-1.5"
                   >
                     <Info className="w-3.5 h-3.5 text-slate-400" />
                     <span>Detalles</span>
@@ -671,7 +1146,7 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
                       TutorialModeManager.toggle(game.tutorialGameId);
                     }}
                     title="Activa o desactiva la superposición de controles básicos al iniciar el Nivel 1"
-                    className={`px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center space-x-1.5 ${
+                    className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center space-x-1.5 ${
                       TutorialModeManager.isEnabled(game.tutorialGameId)
                         ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/50 hover:bg-emerald-900/70'
                         : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
@@ -679,12 +1154,16 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
                   >
                     <GraduationCap className="w-3.5 h-3.5" />
                     <span>
-                      Tutorial: {TutorialModeManager.isEnabled(game.tutorialGameId) ? 'ON ✓' : 'OFF'}
+                      {deviceType === 'phone'
+                        ? TutorialModeManager.isEnabled(game.tutorialGameId)
+                          ? 'Guía ON'
+                          : 'Guía OFF'
+                        : `Tutorial: ${TutorialModeManager.isEnabled(game.tutorialGameId) ? 'ON ✓' : 'OFF'}`}
                     </span>
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end">
                   {onOpenMultiplayer && (
                     <button
                       type="button"
@@ -693,7 +1172,7 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
                         onOpenMultiplayer(game.sceneKey);
                       }}
                       title="Crear o unirse a sala multijugador por WiFi o datos móviles"
-                      className="px-3 py-2.5 rounded-xl text-xs font-bold bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 transition flex items-center gap-1.5"
+                      className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 transition flex items-center gap-1.5"
                     >
                       <Wifi className="w-3.5 h-3.5 text-cyan-400" />
                       <span>Sala</span>
@@ -706,7 +1185,7 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
                       e.stopPropagation();
                       onSelectGame(game.sceneKey);
                     }}
-                    className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center space-x-2 shadow-lg group-hover:scale-105 ${buttonThemeClass}`}
+                    className={`min-h-[44px] flex-1 sm:flex-initial justify-center px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center space-x-2 shadow-lg group-hover:scale-105 ${buttonThemeClass}`}
                   >
                     <Play className="w-4 h-4 fill-current" />
                     <span>Jugar Ahora</span>
@@ -731,31 +1210,37 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
         </span>
       </div>
 
-      {/* Game Details Modal */}
+      {/* Game Details Modal (Scrollable on small mobile screens) */}
       {selectedGameDetail && (
-        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-5 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center space-x-3">
-                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+        <div
+          className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setSelectedGameDetail(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[86dvh] flex flex-col p-5 sm:p-6 space-y-4 shadow-2xl overflow-hidden safe-pb"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3 shrink-0">
+              <div className="flex items-center space-x-3 min-w-0">
+                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 shrink-0">
                   {selectedGameDetail.icon}
                 </div>
-                <div>
-                  <h3 className="font-bold text-slate-100 text-base">
+                <div className="min-w-0">
+                  <h3 className="font-bold text-slate-100 text-base truncate">
                     {selectedGameDetail.title}
                   </h3>
-                  <p className="text-xs text-slate-400">{selectedGameDetail.genre}</p>
+                  <p className="text-xs text-slate-400 truncate">{selectedGameDetail.genre}</p>
                 </div>
               </div>
               <button
                 onClick={() => setSelectedGameDetail(null)}
-                className="text-slate-400 hover:text-slate-200 text-sm px-2.5 py-1 rounded-lg bg-slate-800"
+                className="min-w-[40px] min-h-[40px] text-slate-300 hover:text-white text-sm rounded-xl bg-slate-800 flex items-center justify-center shrink-0"
               >
                 ✕
               </button>
             </div>
 
-            <div className="space-y-4 text-xs">
+            <div className="space-y-4 text-xs overflow-y-auto flex-1 pr-1">
               <div>
                 <h4 className="font-semibold text-slate-300 uppercase tracking-wider text-[11px] mb-1.5">
                   Protocolo y Recomendación Clínica
@@ -763,6 +1248,16 @@ export const GamesCatalog: React.FC<GamesCatalogProps> = ({
                 <p className="text-slate-400 leading-relaxed">
                   Duración sugerida: <strong className="text-slate-200">{selectedGameDetail.recommendedSession}</strong>. Ajuste el contraste del ojo dominante progresivamente según el paciente demuestre fusión estable sin fatiga ocular.
                 </p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1">
+                <div className="text-[11px] font-semibold text-slate-400">Canales Ópticos</div>
+                <div>
+                  <strong className="text-red-400">Ojo Ambliope:</strong> {selectedGameDetail.visualChannels.amblyopic}
+                </div>
+                <div>
+                  <strong className="text-cyan-400">Ojo Sano:</strong> {selectedGameDetail.visualChannels.fellow}
+                </div>
               </div>
 
               <div>

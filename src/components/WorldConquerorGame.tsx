@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { PerformanceManager } from '../game/performance/PerformanceManager';
 import {
   AlertTriangle,
   Anchor,
@@ -57,6 +58,8 @@ import { AchievementManager } from '../game/systems/AchievementManager';
 import { SoundSystem } from '../game/systems/SoundSystem';
 import { TutorialModeManager } from '../game/systems/TutorialModeManager';
 import { multiplayerClient } from '../services/multiplayerClient';
+import { useResponsiveDevice } from '../hooks/useResponsiveDevice';
+import { ExpandableSheet } from './ui/ResponsiveGameUI';
 import {
   WC_AIR_OPS,
   WC_CAMPAIGNS,
@@ -772,6 +775,11 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
   onToggleFullscreen,
   onExitToCatalog,
 }) => {
+  const { isPhone, isShortLandscape } = useResponsiveDevice();
+  const isCompactWc = isPhone || isShortLandscape;
+  const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
+  const [mobileTitleMenuToolsOpen, setMobileTitleMenuToolsOpen] = useState(false);
+
   const bootOnlineWc = multiplayerClient.isInActiveMatch('world_conqueror');
   const initialSaveRef = useRef<WcSavedMatchPayload | null | undefined>(undefined);
   if (initialSaveRef.current === undefined) {
@@ -2784,10 +2792,11 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
           return;
         }
 
-        // Crisp adaptive DPR: up to 1.25 in Eco, up to 2.0 (Retina-sharp) in HD
+        // Crisp adaptive DPR governed by PerformanceManager (HIGH / MEDIUM / LOW)
+        const qProfile = PerformanceManager.getProfile();
         const dpr = isLowPower
-          ? Math.min(window.devicePixelRatio || 1, 1.25)
-          : Math.min(window.devicePixelRatio || 1, 2);
+          ? Math.min(1, qProfile.maxDpr)
+          : Math.min(window.devicePixelRatio || 1, qProfile.maxDpr);
         const w = Math.max(320, host.clientWidth);
         const h = Math.max(320, host.clientHeight);
         const targetW = Math.round(w * dpr);
@@ -5906,158 +5915,303 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
     return (
       <div
         className={`w-full flex flex-col bg-gradient-to-b from-[#071c33] via-[#071324] to-[#040a14] text-slate-100 select-none overflow-y-auto ${
-          isFullscreen ? 'h-screen p-5 sm:p-7' : 'min-h-[650px] rounded-xl p-4 sm:p-6'
+          isFullscreen ? 'h-screen p-3 sm:p-7' : 'min-h-[540px] sm:min-h-[650px] rounded-xl p-3 sm:p-6'
         }`}
       >
-        <div
-          ref={titleMenuTopRef}
-          className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-sky-400/20"
-        >
-          <div className="flex items-center gap-3.5">
-            {onExitToCatalog && (
-              <button
-                type="button"
-                onClick={onExitToCatalog}
-                className="px-3 py-2 rounded-xl bg-[#0c1b33] hover:bg-[#152e54] border border-sky-300/35 text-xs font-black text-sky-200 flex items-center gap-1.5 shadow transition"
-                title="Volver al Catálogo Principal"
-              >
-                <ArrowLeft className="w-4 h-4 text-amber-300" />
-                <span>Catálogo</span>
-              </button>
-            )}
-            <CommanderPortraitSvg
-              generalId="patton"
-              accentHex="#f59e0b"
-              showYear
-              className="w-14 h-14"
-            />
-            <div>
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="text-xl sm:text-2xl font-black tracking-tight text-slate-50 uppercase">
-                  World Conqueror: Iron Front
-                </h2>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 tabular-nums">
-                  ★ {totalStars} / {maxStars}
-                </span>
+        {isCompactWc ? (
+          <div
+            ref={titleMenuTopRef}
+            className="flex flex-col gap-2.5 pb-3 border-b border-sky-400/20"
+          >
+            {/* Row 1: Catalog + Title/Stars + Medals */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {onExitToCatalog && (
+                  <button
+                    type="button"
+                    onClick={onExitToCatalog}
+                    className="touch-btn min-h-[42px] px-2.5 py-2 rounded-xl bg-[#0c1b33] hover:bg-[#152e54] border border-sky-300/35 text-xs font-black text-sky-200 flex items-center gap-1 shadow shrink-0"
+                    title="Volver al Catálogo Principal"
+                  >
+                    <ArrowLeft className="w-4 h-4 text-amber-300" />
+                    <span className="hidden xs:inline">Catálogo</span>
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <h2 className="text-sm font-black tracking-tight text-slate-50 uppercase truncate leading-tight">
+                    World Conqueror
+                  </h2>
+                  <span className="inline-block text-[10px] font-bold text-amber-300 tabular-nums">
+                    ★ {totalStars}/{maxStars} · 6 Épocas
+                  </span>
+                </div>
               </div>
-              <p className="text-xs text-sky-200/75 mt-0.5">
-                Conquista Mundial en 6 épocas históricas (1939, 1942, 1950, 1960, 1990 y 2026) con fronteras, banderas y territorios de cada año
-              </p>
-            </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Persistent Currency Balance Pill */}
-            <button
-              type="button"
-              onClick={() => setMenuSection('generals')}
-              className="px-3 py-1.5 rounded-lg bg-gradient-to-b from-amber-950/85 to-[#0a1628] hover:from-amber-900/75 hover:to-[#112340] border border-amber-400/55 text-xs font-black text-amber-200 flex items-center gap-1.5 shadow transition tabular-nums"
-              title="Divisa del Cuartel: gana Medallas en batalla para comprar generales"
-            >
-              <WcCurrencyMedalIcon className="w-4 h-4" />
-              <span className="text-amber-300 text-sm font-black">
-                {(record.medals ?? WC_STARTING_MEDALS).toLocaleString()}
-              </span>
-              <span className="text-amber-200/80 text-[11px] font-bold">Medallas</span>
-            </button>
-
-            <div className="flex items-center bg-[#0a1628] border border-sky-300/25 rounded-lg p-1 text-xs font-bold">
               <button
                 type="button"
-                onClick={() => setDifficulty('normal')}
-                className={`px-3 py-1.5 rounded-md transition ${
-                  difficulty === 'normal'
-                    ? 'bg-sky-600 text-white shadow'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
+                onClick={() => setMenuSection('generals')}
+                className="touch-btn min-h-[42px] px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-amber-950/85 to-[#0a1628] border border-amber-400/55 text-xs font-black text-amber-200 flex items-center gap-1.5 shadow shrink-0 tabular-nums"
+                title="Divisa del Cuartel: Medallas"
               >
-                Normal
-              </button>
-              <button
-                type="button"
-                onClick={() => setDifficulty('veteran')}
-                className={`px-3 py-1.5 rounded-md transition ${
-                  difficulty === 'veteran'
-                    ? 'bg-rose-600 text-white shadow'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Veterano
+                <WcCurrencyMedalIcon className="w-4 h-4 shrink-0" />
+                <span className="text-amber-300 font-black">
+                  {(record.medals ?? WC_STARTING_MEDALS).toLocaleString()}
+                </span>
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowGeneralStatsPanel(true)}
-              className="px-3 py-1.5 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-amber-400/50 text-xs font-black text-amber-200 flex items-center gap-1.5 shadow transition tabular-nums"
-              title="Abrir panel de Estadísticas y Progreso de Generales"
-            >
-              <Users className="w-3.5 h-3.5 text-amber-300" />
-              <span>
-                Estadísticas ({getUnlockedGenerals(record).size}/
-                {Object.keys(WC_GENERALS).length})
-              </span>
-            </button>
+            {/* Row 2: Difficulty Switch + Options Sheet Trigger */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex-1 grid grid-cols-2 bg-[#0a1628] border border-sky-300/25 rounded-xl p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setDifficulty('normal')}
+                  className={`touch-btn min-h-[38px] px-2.5 py-1.5 rounded-lg transition ${
+                    difficulty === 'normal'
+                      ? 'bg-sky-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Normal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDifficulty('veteran')}
+                  className={`touch-btn min-h-[38px] px-2.5 py-1.5 rounded-lg transition ${
+                    difficulty === 'veteran'
+                      ? 'bg-rose-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Veterano
+                </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setShowWeatherTutorialModal(true)}
-              className="px-3 py-1.5 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-cyan-400/45 text-xs font-black text-cyan-200 flex items-center gap-1.5 shadow transition"
-              title="Abrir Tutorial Animado sobre Clima Dinámico"
-            >
-              <Snowflake className="w-3.5 h-3.5 text-sky-300" />
-              <span>Clima y Tutorial</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('open-clinical-settings'))}
-              className="p-2 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-sky-300/25 text-emerald-300"
-              title="Ajustar Contraste Dicóptico"
-            >
-              <Sliders className="w-4 h-4" />
-            </button>
-
-            {onToggleFullscreen && (
               <button
                 type="button"
-                onClick={onToggleFullscreen}
-                className="px-3 py-2 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-sky-300/25 text-xs font-bold text-slate-100 flex items-center gap-1.5"
-                title="Pantalla Completa"
+                onClick={() => setMobileTitleMenuToolsOpen(true)}
+                className="touch-btn min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0c1b33] hover:bg-[#13294b] border border-sky-300/35 text-xs font-black text-sky-100 flex items-center gap-1.5 shadow shrink-0"
               >
-                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-                <span className="hidden sm:inline">{isFullscreen ? 'Salir' : 'Pantalla Completa'}</span>
+                <Sliders className="w-4 h-4 text-sky-300" />
+                <span>Opciones</span>
               </button>
-            )}
+            </div>
+
+            <ExpandableSheet
+              open={mobileTitleMenuToolsOpen}
+              onClose={() => setMobileTitleMenuToolsOpen(false)}
+              title="Cuartel y Opciones"
+              subtitle="Estadísticas, tutorial climático y pantalla"
+            >
+              <div className="grid grid-cols-1 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileTitleMenuToolsOpen(false);
+                    setShowGeneralStatsPanel(true);
+                  }}
+                  className="touch-btn w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0c1b33] hover:bg-[#13294b] border border-amber-400/50 text-xs font-black text-amber-200 flex items-center justify-between gap-2 tabular-nums"
+                >
+                  <span className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-amber-300" />
+                    Estadísticas de Generales
+                  </span>
+                  <span className="text-amber-300">
+                    {getUnlockedGenerals(record).size}/{Object.keys(WC_GENERALS).length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileTitleMenuToolsOpen(false);
+                    setShowWeatherTutorialModal(true);
+                  }}
+                  className="touch-btn w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0c1b33] hover:bg-[#13294b] border border-cyan-400/45 text-xs font-black text-cyan-200 flex items-center gap-2"
+                >
+                  <Snowflake className="w-4 h-4 text-sky-300" />
+                  <span>Clima Dinámico y Tutorial</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileTitleMenuToolsOpen(false);
+                    window.dispatchEvent(new CustomEvent('open-clinical-settings'));
+                  }}
+                  className="touch-btn w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0c1b33] hover:bg-[#13294b] border border-emerald-400/40 text-xs font-black text-emerald-200 flex items-center gap-2"
+                >
+                  <Sliders className="w-4 h-4 text-emerald-300" />
+                  <span>Contraste Dicóptico</span>
+                </button>
+
+                {onToggleFullscreen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileTitleMenuToolsOpen(false);
+                      onToggleFullscreen();
+                    }}
+                    className="touch-btn w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0c1b33] hover:bg-[#13294b] border border-sky-300/35 text-xs font-black text-slate-100 flex items-center gap-2"
+                  >
+                    {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                    <span>{isFullscreen ? 'Salir de Pantalla Completa' : 'Pantalla Completa'}</span>
+                  </button>
+                )}
+              </div>
+            </ExpandableSheet>
           </div>
-        </div>
+        ) : (
+          <div
+            ref={titleMenuTopRef}
+            className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-sky-400/20"
+          >
+            <div className="flex items-center gap-3.5">
+              {onExitToCatalog && (
+                <button
+                  type="button"
+                  onClick={onExitToCatalog}
+                  className="px-3 py-2 rounded-xl bg-[#0c1b33] hover:bg-[#152e54] border border-sky-300/35 text-xs font-black text-sky-200 flex items-center gap-1.5 shadow transition"
+                  title="Volver al Catálogo Principal"
+                >
+                  <ArrowLeft className="w-4 h-4 text-amber-300" />
+                  <span>Catálogo</span>
+                </button>
+              )}
+              <CommanderPortraitSvg
+                generalId="patton"
+                accentHex="#f59e0b"
+                showYear
+                className="w-14 h-14"
+              />
+              <div>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h2 className="text-xl sm:text-2xl font-black tracking-tight text-slate-50 uppercase">
+                    World Conqueror: Iron Front
+                  </h2>
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 tabular-nums">
+                    ★ {totalStars} / {maxStars}
+                  </span>
+                </div>
+                <p className="text-xs text-sky-200/75 mt-0.5">
+                  Conquista Mundial en 6 épocas históricas (1939, 1942, 1950, 1960, 1990 y 2026) con fronteras, banderas y territorios de cada año
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Persistent Currency Balance Pill */}
+              <button
+                type="button"
+                onClick={() => setMenuSection('generals')}
+                className="px-3 py-1.5 rounded-lg bg-gradient-to-b from-amber-950/85 to-[#0a1628] hover:from-amber-900/75 hover:to-[#112340] border border-amber-400/55 text-xs font-black text-amber-200 flex items-center gap-1.5 shadow transition tabular-nums"
+                title="Divisa del Cuartel: gana Medallas en batalla para comprar generales"
+              >
+                <WcCurrencyMedalIcon className="w-4 h-4" />
+                <span className="text-amber-300 text-sm font-black">
+                  {(record.medals ?? WC_STARTING_MEDALS).toLocaleString()}
+                </span>
+                <span className="text-amber-200/80 text-[11px] font-bold">Medallas</span>
+              </button>
+
+              <div className="flex items-center bg-[#0a1628] border border-sky-300/25 rounded-lg p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setDifficulty('normal')}
+                  className={`px-3 py-1.5 rounded-md transition ${
+                    difficulty === 'normal'
+                      ? 'bg-sky-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Normal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDifficulty('veteran')}
+                  className={`px-3 py-1.5 rounded-md transition ${
+                    difficulty === 'veteran'
+                      ? 'bg-rose-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Veterano
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowGeneralStatsPanel(true)}
+                className="px-3 py-1.5 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-amber-400/50 text-xs font-black text-amber-200 flex items-center gap-1.5 shadow transition tabular-nums"
+                title="Abrir panel de Estadísticas y Progreso de Generales"
+              >
+                <Users className="w-3.5 h-3.5 text-amber-300" />
+                <span>
+                  Estadísticas ({getUnlockedGenerals(record).size}/
+                  {Object.keys(WC_GENERALS).length})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowWeatherTutorialModal(true)}
+                className="px-3 py-1.5 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-cyan-400/45 text-xs font-black text-cyan-200 flex items-center gap-1.5 shadow transition"
+                title="Abrir Tutorial Animado sobre Clima Dinámico"
+              >
+                <Snowflake className="w-3.5 h-3.5 text-sky-300" />
+                <span>Clima y Tutorial</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('open-clinical-settings'))}
+                className="p-2 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-sky-300/25 text-emerald-300"
+                title="Ajustar Contraste Dicóptico"
+              >
+                <Sliders className="w-4 h-4" />
+              </button>
+
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="px-3 py-2 rounded-lg bg-[#0c1b33] hover:bg-[#13294b] border border-sky-300/25 text-xs font-bold text-slate-100 flex items-center gap-1.5"
+                  title="Pantalla Completa"
+                >
+                  {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                  <span className="hidden sm:inline">{isFullscreen ? 'Salir' : 'Pantalla Completa'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* PRIMARY MAIN MENU SECTION NAVIGATION: WAR ROOM vs GENERALS SHOP */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#050d1a] border border-sky-300/25 shadow-inner">
+        <div className="mt-3 sm:mt-4 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#050d1a] border border-sky-300/25 shadow-inner">
             <button
               type="button"
               onClick={() => setMenuSection('warroom')}
-              className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-wider flex items-center gap-2 transition ${
+              className={`touch-btn min-h-[42px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-lg text-[11px] sm:text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 sm:gap-2 transition ${
                 menuSection === 'warroom'
                   ? 'bg-gradient-to-b from-sky-500 to-sky-600 text-white shadow'
                   : 'text-slate-300 hover:text-white hover:bg-sky-900/35'
               }`}
             >
-              <Globe className="w-4 h-4" />
-              <span>Conquista Mundial y Teatros</span>
+              <Globe className="w-4 h-4 shrink-0" />
+              <span className="truncate">{isCompactWc ? 'Conquista' : 'Conquista Mundial y Teatros'}</span>
             </button>
             <button
               type="button"
               onClick={() => setMenuSection('generals')}
-              className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-wider flex items-center gap-2 transition tabular-nums ${
+              className={`touch-btn min-h-[42px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-lg text-[11px] sm:text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 sm:gap-2 transition tabular-nums ${
                 menuSection === 'generals'
                   ? 'bg-gradient-to-b from-amber-400 to-amber-500 text-slate-950 shadow'
                   : 'text-amber-200 hover:text-amber-100 hover:bg-amber-500/15'
               }`}
             >
-              <Users className="w-4 h-4" />
-              <span>
+              <Users className="w-4 h-4 shrink-0" />
+              <span className="truncate">
                 Generales ({getUnlockedGenerals(record).size}/{Object.keys(WC_GENERALS).length})
               </span>
             </button>
@@ -6065,7 +6219,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
 
           {menuSection === 'generals' && (
             <div className="text-xs text-slate-300 flex items-center gap-2 tabular-nums">
-              <WcCurrencyMedalIcon className="w-4 h-4" />
+              <WcCurrencyMedalIcon className="w-4 h-4 shrink-0" />
               <span>
                 Recluta a cualquiera de los <strong>70 generales históricos</strong> con tus Medallas ganadas en combate.
               </span>
@@ -7389,247 +7543,521 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         />
       </div>
 
-      {/* 2. TOP FLOATING METALLIC WAR-ROOM HUD BAR (Exact Screenshot Silhouette!) */}
-      <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex flex-wrap items-start justify-between gap-2 p-2">
-        {/* Top-Left: Main Menu Button + Commander Portrait + Enemy/Allied Strength Bars */}
-        <div className="pointer-events-auto flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#0f2039]/96 to-[#081224]/96 border border-sky-300/30 shadow-xl">
-          <button
-            type="button"
-            onClick={handleReturnToMainMenu}
-            className="px-2.5 py-2 rounded-lg bg-gradient-to-b from-amber-500/25 to-amber-600/15 hover:from-amber-500/40 hover:to-amber-500/25 border border-amber-400/70 text-amber-200 hover:text-white text-xs font-black flex items-center gap-1.5 shadow-md shrink-0 transition"
-            title="Guardar automáticamente y regresar al Menú Principal del juego"
-          >
-            <ArrowLeft className="w-4 h-4 text-amber-300 shrink-0" />
-            <span>Menú Principal</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleReturnToMainMenu}
-            className="w-11 h-11 rounded-lg overflow-hidden shadow shrink-0 relative group"
-            title="Guardar y Volver al Menú Principal (Tu partida no se perderá)"
-          >
-            {selectedUnit?.generalId ? (
-              <CommanderPortraitSvg
-                generalId={selectedUnit.generalId}
-                accentHex={WC_GENERALS[selectedUnit.generalId].accentHex}
-                className="w-11 h-11"
-              />
-            ) : (
-              <div className="w-11 h-11 rounded-lg overflow-hidden border border-amber-400/70">
-                <TopHudCommanderEmblemSvg />
-              </div>
-            )}
-            <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+      {/* 2. TOP FLOATING METALLIC WAR-ROOM HUD BAR */}
+      {isCompactWc ? (
+        <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-1.5 px-2 pt-[max(0.4rem,env(safe-area-inset-top))]">
+          {/* Compact Left: Menu + Turn */}
+          <div className="pointer-events-auto flex items-center gap-1.5 px-2 py-1 rounded-xl bg-gradient-to-b from-[#0f2039]/96 to-[#081224]/96 border border-sky-300/35 shadow-lg">
+            <button
+              type="button"
+              onClick={handleReturnToMainMenu}
+              className="touch-btn w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/65 text-amber-200 flex items-center justify-center shrink-0 active:scale-95"
+              title="Guardar y volver al Menú Principal"
+              aria-label="Menú Principal"
+            >
               <ArrowLeft className="w-4 h-4 text-amber-300" />
-            </div>
-          </button>
-
-          {/* Enemy Force Bar */}
-          <div className="min-w-[105px] sm:min-w-[126px]">
-            <div className="flex items-center justify-between text-[10.5px] font-bold leading-none mb-1">
-              <span className="text-slate-100 truncate max-w-[92px]">{sim.campaign.enemyNation}</span>
-              <span className="text-rose-300 tabular-nums">{enemyPct}%</span>
-            </div>
-            <div className="h-2.5 w-full rounded-sm bg-slate-950 border border-slate-700/80 overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-rose-700 via-rose-500 to-rose-400 transition-all duration-300"
-                style={{ width: `${enemyPct}%` }}
-              />
+            </button>
+            <div className="flex items-center gap-1 text-[11px] tabular-nums pr-0.5">
+              <Calendar className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <strong className="text-amber-400 font-black">{sim.turn}</strong>
+              <span className="text-slate-400 text-[10px]">/{sim.campaign.maxTurns}</span>
+              {sim.phase === 'enemy' && (
+                <span className="text-[9px] font-black text-rose-400 uppercase">IA</span>
+              )}
             </div>
           </div>
 
-          {/* Allied Emblem Circle + Player Force Bar */}
-          <div className="flex items-center gap-2 pl-2 border-l border-sky-300/20">
-            <div className="w-7 h-7 rounded-full bg-gradient-to-b from-blue-600 to-blue-900 border-2 border-sky-200 flex items-center justify-center text-white shadow shrink-0">
-              <Star className="w-4 h-4 fill-white" />
-            </div>
+          {/* Compact Center: Gold & Oil Resources (tap opens full War-Room Sheet) */}
+          <button
+            type="button"
+            onClick={() => setMobileStatusOpen(true)}
+            className="pointer-events-auto touch-btn flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#0f2039]/96 to-[#081224]/96 border border-sky-300/35 shadow-lg text-[11px] tabular-nums min-w-0 active:scale-95"
+            title="Abrir recursos, fuerzas y estado de campaña"
+          >
+            <span className="flex items-center gap-1 text-slate-50 font-black">
+              <span className="w-2.5 h-2 rounded-xs bg-gradient-to-b from-yellow-300 to-amber-500 border border-yellow-200 inline-block" />
+              {sim.playerRes.gold}
+            </span>
+            <span className="flex items-center gap-1 text-slate-50 font-black">
+              <span className="w-2 h-2.5 rounded-xs bg-gradient-to-b from-orange-400 to-red-700 border border-orange-300/80 inline-block" />
+              {sim.playerRes.oil}
+            </span>
+            {sim.campaign.isWorldConquest ? (
+              <span className="text-[10px] font-black text-emerald-300">
+                {allyCountriesCount}A/<span className="text-rose-400">{enemyCountriesCount}E</span>
+              </span>
+            ) : (
+              <span className="flex items-center gap-0.5 text-cyan-200 font-black">
+                <Star className="w-3 h-3 text-cyan-300 fill-cyan-300" />
+                {capturedObjectives}/{objectiveCities.length}
+              </span>
+            )}
+          </button>
+
+          {/* Compact Right: Mando / Estado Drawer Button */}
+          <button
+            type="button"
+            onClick={() => setMobileStatusOpen(true)}
+            className="pointer-events-auto touch-btn relative h-9 px-2.5 rounded-xl bg-gradient-to-b from-[#163156]/96 to-[#0b1b33]/96 border border-sky-300/45 text-sky-100 text-[11px] font-black flex items-center gap-1.5 shadow-lg active:scale-95 shrink-0"
+            title="Abrir Centro de Mando y Recursos"
+          >
+            <Sliders className="w-3.5 h-3.5 text-sky-300" />
+            <span>Mando</span>
+            {(availableTechCount > 0 || readyUnitsCount > 0) && (
+              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+            )}
+          </button>
+        </div>
+      ) : (
+        <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex flex-wrap items-start justify-between gap-2 p-2">
+          {/* Top-Left: Main Menu Button + Commander Portrait + Enemy/Allied Strength Bars */}
+          <div className="pointer-events-auto flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#0f2039]/96 to-[#081224]/96 border border-sky-300/30 shadow-xl">
+            <button
+              type="button"
+              onClick={handleReturnToMainMenu}
+              className="px-2.5 py-2 rounded-lg bg-gradient-to-b from-amber-500/25 to-amber-600/15 hover:from-amber-500/40 hover:to-amber-500/25 border border-amber-400/70 text-amber-200 hover:text-white text-xs font-black flex items-center gap-1.5 shadow-md shrink-0 transition"
+              title="Guardar automáticamente y regresar al Menú Principal del juego"
+            >
+              <ArrowLeft className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Menú Principal</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleReturnToMainMenu}
+              className="w-11 h-11 rounded-lg overflow-hidden shadow shrink-0 relative group"
+              title="Guardar y Volver al Menú Principal (Tu partida no se perderá)"
+            >
+              {selectedUnit?.generalId ? (
+                <CommanderPortraitSvg
+                  generalId={selectedUnit.generalId}
+                  accentHex={WC_GENERALS[selectedUnit.generalId].accentHex}
+                  className="w-11 h-11"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-lg overflow-hidden border border-amber-400/70">
+                  <TopHudCommanderEmblemSvg />
+                </div>
+              )}
+              <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                <ArrowLeft className="w-4 h-4 text-amber-300" />
+              </div>
+            </button>
+
+            {/* Enemy Force Bar */}
             <div className="min-w-[105px] sm:min-w-[126px]">
               <div className="flex items-center justify-between text-[10.5px] font-bold leading-none mb-1">
-                <span className="text-slate-100 truncate max-w-[92px]">{sim.campaign.playerNation}</span>
-                <span className="text-sky-300 tabular-nums">{playerPct}%</span>
+                <span className="text-slate-100 truncate max-w-[92px]">{sim.campaign.enemyNation}</span>
+                <span className="text-rose-300 tabular-nums">{enemyPct}%</span>
               </div>
               <div className="h-2.5 w-full rounded-sm bg-slate-950 border border-slate-700/80 overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-sky-600 via-cyan-400 to-sky-300 transition-all duration-300"
-                  style={{ width: `${playerPct}%` }}
+                  className="h-full bg-gradient-to-r from-rose-700 via-rose-500 to-rose-400 transition-all duration-300"
+                  style={{ width: `${enemyPct}%` }}
                 />
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* Top-Right: Turn Counter + Gold / Industry / Tech / Objectives + Settings */}
-        <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#0f2039]/96 to-[#081224]/96 border border-sky-300/30 shadow-xl text-xs tabular-nums">
-          {/* Turn Pill */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-sky-300/20">
-            <Calendar className="w-3.5 h-3.5 text-sky-300" />
-            <span className="text-slate-300 font-semibold">Turno</span>
-            <strong className="text-amber-400 text-sm font-black">{sim.turn}</strong>
-            <span className="text-slate-400 font-bold">/ {sim.campaign.maxTurns}</span>
-            {sim.phase === 'enemy' && (
-              <span className="ml-1 text-[10px] font-black text-rose-400 uppercase">IA</span>
-            )}
-          </div>
-
-          {/* Dynamic Weather Interactive Pill (Opens Animated Weather Tutorial) */}
-          <button
-            type="button"
-            onClick={() => setShowWeatherTutorialModal(true)}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 hover:bg-[#0d2240] border transition"
-            style={{
-              borderColor: `${WC_WEATHER[sim.weather].badgeColorHex}66`,
-              color: WC_WEATHER[sim.weather].badgeColorHex,
-            }}
-            title={`${WC_WEATHER[sim.weather].name}: ${WC_WEATHER[sim.weather].summary} | Pronóstico siguiente: ${WC_WEATHER[sim.weatherForecast].name}. Clic para ver tutorial animado.`}
-          >
-            {sim.weather === 'blizzard' && <Snowflake className="w-3.5 h-3.5" />}
-            {sim.weather === 'storm' && <CloudLightning className="w-3.5 h-3.5" />}
-            {sim.weather === 'drought' && <Sun className="w-3.5 h-3.5" />}
-            {sim.weather === 'clear' && <Wind className="w-3.5 h-3.5" />}
-            <span className="font-black text-[11px]">{WC_WEATHER[sim.weather].shortName}</span>
-            <span className="text-[10px] text-slate-400 hidden xl:inline">
-              → {WC_WEATHER[sim.weatherForecast].shortName}
-            </span>
-          </button>
-
-          {/* Gold Bullion */}
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-amber-400/25"
-            title={`Oro: ${sim.playerRes.gold} (+${playerIncome.gold} por turno)`}
-          >
-            <span className="w-3.5 h-2.5 rounded-sm bg-gradient-to-b from-yellow-300 to-amber-500 border border-yellow-200 inline-block shadow-sm" />
-            <strong className="text-slate-50 font-black">{sim.playerRes.gold}</strong>
-            <span className="text-[10px] text-emerald-400 hidden xl:inline">+{playerIncome.gold}</span>
+            {/* Allied Emblem Circle + Player Force Bar */}
+            <div className="flex items-center gap-2 pl-2 border-l border-sky-300/20">
+              <div className="w-7 h-7 rounded-full bg-gradient-to-b from-blue-600 to-blue-900 border-2 border-sky-200 flex items-center justify-center text-white shadow shrink-0">
+                <Star className="w-4 h-4 fill-white" />
+              </div>
+              <div className="min-w-[105px] sm:min-w-[126px]">
+                <div className="flex items-center justify-between text-[10.5px] font-bold leading-none mb-1">
+                  <span className="text-slate-100 truncate max-w-[92px]">{sim.campaign.playerNation}</span>
+                  <span className="text-sky-300 tabular-nums">{playerPct}%</span>
+                </div>
+                <div className="h-2.5 w-full rounded-sm bg-slate-950 border border-slate-700/80 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-sky-600 via-cyan-400 to-sky-300 transition-all duration-300"
+                    style={{ width: `${playerPct}%` }}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
 
-          {/* Oil (Petróleo — exclusively from captured Bases Petroleras) */}
-          <button
-            type="button"
-            onClick={() => {
-              setListTab('oil');
-              setActiveDrawer('list');
-            }}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 hover:bg-[#191220] border transition ${
-              playerOilBasesCount === 0
-                ? 'border-orange-500/75 text-orange-200'
-                : 'border-rose-400/35 text-slate-50'
-            }`}
-            title={
-              playerOilBasesCount > 0
-                ? `Petróleo: ${sim.playerRes.oil} (+${playerIncome.oil}/turno de ${playerOilBasesCount} ${
-                    playerOilBasesCount === 1 ? 'Base Petrolera' : 'Bases Petroleras'
-                  }). Clic para ver Bases Petroleras.`
-                : `Petróleo: ${sim.playerRes.oil} (+0/turno). ¡Captura Bases Petroleras en el mapa para producir petróleo!`
-            }
-          >
-            <span className="w-2.5 h-3.5 rounded-xs bg-gradient-to-b from-orange-400 via-red-600 to-red-900 border border-orange-300/80 inline-block shadow-sm" />
-            <strong className="text-slate-50 font-black">{sim.playerRes.oil}</strong>
-            <span
-              className={`text-[10px] font-bold ${
-                playerIncome.oil > 0 ? 'text-orange-300' : 'text-rose-400'
-              }`}
+          {/* Top-Right: Turn Counter + Gold / Industry / Tech / Objectives + Settings */}
+          <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap px-2.5 py-1.5 rounded-xl bg-gradient-to-b from-[#0f2039]/96 to-[#081224]/96 border border-sky-300/30 shadow-xl text-xs tabular-nums">
+            {/* Turn Pill */}
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-sky-300/20">
+              <Calendar className="w-3.5 h-3.5 text-sky-300" />
+              <span className="text-slate-300 font-semibold">Turno</span>
+              <strong className="text-amber-400 text-sm font-black">{sim.turn}</strong>
+              <span className="text-slate-400 font-bold">/ {sim.campaign.maxTurns}</span>
+              {sim.phase === 'enemy' && (
+                <span className="ml-1 text-[10px] font-black text-rose-400 uppercase">IA</span>
+              )}
+            </div>
+
+            {/* Dynamic Weather Interactive Pill (Opens Animated Weather Tutorial) */}
+            <button
+              type="button"
+              onClick={() => setShowWeatherTutorialModal(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 hover:bg-[#0d2240] border transition"
+              style={{
+                borderColor: `${WC_WEATHER[sim.weather].badgeColorHex}66`,
+                color: WC_WEATHER[sim.weather].badgeColorHex,
+              }}
+              title={`${WC_WEATHER[sim.weather].name}: ${WC_WEATHER[sim.weather].summary} | Pronóstico siguiente: ${WC_WEATHER[sim.weatherForecast].name}. Clic para ver tutorial animado.`}
             >
-              +{playerIncome.oil}
-            </span>
-          </button>
+              {sim.weather === 'blizzard' && <Snowflake className="w-3.5 h-3.5" />}
+              {sim.weather === 'storm' && <CloudLightning className="w-3.5 h-3.5" />}
+              {sim.weather === 'drought' && <Sun className="w-3.5 h-3.5" />}
+              {sim.weather === 'clear' && <Wind className="w-3.5 h-3.5" />}
+              <span className="font-black text-[11px]">{WC_WEATHER[sim.weather].shortName}</span>
+              <span className="text-[10px] text-slate-400 hidden xl:inline">
+                → {WC_WEATHER[sim.weatherForecast].shortName}
+              </span>
+            </button>
 
-          {/* Industry */}
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-slate-400/25"
-            title={`Industria: ${sim.playerRes.industry} (+${playerIncome.industry} por turno)`}
-          >
-            <Factory className="w-3.5 h-3.5 text-amber-300/90" />
-            <strong className="text-slate-50 font-black">{sim.playerRes.industry}</strong>
-            <span className="text-[10px] text-emerald-400 hidden xl:inline">
-              +{playerIncome.industry}
-            </span>
-          </div>
+            {/* Gold Bullion */}
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-amber-400/25"
+              title={`Oro: ${sim.playerRes.gold} (+${playerIncome.gold} por turno)`}
+            >
+              <span className="w-3.5 h-2.5 rounded-sm bg-gradient-to-b from-yellow-300 to-amber-500 border border-yellow-200 inline-block shadow-sm" />
+              <strong className="text-slate-50 font-black">{sim.playerRes.gold}</strong>
+              <span className="text-[10px] text-emerald-400 hidden xl:inline">+{playerIncome.gold}</span>
+            </div>
 
-          {/* Tech Gear */}
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-sky-300/25"
-            title={`Tecnología: ${sim.playerRes.tech} (+${playerIncome.tech} por turno)`}
-          >
-            <Settings className="w-3.5 h-3.5 text-cyan-300" />
-            <strong className="text-slate-50 font-black">{sim.playerRes.tech}</strong>
-          </div>
-
-          {/* Objectives Star / Diplomacy & Coalition Counter */}
-          {sim.campaign.isWorldConquest ? (
+            {/* Oil (Petróleo — exclusively from captured Bases Petroleras) */}
             <button
               type="button"
               onClick={() => {
-                setListTab('countries');
+                setListTab('oil');
                 setActiveDrawer('list');
               }}
-              className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 hover:bg-[#0d2240] border border-amber-400/45 transition"
-              title="Abrir Diplomacia Mundial (Aliados, Enemigos y Neutrales)"
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 hover:bg-[#191220] border transition ${
+                playerOilBasesCount === 0
+                  ? 'border-orange-500/75 text-orange-200'
+                  : 'border-rose-400/35 text-slate-50'
+              }`}
+              title={
+                playerOilBasesCount > 0
+                  ? `Petróleo: ${sim.playerRes.oil} (+${playerIncome.oil}/turno de ${playerOilBasesCount} ${
+                      playerOilBasesCount === 1 ? 'Base Petrolera' : 'Bases Petroleras'
+                    }). Clic para ver Bases Petroleras.`
+                  : `Petróleo: ${sim.playerRes.oil} (+0/turno). ¡Captura Bases Petroleras en el mapa para producir petróleo!`
+              }
             >
-              <Globe className="w-3.5 h-3.5 text-amber-300" />
-              <span className="text-emerald-300 font-black" title="Países Aliados">
-                {allyCountriesCount}A
-              </span>
-              <span className="text-slate-600">/</span>
-              <span className="text-rose-400 font-black" title="Países Enemigos">
-                {enemyCountriesCount}E
+              <span className="w-2.5 h-3.5 rounded-xs bg-gradient-to-b from-orange-400 via-red-600 to-red-900 border border-orange-300/80 inline-block shadow-sm" />
+              <strong className="text-slate-50 font-black">{sim.playerRes.oil}</strong>
+              <span
+                className={`text-[10px] font-bold ${
+                  playerIncome.oil > 0 ? 'text-orange-300' : 'text-rose-400'
+                }`}
+              >
+                +{playerIncome.oil}
               </span>
             </button>
-          ) : (
+
+            {/* Industry */}
             <div
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-cyan-400/30"
-              title="Ciudades objetivo capturadas (★)"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-slate-400/25"
+              title={`Industria: ${sim.playerRes.industry} (+${playerIncome.industry} por turno)`}
             >
-              <Star className="w-3.5 h-3.5 text-cyan-300 fill-cyan-300" />
-              <strong className="text-cyan-200 font-black">
-                {capturedObjectives}/{objectiveCities.length}
-              </strong>
+              <Factory className="w-3.5 h-3.5 text-amber-300/90" />
+              <strong className="text-slate-50 font-black">{sim.playerRes.industry}</strong>
+              <span className="text-[10px] text-emerald-400 hidden xl:inline">
+                +{playerIncome.industry}
+              </span>
             </div>
-          )}
 
-          {/* Performance Mode Toggle (Eco / HD) + Clinical Contrast + Fullscreen buttons */}
-          <button
-            type="button"
-            onClick={handleToggleGraphicsMode}
-            className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap transition ${
-              effectiveLowPower
-                ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-200'
-                : 'bg-[#142947] hover:bg-[#1c3a63] border-sky-300/30 text-sky-200'
-            }`}
-            title={
-              effectiveLowPower
-                ? 'Modo Rendimiento activo (30 FPS, baja resolución y efectos ligeros). Clic para cambiar a Alta Calidad.'
-                : 'Modo Alta Calidad activo (60 FPS, detalles completos). Clic para activar Modo Rendimiento en PC/teléfono de baja gama.'
-            }
-          >
-            <Zap className="w-3 h-3 shrink-0" />
-            <span>{effectiveLowPower ? 'Eco' : 'HD'}</span>
-          </button>
+            {/* Tech Gear */}
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-sky-300/25"
+              title={`Tecnología: ${sim.playerRes.tech} (+${playerIncome.tech} por turno)`}
+            >
+              <Settings className="w-3.5 h-3.5 text-cyan-300" />
+              <strong className="text-slate-50 font-black">{sim.playerRes.tech}</strong>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent('open-clinical-settings'))}
-            className="p-1.5 rounded-lg bg-[#142947] hover:bg-[#1c3a63] border border-sky-300/30 text-sky-200"
-            title="Configuración de Contraste Dicóptico"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-          </button>
+            {/* Objectives Star / Diplomacy & Coalition Counter */}
+            {sim.campaign.isWorldConquest ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setListTab('countries');
+                  setActiveDrawer('list');
+                }}
+                className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 hover:bg-[#0d2240] border border-amber-400/45 transition"
+                title="Abrir Diplomacia Mundial (Aliados, Enemigos y Neutrales)"
+              >
+                <Globe className="w-3.5 h-3.5 text-amber-300" />
+                <span className="text-emerald-300 font-black" title="Países Aliados">
+                  {allyCountriesCount}A
+                </span>
+                <span className="text-slate-600">/</span>
+                <span className="text-rose-400 font-black" title="Países Enemigos">
+                  {enemyCountriesCount}E
+                </span>
+              </button>
+            ) : (
+              <div
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#050d1a]/90 border border-cyan-400/30"
+                title="Ciudades objetivo capturadas (★)"
+              >
+                <Star className="w-3.5 h-3.5 text-cyan-300 fill-cyan-300" />
+                <strong className="text-cyan-200 font-black">
+                  {capturedObjectives}/{objectiveCities.length}
+                </strong>
+              </div>
+            )}
 
-          {onToggleFullscreen && (
+            {/* Performance Mode Toggle (Eco / HD) + Clinical Contrast + Fullscreen buttons */}
             <button
               type="button"
-              onClick={onToggleFullscreen}
-              className="p-1.5 rounded-lg bg-[#142947] hover:bg-[#1c3a63] border border-sky-300/30 text-slate-100"
-              title={isFullscreen ? 'Salir de Pantalla Completa' : 'Pantalla Completa'}
+              onClick={handleToggleGraphicsMode}
+              className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap transition ${
+                effectiveLowPower
+                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-200'
+                  : 'bg-[#142947] hover:bg-[#1c3a63] border-sky-300/30 text-sky-200'
+              }`}
+              title={
+                effectiveLowPower
+                  ? 'Modo Rendimiento activo (30 FPS, baja resolución y efectos ligeros). Clic para cambiar a Alta Calidad.'
+                  : 'Modo Alta Calidad activo (60 FPS, detalles completos). Clic para activar Modo Rendimiento en PC/teléfono de baja gama.'
+              }
             >
-              {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+              <Zap className="w-3 h-3 shrink-0" />
+              <span>{effectiveLowPower ? 'Eco' : 'HD'}</span>
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('open-clinical-settings'))}
+              className="p-1.5 rounded-lg bg-[#142947] hover:bg-[#1c3a63] border border-sky-300/30 text-sky-200"
+              title="Configuración de Contraste Dicóptico"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </button>
+
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                className="p-1.5 rounded-lg bg-[#142947] hover:bg-[#1c3a63] border border-sky-300/30 text-slate-100"
+                title={isFullscreen ? 'Salir de Pantalla Completa' : 'Pantalla Completa'}
+              >
+                {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* MOBILE EXPANDABLE WAR-ROOM COMMAND & STATUS SHEET */}
+      <ExpandableSheet
+        open={mobileStatusOpen}
+        onClose={() => setMobileStatusOpen(false)}
+        title="Estado y Alto Mando"
+        subtitle={`${sim.campaign.playerNation} vs ${sim.campaign.enemyNation} · Turno ${sim.turn}/${sim.campaign.maxTurns}`}
+      >
+        <div className="space-y-4">
+          {/* Force Balance Bars */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-sky-400/30">
+              <div className="flex items-center justify-between text-[11px] font-bold mb-1">
+                <span className="text-slate-100 truncate">{sim.campaign.playerNation}</span>
+                <span className="text-sky-300 tabular-nums">{playerPct}%</span>
+              </div>
+              <div className="h-2 w-full rounded bg-slate-950 overflow-hidden">
+                <div className="h-full bg-gradient-to-r from-sky-600 to-cyan-300" style={{ width: `${playerPct}%` }} />
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-rose-400/30">
+              <div className="flex items-center justify-between text-[11px] font-bold mb-1">
+                <span className="text-slate-100 truncate">{sim.campaign.enemyNation}</span>
+                <span className="text-rose-300 tabular-nums">{enemyPct}%</span>
+              </div>
+              <div className="h-2 w-full rounded bg-slate-950 overflow-hidden">
+                <div className="h-full bg-gradient-to-r from-rose-700 to-rose-400" style={{ width: `${enemyPct}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {/* Full Resources Grid */}
+          <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-amber-400/25 flex items-center justify-between">
+              <span className="text-slate-300 font-semibold">Oro</span>
+              <span className="font-black text-amber-300">
+                {sim.playerRes.gold} <span className="text-[10px] text-emerald-400">+{playerIncome.gold}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileStatusOpen(false);
+                setListTab('oil');
+                setActiveDrawer('list');
+              }}
+              className="p-2.5 rounded-xl bg-slate-900/80 border border-orange-400/30 flex items-center justify-between text-left"
+            >
+              <span className="text-slate-300 font-semibold">Petróleo</span>
+              <span className="font-black text-orange-300">
+                {sim.playerRes.oil} <span className="text-[10px]">+{playerIncome.oil}</span>
+              </span>
+            </button>
+            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-600/40 flex items-center justify-between">
+              <span className="text-slate-300 font-semibold">Industria</span>
+              <span className="font-black text-slate-100">
+                {sim.playerRes.industry} <span className="text-[10px] text-emerald-400">+{playerIncome.industry}</span>
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-900/80 border border-cyan-400/25 flex items-center justify-between">
+              <span className="text-slate-300 font-semibold">Tecnología</span>
+              <span className="font-black text-cyan-300">
+                {sim.playerRes.tech} <span className="text-[10px] text-emerald-400">+{playerIncome.tech}</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Tactical Drawers Grid (Replaces Left Vertical Rail on Phones) */}
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+              Paneles de Mando
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  setActiveDrawer('list');
+                }}
+                className="touch-btn min-h-[48px] rounded-xl bg-slate-800/90 border border-sky-400/35 text-slate-100 text-xs font-bold flex flex-col items-center justify-center gap-1 relative"
+              >
+                <List className="w-4 h-4 text-sky-300" />
+                <span>Lista</span>
+                {readyUnitsCount > 0 && (
+                  <span className="absolute top-1 right-1 px-1.5 rounded-full bg-emerald-500 text-slate-950 text-[9px] font-black">
+                    {readyUnitsCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  setActiveDrawer('tech');
+                }}
+                className="touch-btn min-h-[48px] rounded-xl bg-slate-800/90 border border-cyan-400/35 text-slate-100 text-xs font-bold flex flex-col items-center justify-center gap-1 relative"
+              >
+                <FlaskConical className="w-4 h-4 text-cyan-300" />
+                <span>Tecnología</span>
+                {availableTechCount > 0 && (
+                  <span className="absolute top-1 right-1 px-1.5 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black">
+                    {availableTechCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  setActiveDrawer('generals');
+                }}
+                className="touch-btn min-h-[48px] rounded-xl bg-slate-800/90 border border-amber-400/35 text-slate-100 text-xs font-bold flex flex-col items-center justify-center gap-1"
+              >
+                <UserCheck className="w-4 h-4 text-amber-300" />
+                <span>Generales</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  setSeenHistoryCount(sim.battleLog.length);
+                  setActiveDrawer('history');
+                }}
+                className="touch-btn min-h-[48px] rounded-xl bg-slate-800/90 border border-rose-400/35 text-slate-100 text-xs font-bold flex flex-col items-center justify-center gap-1"
+              >
+                <ScrollText className="w-4 h-4 text-rose-300" />
+                <span>Historial</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  setShowWeatherTutorialModal(true);
+                }}
+                className="touch-btn min-h-[48px] rounded-xl bg-slate-800/90 border border-slate-600 text-slate-100 text-xs font-bold flex flex-col items-center justify-center gap-1"
+              >
+                <Wind className="w-4 h-4 text-sky-300" />
+                <span>{WC_WEATHER[sim.weather].shortName}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  setShowTutorialModal(true);
+                }}
+                className="touch-btn min-h-[48px] rounded-xl bg-slate-800/90 border border-slate-600 text-slate-100 text-xs font-bold flex flex-col items-center justify-center gap-1"
+              >
+                <Info className="w-4 h-4 text-sky-200" />
+                <span>Guía</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Display & Graphics Utilities */}
+          <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+            {sim.campaign.isWorldConquest && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  setListTab('countries');
+                  setActiveDrawer('list');
+                }}
+                className="touch-btn flex-1 min-h-[42px] px-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <Globe className="w-4 h-4" />
+                Diplomacia
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleToggleGraphicsMode}
+              className="touch-btn flex-1 min-h-[42px] px-3 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              <Zap className="w-4 h-4 text-emerald-300" />
+              {effectiveLowPower ? 'Modo Eco' : 'Modo HD'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileStatusOpen(false);
+                window.dispatchEvent(new CustomEvent('open-clinical-settings'));
+              }}
+              className="touch-btn flex-1 min-h-[42px] px-3 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              <Sliders className="w-4 h-4 text-sky-300" />
+              Contraste
+            </button>
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileStatusOpen(false);
+                  onToggleFullscreen();
+                }}
+                className="touch-btn flex-1 min-h-[42px] px-3 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                {isFullscreen ? 'Salir' : 'Pantalla'}
+              </button>
+            )}
+          </div>
+        </div>
+      </ExpandableSheet>
 
       {/* FLOATING STATUS TICKER / COMBAT PREVIEW (Below Top Bar) */}
-      <div className="pointer-events-none absolute top-[62px] left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-lg px-2">
+      <div
+        className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 px-2 ${
+          isCompactWc ? 'top-[48px] max-w-[94vw]' : 'top-[62px] max-w-lg'
+        }`}
+      >
         {sim.activeAirOp ? (
           <div
             className={`pointer-events-auto flex items-center gap-2 bg-[#0a1628]/95 border px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xl ${
@@ -7676,7 +8104,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
             </button>
           </div>
         ) : combatPreview ? (
-          <div className="bg-[#091325]/95 border border-rose-400/75 px-3.5 py-1.5 rounded-xl text-xs shadow-2xl tabular-nums flex items-center gap-3">
+          <div className="bg-[#091325]/95 border border-rose-400/75 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs shadow-2xl tabular-nums flex items-center gap-2.5 flex-wrap justify-center">
             <span className="font-black text-rose-300 flex items-center gap-1">
               <Crosshair className="w-3.5 h-3.5" />
               {combatPreview.targetName}
@@ -7704,12 +8132,12 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
             </span>
           </div>
         ) : (
-          <div className="bg-[#071326]/92 border border-sky-300/20 px-3 py-1 rounded-lg text-[11px] text-sky-100/90 text-center truncate max-w-md">
+          <div className="bg-[#071326]/92 border border-sky-300/20 px-2.5 py-0.5 sm:py-1 rounded-lg text-[10px] sm:text-[11px] text-sky-100/90 text-center truncate max-w-[90vw] sm:max-w-md">
             {sim.statusBanner}
           </div>
         )}
 
-        {sim.campaign.isWorldConquest && (
+        {sim.campaign.isWorldConquest && !isCompactWc && (
           <div className="pointer-events-auto">
             <WorldConquerorHudTimelineBar
               activeEraYear={activeRunEraYear}
@@ -7720,99 +8148,101 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         )}
       </div>
 
-      {/* 3. LEFT VERTICAL TACTICAL RAIL (Menú, Info, Lista, Tecnología, General) */}
-      <div className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
-        <button
-          type="button"
-          onClick={handleReturnToMainMenu}
-          className="w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-black bg-gradient-to-b from-amber-600/90 to-amber-800/95 hover:from-amber-500 hover:to-amber-700 border border-amber-300/80 text-amber-50 shadow-xl transition"
-          title="Guardar partida y volver al Menú Principal"
-        >
-          <ArrowLeft className="w-5 h-5 text-amber-200" />
-          <span>Menú</span>
-        </button>
+      {/* 3. LEFT VERTICAL TACTICAL RAIL (Desktop/Tablet — moved to Mando sheet on phones) */}
+      {!isCompactWc && (
+        <div className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={handleReturnToMainMenu}
+            className="w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-black bg-gradient-to-b from-amber-600/90 to-amber-800/95 hover:from-amber-500 hover:to-amber-700 border border-amber-300/80 text-amber-50 shadow-xl transition"
+            title="Guardar partida y volver al Menú Principal"
+          >
+            <ArrowLeft className="w-5 h-5 text-amber-200" />
+            <span>Menú</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setShowTutorialModal(true)}
-          className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${metallicBtnClass}`}
-        >
-          <Info className="w-5 h-5 text-sky-200" />
-          <span>Info</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setShowTutorialModal(true)}
+            className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${metallicBtnClass}`}
+          >
+            <Info className="w-5 h-5 text-sky-200" />
+            <span>Info</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveDrawer(activeDrawer === 'list' ? 'none' : 'list')}
-          className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold relative ${
-            activeDrawer === 'list'
-              ? 'bg-sky-600/95 border border-sky-200 text-white shadow-lg'
-              : metallicBtnClass
-          }`}
-        >
-          <List className="w-5 h-5" />
-          <span>Lista</span>
-          {readyUnitsCount > 0 && (
-            <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-emerald-500 text-slate-950 text-[9px] font-black tabular-nums">
-              {readyUnitsCount}
-            </span>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveDrawer(activeDrawer === 'list' ? 'none' : 'list')}
+            className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold relative ${
+              activeDrawer === 'list'
+                ? 'bg-sky-600/95 border border-sky-200 text-white shadow-lg'
+                : metallicBtnClass
+            }`}
+          >
+            <List className="w-5 h-5" />
+            <span>Lista</span>
+            {readyUnitsCount > 0 && (
+              <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-emerald-500 text-slate-950 text-[9px] font-black tabular-nums">
+                {readyUnitsCount}
+              </span>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveDrawer(activeDrawer === 'tech' ? 'none' : 'tech')}
-          className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold relative ${
-            activeDrawer === 'tech'
-              ? 'bg-sky-600/95 border border-sky-200 text-white shadow-lg'
-              : metallicBtnClass
-          }`}
-          title={`Árbol de Desarrollo Tecnológico (${playerTechCount}/${ALL_TECH_NODE_IDS.length} investigadas)`}
-        >
-          <FlaskConical className="w-5 h-5 text-cyan-200" />
-          <span>Tecnología</span>
-          {availableTechCount > 0 && (
-            <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black tabular-nums shadow">
-              {availableTechCount}
-            </span>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveDrawer(activeDrawer === 'tech' ? 'none' : 'tech')}
+            className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold relative ${
+              activeDrawer === 'tech'
+                ? 'bg-sky-600/95 border border-sky-200 text-white shadow-lg'
+                : metallicBtnClass
+            }`}
+            title={`Árbol de Desarrollo Tecnológico (${playerTechCount}/${ALL_TECH_NODE_IDS.length} investigadas)`}
+          >
+            <FlaskConical className="w-5 h-5 text-cyan-200" />
+            <span>Tecnología</span>
+            {availableTechCount > 0 && (
+              <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black tabular-nums shadow">
+                {availableTechCount}
+              </span>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveDrawer(activeDrawer === 'generals' ? 'none' : 'generals')}
-          className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${
-            activeDrawer === 'generals'
-              ? 'bg-amber-500/95 border border-amber-200 text-slate-950 shadow-lg'
-              : metallicBtnClass
-          }`}
-        >
-          <UserCheck className="w-5 h-5" />
-          <span>General</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveDrawer(activeDrawer === 'generals' ? 'none' : 'generals')}
+            className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${
+              activeDrawer === 'generals'
+                ? 'bg-amber-500/95 border border-amber-200 text-slate-950 shadow-lg'
+                : metallicBtnClass
+            }`}
+          >
+            <UserCheck className="w-5 h-5" />
+            <span>General</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setSeenHistoryCount(sim.battleLog.length);
-            setActiveDrawer(activeDrawer === 'history' ? 'none' : 'history');
-          }}
-          className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold relative ${
-            activeDrawer === 'history'
-              ? 'bg-rose-600/95 border border-rose-200 text-white shadow-lg'
-              : metallicBtnClass
-          }`}
-          title="Historial de Batallas — Escaramuzas, capturas y bajas por turno"
-        >
-          <ScrollText className="w-5 h-5 text-amber-200" />
-          <span>Historial</span>
-          {sim.battleLog.length > seenHistoryCount && activeDrawer !== 'history' && (
-            <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black tabular-nums shadow">
-              {Math.min(99, sim.battleLog.length - seenHistoryCount)}
-            </span>
-          )}
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSeenHistoryCount(sim.battleLog.length);
+              setActiveDrawer(activeDrawer === 'history' ? 'none' : 'history');
+            }}
+            className={`w-[60px] h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-bold relative ${
+              activeDrawer === 'history'
+                ? 'bg-rose-600/95 border border-rose-200 text-white shadow-lg'
+                : metallicBtnClass
+            }`}
+            title="Historial de Batallas — Escaramuzas, capturas y bajas por turno"
+          >
+            <ScrollText className="w-5 h-5 text-amber-200" />
+            <span>Historial</span>
+            {sim.battleLog.length > seenHistoryCount && activeDrawer !== 'history' && (
+              <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black tabular-nums shadow">
+                {Math.min(99, sim.battleLog.length - seenHistoryCount)}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* 4. BOTTOM-LEFT LIVE CANVAS TACTICAL MINIMAP (Clickable Global Overview!) */}
       <div
@@ -7835,12 +8265,16 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         />
       </div>
 
-      {/* 5. BOTTOM-RIGHT ZOOM & CENTER CONTROLS (+, -, Center Crosshair) */}
-      <div className="absolute bottom-2.5 right-2.5 z-20 flex flex-col gap-1.5">
+      {/* 5. ZOOM & CENTER CONTROLS (Mid-Right on Mobile to avoid bottom bar collision; Bottom-Right on Desktop) */}
+      <div
+        className={`absolute z-20 flex flex-col gap-1.5 ${
+          isCompactWc ? 'right-2 top-1/2 -translate-y-1/2' : 'bottom-2.5 right-2.5'
+        }`}
+      >
         <button
           type="button"
           onClick={() => adjustZoom(6)}
-          className={`w-9 h-9 rounded-lg flex items-center justify-center ${metallicBtnClass}`}
+          className={`touch-btn ${isCompactWc ? 'w-10 h-10' : 'w-9 h-9'} rounded-lg flex items-center justify-center ${metallicBtnClass}`}
           title="Acercar mapa"
         >
           <ZoomIn className="w-4 h-4" />
@@ -7848,7 +8282,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         <button
           type="button"
           onClick={() => adjustZoom(-6)}
-          className={`w-9 h-9 rounded-lg flex items-center justify-center ${metallicBtnClass}`}
+          className={`touch-btn ${isCompactWc ? 'w-10 h-10' : 'w-9 h-9'} rounded-lg flex items-center justify-center ${metallicBtnClass}`}
           title="Alejar mapa"
         >
           <ZoomOut className="w-4 h-4" />
@@ -7856,7 +8290,7 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         <button
           type="button"
           onClick={() => centerMap()}
-          className={`w-9 h-9 rounded-lg flex items-center justify-center ${metallicBtnClass}`}
+          className={`touch-btn ${isCompactWc ? 'w-10 h-10' : 'w-9 h-9'} rounded-lg flex items-center justify-center ${metallicBtnClass}`}
           title="Centrar mapa"
         >
           <Crosshair className="w-4 h-4" />
@@ -7866,10 +8300,12 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
       {/* 6. FLOATING CONTEXTUAL DRAWER (Lista / Generales / Producir) */}
       {activeDrawer !== 'none' && activeDrawer !== 'tech' && (
         <div
-          className={`absolute bottom-[82px] left-1/2 -translate-x-1/2 z-30 rounded-2xl bg-gradient-to-b from-[#0b1c36]/98 to-[#050e1e]/98 border border-sky-400/45 shadow-[0_24px_64px_rgba(2,6,23,0.85)] p-3.5 ${
-            activeDrawer === 'produce' || activeDrawer === 'generals'
-              ? 'w-[min(96vw,860px)] max-h-[75vh] flex flex-col'
-              : 'w-[min(92vw,680px)]'
+          className={`absolute left-1/2 -translate-x-1/2 z-30 rounded-2xl bg-gradient-to-b from-[#0b1c36]/98 to-[#050e1e]/98 border border-sky-400/45 shadow-[0_24px_64px_rgba(2,6,23,0.85)] ${
+            isCompactWc
+              ? 'bottom-[68px] w-[calc(100vw-0.75rem)] max-h-[68vh] p-3 flex flex-col overflow-y-auto'
+              : activeDrawer === 'produce' || activeDrawer === 'generals'
+              ? 'bottom-[82px] w-[min(96vw,860px)] max-h-[75vh] p-3.5 flex flex-col'
+              : 'bottom-[82px] w-[min(92vw,680px)] p-3.5'
           }`}
         >
           <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-sky-300/20 shrink-0">
@@ -10409,16 +10845,26 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
         );
       })()}
 
-      {/* 7. BOTTOM-CENTER 6-BUTTON METALLIC ACTION BAR (Exact Reference Screenshot!) */}
-      <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 sm:gap-2 px-1">
+      {/* 7. BOTTOM-CENTER 6-BUTTON METALLIC ACTION BAR */}
+      <div
+        className={
+          isCompactWc
+            ? 'absolute inset-x-1.5 bottom-[max(0.45rem,env(safe-area-inset-bottom))] z-20 flex items-center justify-between gap-1 overflow-x-auto no-scrollbar'
+            : 'absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 sm:gap-2 px-1'
+        }
+      >
         <button
           type="button"
           disabled={sim.phase !== 'player'}
           onClick={() => handleSelectNextReadyUnit(false)}
-          className={`w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold disabled:opacity-45 ${metallicBtnClass}`}
+          className={`touch-btn ${
+            isCompactWc
+              ? 'flex-1 min-w-[54px] h-[50px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold'
+              : 'w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold'
+          } disabled:opacity-45 ${metallicBtnClass}`}
           title="Seleccionar siguiente unidad lista para mover"
         >
-          <Move className="w-5 h-5 text-sky-200" />
+          <Move className={isCompactWc ? 'w-4 h-4 text-sky-200' : 'w-5 h-5 text-sky-200'} />
           <span>Mover</span>
         </button>
 
@@ -10426,10 +10872,14 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
           type="button"
           disabled={sim.phase !== 'player'}
           onClick={() => handleSelectNextReadyUnit(true)}
-          className={`w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold disabled:opacity-45 ${metallicBtnClass}`}
+          className={`touch-btn ${
+            isCompactWc
+              ? 'flex-1 min-w-[54px] h-[50px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold'
+              : 'w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold'
+          } disabled:opacity-45 ${metallicBtnClass}`}
           title="Enfocar unidad aliada con objetivo a tiro"
         >
-          <Crosshair className="w-5 h-5 text-rose-300" />
+          <Crosshair className={isCompactWc ? 'w-4 h-4 text-rose-300' : 'w-5 h-5 text-rose-300'} />
           <span>Atacar</span>
         </button>
 
@@ -10437,52 +10887,68 @@ export const WorldConquerorGame: React.FC<WorldConquerorGameProps> = ({
           type="button"
           disabled={!canFortify}
           onClick={handleFortifyUnit}
-          className={`w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold disabled:opacity-40 ${metallicBtnClass}`}
+          className={`touch-btn ${
+            isCompactWc
+              ? 'flex-1 min-w-[54px] h-[50px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold'
+              : 'w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold'
+          } disabled:opacity-40 ${metallicBtnClass}`}
           title="Fortificar unidad seleccionada (+25% Defensa hasta el siguiente turno)"
         >
-          <Shield className="w-5 h-5 text-cyan-200" />
-          <span>Fortificar</span>
+          <Shield className={isCompactWc ? 'w-4 h-4 text-cyan-200' : 'w-5 h-5 text-cyan-200'} />
+          <span>{isCompactWc ? 'Fort.' : 'Fortificar'}</span>
         </button>
 
         <button
           type="button"
           disabled={sim.phase !== 'player'}
           onClick={() => setActiveDrawer(activeDrawer === 'produce' ? 'none' : 'produce')}
-          className={`w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold disabled:opacity-45 ${
+          className={`touch-btn ${
+            isCompactWc
+              ? 'flex-1 min-w-[54px] h-[50px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold'
+              : 'w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold'
+          } disabled:opacity-45 ${
             activeDrawer === 'produce'
               ? 'bg-sky-600/95 border border-sky-200 text-white shadow-lg'
               : metallicBtnClass
           }`}
           title="Reclutar tropas, operaciones aéreas y construir fortificaciones (Búnkeres, Minas, Cañones Costeros, Antiaéreos, Fortalezas y Radares)"
         >
-          <Factory className="w-5 h-5 text-amber-300" />
-          <span>Producir</span>
+          <Factory className={isCompactWc ? 'w-4 h-4 text-amber-300' : 'w-5 h-5 text-amber-300'} />
+          <span>{isCompactWc ? 'Prod.' : 'Producir'}</span>
         </button>
 
         <button
           type="button"
           disabled={!canRepair}
           onClick={handleRepairUnit}
-          className={`w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold disabled:opacity-40 ${metallicBtnClass}`}
+          className={`touch-btn ${
+            isCompactWc
+              ? 'flex-1 min-w-[54px] h-[50px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold'
+              : 'w-[70px] sm:w-[86px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-bold'
+          } disabled:opacity-40 ${metallicBtnClass}`}
           title="Reparar unidad seleccionada (+42 HP en ciudad / +24 HP en campaña)"
         >
-          <Wrench className="w-5 h-5 text-emerald-300" />
-          <span>Reparar</span>
+          <Wrench className={isCompactWc ? 'w-4 h-4 text-emerald-300' : 'w-5 h-5 text-emerald-300'} />
+          <span>{isCompactWc ? 'Rep.' : 'Reparar'}</span>
         </button>
 
         <button
           type="button"
           disabled={sim.phase !== 'player'}
           onClick={handleEndTurn}
-          className={`w-[78px] sm:w-[96px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-black disabled:opacity-45 transition shadow-xl ${
+          className={`touch-btn ${
+            isCompactWc
+              ? 'flex-[1.15] min-w-[60px] h-[50px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black'
+              : 'w-[78px] sm:w-[96px] h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[10.5px] sm:text-xs font-black'
+          } disabled:opacity-45 transition shadow-xl ${
             sim.phase === 'player'
               ? 'bg-gradient-to-b from-[#1e4370]/95 to-[#0d2240]/95 hover:from-amber-400 hover:to-amber-500 hover:text-slate-950 border border-sky-200/55 text-white'
               : 'bg-slate-900 border border-slate-700 text-slate-500'
           }`}
           title="Terminar turno y ceder acción al rival"
         >
-          <ChevronsRight className="w-5 h-5" />
-          <span>Pasar Turno</span>
+          <ChevronsRight className={isCompactWc ? 'w-4 h-4' : 'w-5 h-5'} />
+          <span>{isCompactWc ? 'Turno' : 'Pasar Turno'}</span>
         </button>
       </div>
 

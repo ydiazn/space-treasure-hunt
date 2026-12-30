@@ -7,7 +7,13 @@ export interface ResponsiveDeviceState {
   width: number;
   height: number;
   isLandscape: boolean;
+  isPortrait: boolean;
   isShortLandscape: boolean;
+  isSmallPhone: boolean;
+  isPhone: boolean;
+  isTablet: boolean;
+  isDesktop: boolean;
+  isCompactLayout: boolean;
   hasTouch: boolean;
 }
 
@@ -18,7 +24,13 @@ function readResponsiveState(): ResponsiveDeviceState {
       width: 1280,
       height: 800,
       isLandscape: true,
+      isPortrait: false,
       isShortLandscape: false,
+      isSmallPhone: false,
+      isPhone: false,
+      isTablet: false,
+      isDesktop: true,
+      isCompactLayout: false,
       hasTouch: false,
     };
   }
@@ -32,8 +44,9 @@ function readResponsiveState(): ResponsiveDeviceState {
     (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
 
   const isLandscape = width > height;
+  const isPortrait = !isLandscape;
   const minDim = Math.min(width, height);
-  const isShortLandscape = isLandscape && height < 520;
+  const isShortLandscape = isLandscape && height < 540;
 
   let deviceType: DeviceType = 'desktop';
   if (width < 640 || (coarsePointer && minDim < 520)) {
@@ -42,12 +55,24 @@ function readResponsiveState(): ResponsiveDeviceState {
     deviceType = 'tablet';
   }
 
+  const isPhone = deviceType === 'phone';
+  const isTablet = deviceType === 'tablet';
+  const isDesktop = deviceType === 'desktop';
+  const isSmallPhone = isPhone && width < 390;
+  const isCompactLayout = isPhone || isShortLandscape;
+
   return {
     deviceType,
     width: Math.round(width),
     height: Math.round(height),
     isLandscape,
+    isPortrait,
     isShortLandscape,
+    isSmallPhone,
+    isPhone,
+    isTablet,
+    isDesktop,
+    isCompactLayout,
     hasTouch,
   };
 }

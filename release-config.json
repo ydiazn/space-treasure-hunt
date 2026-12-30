@@ -1,0 +1,25 @@
+{
+  "appName": "Arcade Hub",
+  "packageId": "com.arcadehub.app",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "minAndroid": "Android 8.0+ (API 26)",
+  "minWindows": "Windows 10 / 11 (64-bit)",
+  "minMacos": "macOS 11 Big Sur+ (Apple Silicon & Intel)",
+  "minLinux": "Ubuntu 20.04+ / Debian / Fedora / Arch (64-bit)",
+  "updatedAt": "2026-12-28",
+  "androidApkFileName": "ArcadeHub-Android.apk",
+  "androidApkUrl": "",
+  "windowsExeUrl": "",
+  "windowsPortableUrl": "",
+  "macosDmgUrl": "",
+  "linuxAppImageUrl": "",
+  "linuxDebUrl": "",
+  "linuxRpmUrl": "",
+  "releaseNotes": [
+    "Aplicaciones nativas disponibles para Android (APK), Windows (.exe), macOS (.dmg universal) y Linux (.AppImage, .deb y .rpm).",
+    "Cuentas, logros y partidas guardadas sincronizadas en tiempo real con el mismo backend que la versión web.",
+    "Multijugador online cruzado por WiFi y datos móviles entre jugadores de Web, Android, Windows, macOS y Linux.",
+    "Controles táctiles y de teclado completos, pantalla completa inmersiva y modo sin conexión para juegos locales."
+  ]
+}

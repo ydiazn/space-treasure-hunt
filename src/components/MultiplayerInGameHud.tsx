@@ -24,6 +24,8 @@ import {
 } from '../services/multiplayerClient';
 import { getGameMultiplayerSpec, getModeRuleSpec } from '../game/multiplayer/gameRules';
 import { SoundSystem } from '../game/systems/SoundSystem';
+import { useResponsiveDevice } from '../hooks/useResponsiveDevice';
+import { ExpandableSheet } from './ui/ResponsiveGameUI';
 
 interface MultiplayerInGameHudProps {
   activeSceneKey: string;
@@ -60,6 +62,7 @@ export const MultiplayerInGameHud: React.FC<MultiplayerInGameHudProps> = ({
   activeSceneKey,
   onOpenMultiplayerLobby,
 }) => {
+  const { isCompactLayout } = useResponsiveDevice();
   const [snap, setSnap] = useState<MpSnapshot>(() => multiplayerClient.getSnapshot());
   const [expanded, setExpanded] = useState<boolean>(false);
   const [chatText, setChatText] = useState<string>('');
@@ -262,15 +265,21 @@ export const MultiplayerInGameHud: React.FC<MultiplayerInGameHudProps> = ({
         </div>
       )}
 
-      {/* Floating Live HUD Pill + Expandable Match Panel */}
-      <div className="pointer-events-none fixed bottom-3 right-3 z-40 flex flex-col items-end gap-2 max-w-[350px] w-full sm:w-auto">
+      {/* Floating Live HUD Pill + Expandable Match Panel (Top-right non-blocking on mobile, bottom-right on desktop) */}
+      <div
+        className={`pointer-events-none fixed z-40 flex flex-col items-end gap-2 ${
+          isCompactLayout
+            ? 'top-[max(3.25rem,calc(env(safe-area-inset-top)+2.85rem))] right-2 max-w-[calc(100vw-1rem)]'
+            : 'bottom-3 right-3 max-w-[350px] w-full sm:w-auto'
+        }`}
+      >
         {liveFeedBanner && (
-          <div className="pointer-events-auto px-3 py-1.5 rounded-xl bg-slate-950/95 border border-cyan-400/60 text-xs font-bold text-cyan-200 shadow-xl">
+          <div className="pointer-events-auto px-3 py-1.5 rounded-xl bg-slate-950/95 border border-cyan-400/60 text-xs font-bold text-cyan-200 shadow-xl max-w-[90vw] truncate">
             {liveFeedBanner}
           </div>
         )}
 
-        {expanded && (
+        {expanded && !isCompactLayout && (
           <div className="pointer-events-auto w-full sm:w-84 rounded-2xl bg-slate-950/95 border border-cyan-500/45 p-3 shadow-2xl backdrop-blur-md space-y-2.5 text-xs">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
               <div className="min-w-0">
@@ -423,7 +432,11 @@ export const MultiplayerInGameHud: React.FC<MultiplayerInGameHudProps> = ({
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="pointer-events-auto px-3 py-2 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-cyan-400/60 text-xs font-bold text-slate-100 shadow-xl flex items-center gap-2 backdrop-blur-md tabular-nums cursor-pointer"
+          className={`pointer-events-auto rounded-xl bg-slate-950/92 hover:bg-slate-900 border border-cyan-400/60 font-bold text-slate-100 shadow-xl flex items-center backdrop-blur-md tabular-nums cursor-pointer active:scale-95 transition-transform ${
+            isCompactLayout
+              ? 'min-h-[36px] px-2.5 py-1 text-[11px] gap-1.5'
+              : 'px-3 py-2 text-xs gap-2'
+          }`}
         >
           {snap.connectionStatus === 'connected' ? (
             <Wifi className="w-3.5 h-3.5 text-cyan-400" />
@@ -431,7 +444,7 @@ export const MultiplayerInGameHud: React.FC<MultiplayerInGameHudProps> = ({
             <WifiOff className="w-3.5 h-3.5 text-rose-400" />
           )}
           <span className="text-cyan-300 font-mono font-black">{room.code}</span>
-          <span className="text-slate-400">·</span>
+          {!isCompactLayout && <span className="text-slate-400">·</span>}
           <span className="flex items-center gap-1">
             <Users className="w-3 h-3 text-slate-400" />
             {connectedCount}/{room.players.length}
@@ -442,13 +455,150 @@ export const MultiplayerInGameHud: React.FC<MultiplayerInGameHudProps> = ({
               {Math.floor(remainingSec / 60)}:{String(remainingSec % 60).padStart(2, '0')}
             </span>
           )}
-          <span className="text-emerald-300 flex items-center gap-0.5">
-            <Signal className="w-3 h-3" />
-            {snap.pingMs}ms
-          </span>
+          {!isCompactLayout && (
+            <span className="text-emerald-300 flex items-center gap-0.5">
+              <Signal className="w-3 h-3" />
+              {snap.pingMs}ms
+            </span>
+          )}
           {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
         </button>
       </div>
+
+      {/* Mobile Multiplayer Sheet (Clean, non-blocking, touch-friendly) */}
+      <ExpandableSheet
+        open={expanded && isCompactLayout}
+        onClose={() => setExpanded(false)}
+        title={`Sala ${room.code} · ${ruleSpec.label}`}
+        subtitle={`${ruleSpec.objective} · ${snap.pingMs}ms`}
+      >
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard
+                  ?.writeText(multiplayerClient.buildInviteUrl(room.code))
+                  .catch(() => {});
+                setCopiedCode(true);
+                window.setTimeout(() => setCopiedCode(false), 1800);
+              }}
+              className="flex-1 min-h-[42px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-cyan-200 flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{copiedCode ? 'Enlace copiado' : 'Copiar Invitación'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExpanded(false);
+                onOpenMultiplayerLobby();
+              }}
+              className="min-h-[42px] px-4 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-xs font-bold text-cyan-200 cursor-pointer"
+            >
+              Ir a Sala
+            </button>
+          </div>
+
+          <div className="space-y-1.5 tabular-nums">
+            {sortedPlayers.map((p, idx) => (
+              <div
+                key={p.id}
+                className={`px-3 py-2 rounded-xl flex items-center justify-between gap-2 ${
+                  p.id === snap.clientId
+                    ? 'bg-cyan-950/60 border border-cyan-400/40'
+                    : 'bg-slate-900/90 border border-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-black text-slate-400 w-5">#{idx + 1}</span>
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${!p.connected ? 'opacity-40' : ''}`}
+                    style={{ backgroundColor: p.color }}
+                  />
+                  <span className="font-bold text-slate-100 truncate flex items-center gap-1">
+                    {p.name}
+                    {p.isHost && <Crown className="w-3 h-3 text-amber-400 shrink-0" />}
+                  </span>
+                </div>
+                <span className="font-black text-amber-300 shrink-0">
+                  {room.winCondition === 'most_goals'
+                    ? `${p.goals}G`
+                    : room.winCondition === 'fastest_finish' && p.finishTimeMs !== null
+                    ? formatDurationMs(p.finishTimeMs)
+                    : room.winCondition === 'fastest_finish'
+                    ? `${p.progressPct}%`
+                    : p.score.toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                multiplayerClient.sendAction(
+                  'boost',
+                  { value: 1 },
+                  `${multiplayerClient.getPlayerName()} envió ⚡ ¡Impulso!`
+                )
+              }
+              className="min-h-[42px] px-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>¡Ánimo!</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                multiplayerClient.sendAction(
+                  'pressure',
+                  { value: 1 },
+                  `${multiplayerClient.getPlayerName()} lanzó 🔥 ¡A por todas!`
+                )
+              }
+              className="min-h-[42px] px-2 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Reto</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => multiplayerClient.sendChat('¡Buena jugada!')}
+              className="min-h-[42px] px-2 rounded-xl bg-sky-500/15 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>¡Bien!</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!chatText.trim()) return;
+              multiplayerClient.sendChat(chatText);
+              setChatText('');
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={chatText}
+              onChange={(e) => setChatText(e.target.value)}
+              placeholder="Enviar mensaje rápido..."
+              className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+            />
+            <button
+              type="submit"
+              className="min-w-[44px] min-h-[42px] rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center cursor-pointer"
+              aria-label="Enviar"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
+      </ExpandableSheet>
     </>
   );
 };

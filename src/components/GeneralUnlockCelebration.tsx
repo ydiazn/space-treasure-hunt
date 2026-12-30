@@ -75,7 +75,10 @@ export const ConfettiBurstCanvas: React.FC<ConfettiBurstCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const isMobile =
+      window.innerWidth <= 920 ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+    const dpr = isMobile ? 1 : Math.min(window.devicePixelRatio || 1, 1.75);
     const resize = () => {
       canvas.width = Math.floor(window.innerWidth * dpr);
       canvas.height = Math.floor(window.innerHeight * dpr);
@@ -94,7 +97,8 @@ export const ConfettiBurstCanvas: React.FC<ConfettiBurstCanvasProps> = ({
       speedMin: number,
       speedMax: number
     ) => {
-      for (let i = 0; i < count; i++) {
+      const actualCount = isMobile ? Math.max(8, Math.ceil(count * 0.45)) : count;
+      for (let i = 0; i < actualCount; i++) {
         const angle = angleMin + Math.random() * (angleMax - angleMin);
         const speed = speedMin + Math.random() * (speedMax - speedMin);
         const roll = Math.random();

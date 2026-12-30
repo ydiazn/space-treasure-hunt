@@ -5,6 +5,8 @@ import { TutorialModeManager } from '../systems/TutorialModeManager';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { multiplayerClient, type MpRoomMode } from '../../services/multiplayerClient';
+import { PerformanceMonitor } from '../performance/PerformanceMonitor';
+import { DirtyHudTracker, swapRemove } from '../performance/GamePerfUtils';
 import {
   ARENA_CX,
   ARENA_CY,
@@ -201,12 +203,16 @@ export class CoreDefenseScene extends Phaser.Scene {
   // Modal Container Objects
   private modalObjects: Phaser.GameObjects.GameObject[] = [];
   private keyListener?: (e: KeyboardEvent) => void;
+  private hudTracker = new DirtyHudTracker();
+  private enemyById = new Map<number, ActiveEnemy>();
 
   constructor() {
     super({ key: 'CoreDefenseScene' });
   }
 
   create(): void {
+    this.hudTracker.reset();
+    this.enemyById.clear();
     this.isOnlineMatch = multiplayerClient.isInActiveMatch('core_defense');
     this.mpMode = multiplayerClient.getSnapshot().room?.mode ?? 'coop';
     this.resetMatchState();
@@ -1160,116 +1166,154 @@ export class CoreDefenseScene extends Phaser.Scene {
   }
 
   private refreshAllUi(): void {
-    this.hpText.setText(`❤️ ${Math.max(0, this.coreHp)}`);
-    this.hpText.setColor(this.coreHp > 35 ? '#ffffff' : '#fb7185');
-    this.energyText.setText(`⚡ ${this.energy}`);
-    this.scoreText.setText(`PUNTOS  ${this.score.toLocaleString()}`);
+    const ht = this.hudTracker;
+    const hpVal = Math.max(0, this.coreHp);
+    if (ht.changed('hp', hpVal)) {
+      this.hpText.setText(`❤️ ${hpVal}`);
+      this.hpText.setColor(this.coreHp > 35 ? '#ffffff' : '#fb7185');
+    }
+    if (ht.changed('energy', this.energy)) {
+      this.energyText.setText(`⚡ ${this.energy}`);
+    }
+    if (ht.changed('score', this.score)) {
+      this.scoreText.setText(`PUNTOS  ${this.score.toLocaleString()}`);
+    }
 
     const displayWave = Math.min(this.level.waves.length, this.waveIndex + 1);
-    this.waveText.setText(
-      `NV.${this.level.index} (${this.difficulty.shortName}) • OLEADA ${displayWave}/${this.level.waves.length}`
-    );
-    this.waveText.setFontSize(12);
+    const waveKey = `${this.level.index}|${this.difficulty.shortName}|${displayWave}`;
+    if (ht.changed('waveText', waveKey)) {
+      this.waveText.setText(
+        `NV.${this.level.index} (${this.difficulty.shortName}) • OLEADA ${displayWave}/${this.level.waves.length}`
+      );
+      this.waveText.setFontSize(12);
+    }
 
     const ratio = this.waveActive
       ? Math.min(1, this.enemiesClearedInWave / Math.max(1, this.totalWaveEnemies))
       : 0;
-    this.waveBarFill.setScale(ratio, 1);
+    const ratioQ = Math.round(ratio * 200);
+    if (ht.changed('waveBar', ratioQ)) {
+      this.waveBarFill.setScale(ratio, 1);
+    }
 
     // Early wave button visibility
     const showPrep = this.state === 'PLAYING' && !this.waveActive && this.waveIndex < this.level.waves.length;
-    this.waveStatusBanner.setVisible(showPrep || this.waveActive);
-    this.earlyWaveBtnBg.setVisible(showPrep);
-    this.earlyWaveBtnText.setVisible(showPrep);
+    const visKey = `${showPrep ? 1 : 0}|${this.waveActive ? 1 : 0}`;
+    if (ht.changed('waveVis', visKey)) {
+      this.waveStatusBanner.setVisible(showPrep || this.waveActive);
+      this.earlyWaveBtnBg.setVisible(showPrep);
+      this.earlyWaveBtnText.setVisible(showPrep);
+    }
     if (this.waveActive) {
       const waveTitle = this.level.waves[this.waveIndex]?.title ?? '';
-      this.waveStatusBanner.setText(`⚔️ ${waveTitle.toUpperCase()}`);
-      this.waveStatusBanner.setColor(this.level.accentHex);
+      const bannerTxt = `⚔️ ${waveTitle.toUpperCase()}`;
+      if (ht.changed('waveBanner', bannerTxt)) {
+        this.waveStatusBanner.setText(bannerTxt);
+        this.waveStatusBanner.setColor(this.level.accentHex);
+      }
     } else if (showPrep) {
       const sec = Math.max(0, this.waveCountdownMs / 1000).toFixed(1);
-      this.waveStatusBanner.setText(`⏳ SIGUIENTE OLEADA EN ${sec}s`);
-      this.waveStatusBanner.setColor('#fde047');
+      const bannerTxt = `⏳ SIGUIENTE OLEADA EN ${sec}s`;
+      if (ht.changed('waveBanner', bannerTxt)) {
+        this.waveStatusBanner.setText(bannerTxt);
+        this.waveStatusBanner.setColor('#fde047');
+      }
     }
 
     // Left Turret Cards
-    TURRET_ORDER.forEach((type) => {
+    for (let i = 0; i < TURRET_ORDER.length; i++) {
+      const type = TURRET_ORDER[i];
       const btn = this.turretButtons.get(type);
-      if (!btn) return;
+      if (!btn) continue;
       const def = TURRET_DEFS[type];
       const isSelected = this.selectedTurretType === type && this.selectedPadId === null;
       const canAfford = this.energy >= def.cost;
-      btn.bg.setFillStyle(isSelected ? 0x172554 : 0x0c1938, 0.96);
-      btn.bg.setStrokeStyle(
-        isSelected ? 2.8 : 1.5,
-        isSelected ? def.color : canAfford ? 0x38bdf8 : 0x475569,
-        isSelected ? 1 : canAfford ? 0.65 : 0.45
-      );
-      btn.costTxt.setColor(canAfford ? '#fde047' : '#fb7185');
-    });
+      const cardKey = `${isSelected ? 1 : 0}|${canAfford ? 1 : 0}`;
+      if (ht.changed(`tcard_${type}`, cardKey)) {
+        btn.bg.setFillStyle(isSelected ? 0x172554 : 0x0c1938, 0.96);
+        btn.bg.setStrokeStyle(
+          isSelected ? 2.8 : 1.5,
+          isSelected ? def.color : canAfford ? 0x38bdf8 : 0x475569,
+          isSelected ? 1 : canAfford ? 0.65 : 0.45
+        );
+        btn.costTxt.setColor(canAfford ? '#fde047' : '#fb7185');
+      }
+    }
 
     // Inspector Box
     const selTurret = this.selectedPadId !== null ? this.turrets.get(this.selectedPadId) : null;
     if (selTurret) {
-      const def = TURRET_DEFS[selTurret.type];
-      const refund = Math.round(selTurret.totalSpent * 0.7);
-      this.inspectorTitle.setText(`${def.name}  •  NV.${selTurret.level}/3`);
-      this.inspectorTitle.setColor(def.colorHex);
-      const dmgVal = Math.round(def.damage * (1 + (selTurret.level - 1) * 0.48));
-      this.inspectorStats.setText(`Daño: ${dmgVal}  •  Alcance: ${Math.round(def.range * (1 + (selTurret.level - 1) * 0.1))}`);
+      const upCost = selTurret.level < 3 ? this.getUpgradeCost(selTurret) : 0;
+      const affordUp = selTurret.level < 3 && this.energy >= upCost;
+      const inspKey = `sel|${selTurret.pad.id}|${selTurret.type}|${selTurret.level}|${selTurret.totalSpent}|${affordUp ? 1 : 0}`;
+      if (ht.changed('inspector', inspKey)) {
+        const def = TURRET_DEFS[selTurret.type];
+        const refund = Math.round(selTurret.totalSpent * 0.7);
+        this.inspectorTitle.setText(`${def.name}  •  NV.${selTurret.level}/3`);
+        this.inspectorTitle.setColor(def.colorHex);
+        const dmgVal = Math.round(def.damage * (1 + (selTurret.level - 1) * 0.48));
+        this.inspectorStats.setText(`Daño: ${dmgVal}  •  Alcance: ${Math.round(def.range * (1 + (selTurret.level - 1) * 0.1))}`);
 
-      if (selTurret.level < 3) {
-        const upCost = this.getUpgradeCost(selTurret);
-        const affordUp = this.energy >= upCost;
-        this.upgradeBtnBg.setVisible(true);
-        this.upgradeBtnTxt.setVisible(true);
-        this.upgradeBtnBg.setFillStyle(affordUp ? 0x0e7490 : 0x1e293b, 0.96);
-        this.upgradeBtnTxt.setText(`⬆ MEJORAR ⚡${upCost}`);
-        this.upgradeBtnTxt.setColor(affordUp ? '#ffffff' : '#94a3b8');
-      } else {
-        this.upgradeBtnBg.setVisible(true);
-        this.upgradeBtnTxt.setVisible(true);
-        this.upgradeBtnBg.setFillStyle(0x064e3b, 0.9);
-        this.upgradeBtnTxt.setText('★ NIVEL MÁXIMO');
-        this.upgradeBtnTxt.setColor('#6ee7b7');
+        if (selTurret.level < 3) {
+          this.upgradeBtnBg.setVisible(true);
+          this.upgradeBtnTxt.setVisible(true);
+          this.upgradeBtnBg.setFillStyle(affordUp ? 0x0e7490 : 0x1e293b, 0.96);
+          this.upgradeBtnTxt.setText(`⬆ MEJORAR ⚡${upCost}`);
+          this.upgradeBtnTxt.setColor(affordUp ? '#ffffff' : '#94a3b8');
+        } else {
+          this.upgradeBtnBg.setVisible(true);
+          this.upgradeBtnTxt.setVisible(true);
+          this.upgradeBtnBg.setFillStyle(0x064e3b, 0.9);
+          this.upgradeBtnTxt.setText('★ NIVEL MÁXIMO');
+          this.upgradeBtnTxt.setColor('#6ee7b7');
+        }
+
+        this.sellBtnBg.setVisible(true);
+        this.sellBtnTxt.setVisible(true);
+        this.sellBtnTxt.setText(`💰 VENDER +${refund}⚡`);
       }
-
-      this.sellBtnBg.setVisible(true);
-      this.sellBtnTxt.setVisible(true);
-      this.sellBtnTxt.setText(`💰 VENDER +${refund}⚡`);
     } else {
-      const def = TURRET_DEFS[this.selectedTurretType];
-      this.inspectorTitle.setText(`${def.name} (⚡${def.cost})`);
-      this.inspectorTitle.setColor(def.colorHex);
-      this.inspectorStats.setText('Clic en nodo libre\ndel anillo para instalar.');
-      this.upgradeBtnBg.setVisible(false);
-      this.upgradeBtnTxt.setVisible(false);
-      this.sellBtnBg.setVisible(false);
-      this.sellBtnTxt.setVisible(false);
+      const inspKey = `new|${this.selectedTurretType}`;
+      if (ht.changed('inspector', inspKey)) {
+        const def = TURRET_DEFS[this.selectedTurretType];
+        this.inspectorTitle.setText(`${def.name} (⚡${def.cost})`);
+        this.inspectorTitle.setColor(def.colorHex);
+        this.inspectorStats.setText('Clic en nodo libre\ndel anillo para instalar.');
+        this.upgradeBtnBg.setVisible(false);
+        this.upgradeBtnTxt.setVisible(false);
+        this.sellBtnBg.setVisible(false);
+        this.sellBtnTxt.setVisible(false);
+      }
     }
 
     // Skill Cards
     if (this.skillCards) {
-      this.skillCards.bomb.badge.setText(`x${this.bombCharges}`);
-      this.skillCards.emp.badge.setText(`x${this.empCharges}`);
-      this.skillCards.shield.badge.setText(`x${this.shieldCharges}`);
+      if (ht.changed('bombCh', this.bombCharges)) {
+        this.skillCards.bomb.badge.setText(`x${this.bombCharges}`);
+        this.skillCards.bomb.bg.setAlpha(this.bombCharges > 0 ? 1 : 0.45);
+      }
+      if (ht.changed('empCh', this.empCharges)) {
+        this.skillCards.emp.badge.setText(`x${this.empCharges}`);
+        this.skillCards.emp.bg.setAlpha(this.empCharges > 0 ? 1 : 0.45);
+      }
+      if (ht.changed('shieldCh', this.shieldCharges)) {
+        this.skillCards.shield.badge.setText(`x${this.shieldCharges}`);
+        this.skillCards.shield.bg.setAlpha(this.shieldCharges > 0 ? 1 : 0.45);
+      }
 
-      this.skillCards.bomb.cd.setText(
-        this.bombCooldownMs > 0 ? `${(this.bombCooldownMs / 1000).toFixed(1)}s` : ''
-      );
-      this.skillCards.emp.cd.setText(
-        this.empCooldownMs > 0 ? `${(this.empCooldownMs / 1000).toFixed(1)}s` : ''
-      );
-      this.skillCards.shield.cd.setText(
+      const bombCdStr = this.bombCooldownMs > 0 ? `${(this.bombCooldownMs / 1000).toFixed(1)}s` : '';
+      if (ht.changed('bombCd', bombCdStr)) this.skillCards.bomb.cd.setText(bombCdStr);
+
+      const empCdStr = this.empCooldownMs > 0 ? `${(this.empCooldownMs / 1000).toFixed(1)}s` : '';
+      if (ht.changed('empCd', empCdStr)) this.skillCards.emp.cd.setText(empCdStr);
+
+      const shieldCdStr =
         this.coreShieldTimerMs > 0
           ? `ACTIVO ${(this.coreShieldTimerMs / 1000).toFixed(1)}s`
           : this.shieldCooldownMs > 0
           ? `${(this.shieldCooldownMs / 1000).toFixed(1)}s`
-          : ''
-      );
-
-      this.skillCards.bomb.bg.setAlpha(this.bombCharges > 0 ? 1 : 0.45);
-      this.skillCards.emp.bg.setAlpha(this.empCharges > 0 ? 1 : 0.45);
-      this.skillCards.shield.bg.setAlpha(this.shieldCharges > 0 ? 1 : 0.45);
+          : '';
+      if (ht.changed('shieldCd', shieldCdStr)) this.skillCards.shield.cd.setText(shieldCdStr);
     }
   }
 
@@ -1401,8 +1445,17 @@ export class CoreDefenseScene extends Phaser.Scene {
       }
     }
 
-    // Prune dead enemies
-    this.enemies = this.enemies.filter((e) => !e.dead);
+    // Prune dead enemies in-place & build O(1) id map for projectiles
+    const aiStart = performance.now();
+    this.enemyById.clear();
+    for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
+      const e = this.enemies[ei];
+      if (e.dead) {
+        swapRemove(this.enemies, ei);
+      } else {
+        this.enemyById.set(e.id, e);
+      }
+    }
 
     // Turret Targeting & Firing
     this.turrets.forEach((turret) => {
@@ -1415,13 +1468,16 @@ export class CoreDefenseScene extends Phaser.Scene {
       turret.recoil = Math.max(0, turret.recoil - dtSec * 4.5);
       turret.cooldownMs = Math.max(0, turret.cooldownMs - simMs);
 
-      // Select enemy furthest along the path within elliptical arena distance
+      // Select enemy furthest along the path within elliptical arena distance (zero Math.hypot)
       let target: ActiveEnemy | null = null;
       let bestProgress = -1;
-      for (const enemy of this.enemies) {
+      const effRangeSq = effRange * effRange;
+      for (let ei = 0; ei < this.enemies.length; ei++) {
+        const enemy = this.enemies[ei];
+        if (enemy.dead) continue;
         const dx = enemy.x - turret.pad.x;
         const dy = (enemy.y - turret.pad.y) * 1.24; // perspective-adjusted range
-        if (Math.hypot(dx, dy) <= effRange && enemy.dist > bestProgress) {
+        if (dx * dx + dy * dy <= effRangeSq && enemy.dist > bestProgress) {
           bestProgress = enemy.dist;
           target = enemy;
         }
@@ -1436,16 +1492,21 @@ export class CoreDefenseScene extends Phaser.Scene {
         }
       }
     });
+    PerformanceMonitor.recordAiTime(performance.now() - aiStart);
 
-    // Update Projectiles
-    const remainingProj: ActiveProjectile[] = [];
-    for (const p of this.projectiles) {
+    // Update Projectiles in-place (zero array allocations)
+    for (let pi = this.projectiles.length - 1; pi >= 0; pi--) {
+      const p = this.projectiles[pi];
       p.lifeMs -= simMs;
-      if (p.lifeMs <= 0) continue;
+      if (p.lifeMs <= 0) {
+        swapRemove(this.projectiles, pi);
+        continue;
+      }
 
-      const target = this.enemies.find((e) => e.id === p.targetId && !e.dead);
+      const rawTarget = this.enemyById.get(p.targetId);
+      const target = rawTarget && !rawTarget.dead ? rawTarget : undefined;
       if (target) {
-        const speed = Math.hypot(p.vx, p.vy);
+        const speed = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
         const angle = Math.atan2(target.y - p.y, target.x - p.x);
         p.vx = Math.cos(angle) * speed;
         p.vy = Math.sin(angle) * speed;
@@ -1454,14 +1515,28 @@ export class CoreDefenseScene extends Phaser.Scene {
       p.x += p.vx * dtSec;
       p.y += p.vy * dtSec;
 
-      // Collision check
+      // Fast squared-distance collision check
       let hitEnemy: ActiveEnemy | undefined;
-      if (target && Math.hypot(target.x - p.x, target.y - p.y) <= target.radius + 12) {
-        hitEnemy = target;
-      } else {
-        hitEnemy = this.enemies.find(
-          (e) => !e.dead && Math.hypot(e.x - p.x, e.y - p.y) <= e.radius + 9
-        );
+      if (target) {
+        const tdx = target.x - p.x;
+        const tdy = target.y - p.y;
+        const tr = target.radius + 12;
+        if (tdx * tdx + tdy * tdy <= tr * tr) {
+          hitEnemy = target;
+        }
+      }
+      if (!hitEnemy) {
+        for (let ei = 0; ei < this.enemies.length; ei++) {
+          const e = this.enemies[ei];
+          if (e.dead) continue;
+          const edx = e.x - p.x;
+          const edy = e.y - p.y;
+          const er = e.radius + 9;
+          if (edx * edx + edy * edy <= er * er) {
+            hitEnemy = e;
+            break;
+          }
+        }
       }
 
       if (hitEnemy) {
@@ -1478,8 +1553,13 @@ export class CoreDefenseScene extends Phaser.Scene {
           if (p.kind === 'missile') {
             SoundSystem.getInstance().playGalagaExplosion(false);
           }
-          for (const e of this.enemies) {
-            if (!e.dead && Math.hypot(e.x - p.x, e.y - p.y) <= p.splashRadius) {
+          const splashSq = p.splashRadius * p.splashRadius;
+          for (let ei = 0; ei < this.enemies.length; ei++) {
+            const e = this.enemies[ei];
+            if (e.dead) continue;
+            const sdx = e.x - p.x;
+            const sdy = e.y - p.y;
+            if (sdx * sdx + sdy * sdy <= splashSq) {
               if (p.slowFactor < 1) {
                 e.slowFactor = Math.min(e.slowFactor, p.slowFactor);
                 e.slowTimerMs = Math.max(e.slowTimerMs, p.slowDurationMs);
@@ -1499,34 +1579,34 @@ export class CoreDefenseScene extends Phaser.Scene {
           });
           this.damageEnemy(hitEnemy, p.damage);
         }
-      } else {
-        remainingProj.push(p);
+        swapRemove(this.projectiles, pi);
       }
     }
-    this.projectiles = remainingProj;
 
-    // Update Beams, Bursts & Notices
-    this.beams = this.beams.filter((b) => {
+    // Update Beams, Bursts & Notices in-place
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      const b = this.beams[i];
       b.ttlMs -= simMs;
-      return b.ttlMs > 0;
-    });
-    this.bursts = this.bursts.filter((b) => {
+      if (b.ttlMs <= 0) swapRemove(this.beams, i);
+    }
+    for (let i = this.bursts.length - 1; i >= 0; i--) {
+      const b = this.bursts[i];
       b.ttlMs -= simMs;
       const t = 1 - Math.max(0, b.ttlMs) / b.maxTtlMs;
       b.radius = b.maxRadius * (0.25 + 0.75 * t);
-      return b.ttlMs > 0;
-    });
-    this.notices = this.notices.filter((n) => {
+      if (b.ttlMs <= 0) swapRemove(this.bursts, i);
+    }
+    for (let i = this.notices.length - 1; i >= 0; i--) {
+      const n = this.notices[i];
       n.ttlMs -= simMs;
       n.y += n.vy * dtSec;
       n.textObj.setPosition(n.x, n.y);
       n.textObj.setAlpha(Math.max(0, n.ttlMs / n.maxTtlMs));
       if (n.ttlMs <= 0) {
         n.textObj.destroy();
-        return false;
+        swapRemove(this.notices, i);
       }
-      return true;
-    });
+    }
 
     // Check Wave Completion
     if (this.waveActive && this.spawnQueue.length === 0 && this.enemies.length === 0) {

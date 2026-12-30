@@ -3,13 +3,26 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "app:android:assets": "node scripts/prepare-android-assets.mjs && npx --yes @capacitor/assets generate --android --iconBackgroundColor '#020617' --splashBackgroundColor '#020617'",
+    "app:android:init": "npm run build && npx --yes @capacitor/cli add android && npm run app:android:assets && npx --yes @capacitor/cli sync android",
+    "app:android:sync": "npm run build && npx --yes @capacitor/cli sync android",
+    "app:android:apk:debug": "npm run app:android:sync && (cd android && ./gradlew assembleDebug)",
+    "app:android:apk:release": "npm run app:android:sync && (cd android && ./gradlew assembleRelease)",
+    "app:ios:sync": "npm run build && npx --yes @capacitor/cli sync ios",
+    "app:desktop:win": "npm run build && npx --yes electron-builder --win --config electron-builder.json",
+    "app:desktop:mac": "npm run build && npx --yes electron-builder --mac --config electron-builder.json",
+    "app:desktop:linux": "npm run build && npx --yes electron-builder --linux AppImage deb rpm --config electron-builder.json",
+    "app:desktop:linux:appimage": "npm run build && npx --yes electron-builder --linux AppImage --config electron-builder.json",
+    "app:desktop:linux:deb": "npm run build && npx --yes electron-builder --linux deb --config electron-builder.json",
+    "app:desktop:linux:rpm": "npm run build && npx --yes electron-builder --linux rpm --config electron-builder.json"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -33,12 +46,13 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
-    "@types/express": "^4.17.21"
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

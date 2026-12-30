@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { isMobilePerfDevice } from '../config/mobilePerf';
 
 /**
  * Procedural Sprite & Texture Generator for Cyber Retro Dichoptic Games.
@@ -81,10 +82,30 @@ export class SpriteFactory {
     const ctx = texture.getContext();
     ctx.save();
     ctx.clearRect(0, 0, width, height);
+    const suppressShadow = isMobilePerfDevice();
+    if (suppressShadow) {
+      try {
+        Object.defineProperty(ctx, 'shadowBlur', {
+          get: () => 0,
+          set: () => {},
+          configurable: true,
+        });
+      } catch {
+        // Fallback if host browser disallows redefining context property
+      }
+    }
     try {
       renderFn(ctx);
     } catch (err) {
       console.error(`SpriteFactory error generating ${key}:`, err);
+    } finally {
+      if (suppressShadow) {
+        try {
+          delete (ctx as unknown as Record<string, unknown>).shadowBlur;
+        } catch {
+          // ignore
+        }
+      }
     }
     ctx.restore();
     texture.refresh();

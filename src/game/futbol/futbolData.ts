@@ -1,4 +1,19 @@
 import { applyRealPhysicalProfile } from './playerPhysicalProfiles';
+import {
+  cloneTeam,
+  createDefaultMissionState,
+  createDefaultSeasonRanking,
+  createEmptyMetricMap,
+  CupTournamentState,
+  getTodayKey,
+  MissionProgressState,
+  NATIONAL_TEAMS_LIST,
+  SeasonRankingState,
+  StadiumId,
+  StoryProgressState,
+} from './futbolExtensions';
+
+export * from './futbolExtensions';
 
 export type PlayerPosition = 'POR' | 'DEF' | 'MED' | 'DEL';
 export type FormationId = '4-3-3' | '4-4-2' | '3-5-2' | '4-2-3-1';
@@ -168,6 +183,7 @@ export interface Club {
   formation: FormationId;
   tactic: TacticStyle;
   roster: FootballPlayer[]; // First 11 are starters, rest bench
+  teamType?: 'club' | 'national';
 }
 
 export interface LeagueStanding {
@@ -242,6 +258,13 @@ export interface FutbolSaveRoot {
     wins: number;
     goalsScored: number;
   };
+  cup?: CupTournamentState | null;
+  story?: StoryProgressState;
+  customTeams?: Record<string, Club>;
+  missions?: MissionProgressState;
+  seasonRanking?: SeasonRankingState;
+  selectedStadiumId?: StadiumId;
+  preferredWeather?: 'soleado' | 'atardecer' | 'noche' | 'lluvia';
 }
 
 export interface FormationSlot {
@@ -1354,7 +1377,34 @@ export function sanitizeManagerSave(mgr: ManagerSaveState): ManagerSaveState {
   };
 }
 
+export function getAllTeamsMap(
+  customTeams?: Record<string, Club>
+): Record<string, Club> {
+  const base = getInitialClubsMap();
+  const result: Record<string, Club> = {};
+  for (const [id, club] of Object.entries(base)) {
+    result[id] = { ...club, teamType: 'club' };
+  }
+  for (const nat of NATIONAL_TEAMS_LIST) {
+    result[nat.id] = cloneTeam(nat);
+  }
+  if (customTeams) {
+    for (const [id, custom] of Object.entries(customTeams)) {
+      if (custom && custom.id) {
+        result[id] = cloneTeam(custom);
+      }
+    }
+  }
+  return result;
+}
+
 export function loadFutbolSave(): FutbolSaveRoot {
+  const defaultMissions = createDefaultMissionState();
+  const defaultRanking = createDefaultSeasonRanking();
+  const defaultStory: StoryProgressState = {
+    completedChapters: {},
+    completedChallenges: {},
+  };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (raw) {
@@ -1378,10 +1428,35 @@ export function loadFutbolSave(): FutbolSaveRoot {
             clubs: cleanClubs,
           };
         }
+        const todayKey = getTodayKey();
+        const rawMissions = parsed.missions ?? defaultMissions;
+        const isSameDay = rawMissions.dayKey === todayKey;
+        const missions: MissionProgressState = {
+          dayKey: todayKey,
+          counters: { ...createEmptyMetricMap(), ...(rawMissions.counters ?? {}) },
+          dailyCounters: isSameDay
+            ? { ...createEmptyMetricMap(), ...(rawMissions.dailyCounters ?? {}) }
+            : createEmptyMetricMap(),
+          claimedIds: isSameDay
+            ? rawMissions.claimedIds ?? []
+            : (rawMissions.claimedIds ?? []).filter((id) => !id.startsWith('d-')),
+          coins: typeof rawMissions.coins === 'number' ? rawMissions.coins : 250,
+          xp: typeof rawMissions.xp === 'number' ? rawMissions.xp : 0,
+        };
         return {
           manager,
           career,
           quickMatchStats: parsed.quickMatchStats ?? { played: 0, wins: 0, goalsScored: 0 },
+          cup: parsed.cup ?? null,
+          story: {
+            completedChapters: parsed.story?.completedChapters ?? {},
+            completedChallenges: parsed.story?.completedChallenges ?? {},
+          },
+          customTeams: parsed.customTeams ?? {},
+          missions,
+          seasonRanking: { ...defaultRanking, ...(parsed.seasonRanking ?? {}) },
+          selectedStadiumId: parsed.selectedStadiumId ?? 'estadio_pro',
+          preferredWeather: parsed.preferredWeather ?? 'soleado',
         };
       }
     }
@@ -1392,6 +1467,13 @@ export function loadFutbolSave(): FutbolSaveRoot {
     manager: null,
     career: null,
     quickMatchStats: { played: 0, wins: 0, goalsScored: 0 },
+    cup: null,
+    story: defaultStory,
+    customTeams: {},
+    missions: defaultMissions,
+    seasonRanking: defaultRanking,
+    selectedStadiumId: 'estadio_pro',
+    preferredWeather: 'soleado',
   };
 }
 
@@ -1403,15 +1485,22 @@ export function saveFutbolRoot(data: FutbolSaveRoot): void {
   }
 }
 
-export const PITCH_W = 184;
-export const PITCH_H = 116;
+// Official FIFA international stadium pitch dimensions (105 m × 68 m)
+// Rendered at exact 2100 × 1360 px world pitch dimensions (20 px per meter)
+export const PITCH_W = 105;
+export const PITCH_H = 68;
+export const PITCH_PIXEL_W = 2100;
+export const PITCH_PIXEL_H = 1360;
+export const PITCH_PX_PER_METER = PITCH_PIXEL_W / PITCH_W;
 
 export type CameraMode =
   | 'broadcast'
+  | 'pro_3d'
   | 'free_kick'
   | 'penalty'
   | 'goalkeeper'
-  | 'replay';
+  | 'replay'
+  | 'cinematic';
 
 export interface CameraConfig {
   camBack: number;
@@ -1433,41 +1522,59 @@ export const CAMERA_CONFIGS: Record<CameraMode, CameraConfig> = {
     focalVMult: 1.0,
     pitchTopRatio: 0.17,
   },
+  pro_3d: {
+    camBack: 9.6,
+    camHeight: 3.75,
+    lateralOffset: 0,
+    focalHMult: 0.85,
+    focalVMult: 1.28,
+    pitchTopRatio: 0.19,
+  },
   free_kick: {
-    camBack: 8.6,
-    camHeight: 3.1,
-    lateralOffset: 1.45,
-    focalHMult: 0.84,
+    camBack: 7.4,
+    camHeight: 2.75,
+    lateralOffset: 1.25,
+    focalHMult: 0.86,
     focalVMult: 1.32,
     pitchTopRatio: 0.19,
   },
   penalty: {
-    camBack: 7.3,
-    camHeight: 2.9,
-    lateralOffset: 0.55,
-    focalHMult: 0.9,
-    focalVMult: 1.36,
+    camBack: 6.1,
+    camHeight: 2.45,
+    lateralOffset: 0.48,
+    focalHMult: 0.92,
+    focalVMult: 1.38,
     pitchTopRatio: 0.19,
-    zoomPushBack: 1.45,
-    zoomPushHeight: 0.38,
+    zoomPushBack: 1.15,
+    zoomPushHeight: 0.3,
   },
   goalkeeper: {
-    camBack: 4.6,
-    camHeight: 2.35,
-    lateralOffset: 0.85,
-    focalHMult: 0.82,
-    focalVMult: 1.22,
+    camBack: 3.6,
+    camHeight: 2.0,
+    lateralOffset: 0.65,
+    focalHMult: 0.84,
+    focalVMult: 1.24,
     pitchTopRatio: 0.18,
-    zoomPushBack: 0.45,
-    zoomPushHeight: 0.1,
+    zoomPushBack: 0.35,
+    zoomPushHeight: 0.08,
   },
   replay: {
-    camBack: 11.8,
-    camHeight: 3.7,
-    lateralOffset: 4.6,
-    focalHMult: 0.86,
+    camBack: 9.8,
+    camHeight: 3.2,
+    lateralOffset: 3.8,
+    focalHMult: 0.88,
     focalVMult: 1.28,
     pitchTopRatio: 0.18,
+  },
+  cinematic: {
+    camBack: 6.2,
+    camHeight: 2.25,
+    lateralOffset: 0,
+    focalHMult: 1.04,
+    focalVMult: 1.44,
+    pitchTopRatio: 0.21,
+    zoomPushBack: 1.35,
+    zoomPushHeight: 0.28,
   },
 };
 

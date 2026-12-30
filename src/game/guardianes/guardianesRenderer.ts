@@ -25,6 +25,68 @@ interface BakedTerrainCache {
 
 let terrainCache: BakedTerrainCache | null = null;
 
+type GuardianDrawKind =
+  | 'banner'
+  | 'fortress'
+  | 'camp'
+  | 'cage'
+  | 'chest'
+  | 'prop'
+  | 'loot'
+  | 'ally'
+  | 'hero'
+  | 'remoteHero'
+  | 'enemy';
+
+interface GuardianDrawSlot {
+  y: number;
+  kind: GuardianDrawKind;
+  idx: number;
+  x: number;
+  by: number;
+  s: number;
+  seed: number;
+}
+
+const GUARDIAN_DRAW_POOL: GuardianDrawSlot[] = [];
+const GUARDIAN_DRAW_ACTIVE: GuardianDrawSlot[] = [];
+
+function pushDrawSlot(
+  count: number,
+  y: number,
+  kind: GuardianDrawKind,
+  idx: number,
+  x = 0,
+  by = 0,
+  s = 1,
+  seed = 0
+): number {
+  let slot = GUARDIAN_DRAW_POOL[count];
+  if (!slot) {
+    slot = { y, kind, idx, x, by, s, seed };
+    GUARDIAN_DRAW_POOL.push(slot);
+  } else {
+    slot.y = y;
+    slot.kind = kind;
+    slot.idx = idx;
+    slot.x = x;
+    slot.by = by;
+    slot.s = s;
+    slot.seed = seed;
+  }
+  GUARDIAN_DRAW_ACTIVE[count] = slot;
+  return count + 1;
+}
+
+export function clearGuardianesRenderCache(): void {
+  if (terrainCache) {
+    terrainCache.canvas.width = 0;
+    terrainCache.canvas.height = 0;
+    terrainCache = null;
+  }
+  GUARDIAN_DRAW_ACTIVE.length = 0;
+}
+
 const INK = '#1c120a';
 
 function seeded(seed: number): () => number {
@@ -917,136 +979,150 @@ export function renderGuardianesWorld(
     }
   }
 
-  // 5. Depth-Sorted Renderables (y-sorting for crisp 2.5D storybook overlap)
-  interface DrawItem {
-    y: number;
-    draw: () => void;
-  }
-  const drawList: DrawItem[] = [];
+  // 5. Depth-Sorted Renderables (zero-closure reusable slot pool for crisp 2.5D overlap)
+  let drawCount = 0;
 
   const camL = state.camera.x - 160;
   const camR = state.camera.x + viewW + 160;
   const camT = state.camera.y - 160;
   const camB = state.camera.y + viewH + 160;
 
-  // Royal Banner Posts flanking the castle entrance & bridges (matching reference image!)
-  const roadBanners = [
-    { x: state.fortress.x - 86, y: state.fortress.y + 42, s: 1.05, seed: 1 },
-    { x: state.fortress.x + 124, y: state.fortress.y + 72, s: 0.95, seed: 2 },
-    ...state.bridges.map((b, idx) => ({
-      x: b.x - 24,
-      y: b.y - 12,
-      s: 0.9,
-      seed: 10 + idx,
-    })),
-  ];
-  for (const rb of roadBanners) {
-    if (rb.x > camL && rb.x < camR && rb.y > camT && rb.y < camB) {
-      drawList.push({
-        y: rb.y,
-        draw: () => drawRoyalBannerPost(ctx, rb.x, rb.y, state.timeSec, rb.seed, rb.s),
-      });
+  // Royal Banner Posts flanking the castle entrance & bridges
+  const fb1x = state.fortress.x - 86;
+  const fb1y = state.fortress.y + 42;
+  if (fb1x > camL && fb1x < camR && fb1y > camT && fb1y < camB) {
+    drawCount = pushDrawSlot(drawCount, fb1y, 'banner', 0, fb1x, fb1y, 1.05, 1);
+  }
+  const fb2x = state.fortress.x + 124;
+  const fb2y = state.fortress.y + 72;
+  if (fb2x > camL && fb2x < camR && fb2y > camT && fb2y < camB) {
+    drawCount = pushDrawSlot(drawCount, fb2y, 'banner', 0, fb2x, fb2y, 0.95, 2);
+  }
+  for (let i = 0; i < state.bridges.length; i++) {
+    const b = state.bridges[i];
+    const bx = b.x - 24;
+    const by = b.y - 12;
+    if (bx > camL && bx < camR && by > camT && by < camB) {
+      drawCount = pushDrawSlot(drawCount, by, 'banner', i, bx, by, 0.9, 10 + i);
     }
   }
 
   // Fortress
-  drawList.push({
-    y: state.fortress.y + 45,
-    draw: () => drawFortress(ctx, state),
-  });
+  drawCount = pushDrawSlot(drawCount, state.fortress.y + 45, 'fortress', 0);
 
   // Enemy Camps / Captured Kingdom Outposts
-  state.camps.forEach((camp, idx) => {
+  for (let i = 0; i < state.camps.length; i++) {
+    const camp = state.camps[i];
     if (camp.x > camL && camp.x < camR && camp.y > camT && camp.y < camB) {
-      drawList.push({
-        y: camp.y + 24,
-        draw: () => drawCamp(ctx, camp, idx, state.timeSec),
-      });
+      drawCount = pushDrawSlot(drawCount, camp.y + 24, 'camp', i);
     }
-  });
+  }
 
   // Villager Cages
-  for (const cage of state.villagers) {
+  for (let i = 0; i < state.villagers.length; i++) {
+    const cage = state.villagers[i];
     if (cage.x > camL && cage.x < camR && cage.y > camT && cage.y < camB) {
-      drawList.push({
-        y: cage.y + 18,
-        draw: () => drawVillagerCage(ctx, cage, state.timeSec),
-      });
+      drawCount = pushDrawSlot(drawCount, cage.y + 18, 'cage', i);
     }
   }
 
   // Treasure Chests
-  for (const chest of state.chests) {
+  for (let i = 0; i < state.chests.length; i++) {
+    const chest = state.chests[i];
     if (chest.x > camL && chest.x < camR && chest.y > camT && chest.y < camB) {
-      drawList.push({
-        y: chest.y + 14,
-        draw: () => drawTreasureChest(ctx, chest, state.timeSec),
-      });
+      drawCount = pushDrawSlot(drawCount, chest.y + 14, 'chest', i);
     }
   }
 
   // Scenery Props
-  for (const prop of state.props) {
+  for (let i = 0; i < state.props.length; i++) {
+    const prop = state.props[i];
     if (prop.x > camL && prop.x < camR && prop.y > camT && prop.y < camB) {
-      drawList.push({
-        y: prop.y,
-        draw: () => drawSceneryProp(ctx, prop, pal, state.timeSec),
-      });
+      drawCount = pushDrawSlot(drawCount, prop.y, 'prop', i);
     }
   }
 
   // Loot Drops
-  for (const loot of state.loots) {
-    drawList.push({
-      y: loot.y,
-      draw: () => drawLootDrop(ctx, loot, state.timeSec),
-    });
+  for (let i = 0; i < state.loots.length; i++) {
+    const loot = state.loots[i];
+    if (loot.x > camL && loot.x < camR && loot.y > camT && loot.y < camB) {
+      drawCount = pushDrawSlot(drawCount, loot.y, 'loot', i);
+    }
   }
 
   // Allies
-  for (const ally of state.allies) {
+  for (let i = 0; i < state.allies.length; i++) {
+    const ally = state.allies[i];
     if (ally.x > camL && ally.x < camR && ally.y > camT && ally.y < camB) {
-      drawList.push({
-        y: ally.y,
-        draw: () => drawAllySprite(ctx, ally, state.timeSec),
-      });
+      drawCount = pushDrawSlot(drawCount, ally.y, 'ally', i);
     }
   }
 
   // Hero
   if (state.hero.respawnTimer <= 0) {
-    drawList.push({
-      y: state.hero.y,
-      draw: () => drawHeroSprite(ctx, state.hero, state.timeSec),
-    });
+    drawCount = pushDrawSlot(drawCount, state.hero.y, 'hero', 0);
   }
 
   // Remote Online Multiplayer Heroes
   if (remoteHeroes && remoteHeroes.length > 0) {
-    for (const rh of remoteHeroes) {
+    for (let i = 0; i < remoteHeroes.length; i++) {
+      const rh = remoteHeroes[i];
       if (rh.x > camL && rh.x < camR && rh.y > camT && rh.y < camB) {
-        drawList.push({
-          y: rh.y,
-          draw: () => drawRemoteHeroSprite(ctx, rh, state.timeSec),
-        });
+        drawCount = pushDrawSlot(drawCount, rh.y, 'remoteHero', i);
       }
     }
   }
 
   // Enemies (non-flying sorted normally; flying elevated slightly)
-  for (const enemy of state.enemies) {
+  for (let i = 0; i < state.enemies.length; i++) {
+    const enemy = state.enemies[i];
     if (enemy.hp <= 0) continue;
     if (enemy.x > camL && enemy.x < camR && enemy.y > camT && enemy.y < camB) {
-      drawList.push({
-        y: enemy.flying ? enemy.y + 65 : enemy.y,
-        draw: () => drawEnemySprite(ctx, enemy, state.timeSec),
-      });
+      drawCount = pushDrawSlot(drawCount, enemy.flying ? enemy.y + 65 : enemy.y, 'enemy', i);
     }
   }
 
-  drawList.sort((a, b) => a.y - b.y);
-  for (const item of drawList) {
-    item.draw();
+  GUARDIAN_DRAW_ACTIVE.length = drawCount;
+  GUARDIAN_DRAW_ACTIVE.sort((a, b) => a.y - b.y);
+  for (let i = 0; i < drawCount; i++) {
+    const slot = GUARDIAN_DRAW_ACTIVE[i];
+    switch (slot.kind) {
+      case 'banner':
+        drawRoyalBannerPost(ctx, slot.x, slot.by, state.timeSec, slot.seed, slot.s);
+        break;
+      case 'fortress':
+        drawFortress(ctx, state);
+        break;
+      case 'camp':
+        drawCamp(ctx, state.camps[slot.idx], slot.idx, state.timeSec);
+        break;
+      case 'cage':
+        drawVillagerCage(ctx, state.villagers[slot.idx], state.timeSec);
+        break;
+      case 'chest':
+        drawTreasureChest(ctx, state.chests[slot.idx], state.timeSec);
+        break;
+      case 'prop':
+        drawSceneryProp(ctx, state.props[slot.idx], pal, state.timeSec);
+        break;
+      case 'loot':
+        drawLootDrop(ctx, state.loots[slot.idx], state.timeSec);
+        break;
+      case 'ally':
+        drawAllySprite(ctx, state.allies[slot.idx], state.timeSec);
+        break;
+      case 'hero':
+        drawHeroSprite(ctx, state.hero, state.timeSec);
+        break;
+      case 'remoteHero':
+        if (remoteHeroes && remoteHeroes[slot.idx]) {
+          drawRemoteHeroSprite(ctx, remoteHeroes[slot.idx], state.timeSec);
+        }
+        break;
+      case 'enemy':
+        drawEnemySprite(ctx, state.enemies[slot.idx], state.timeSec);
+        break;
+    }
   }
 
   // 6. Projectiles

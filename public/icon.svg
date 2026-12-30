@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="50%" stop-color="#020617" />
+      <stop offset="100%" stop-color="#0c1e35" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="55%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#a855f7" />
+    </linearGradient>
+    <linearGradient id="pad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="22" y="22" width="468" height="468" rx="94" fill="none" stroke="url(#accent)" stroke-width="10" opacity="0.85" />
+  <circle cx="256" cy="256" r="176" fill="#22d3ee" opacity="0.08" />
+  <!-- Gamepad silhouette -->
+  <path
+    d="M154 190 h204 c36 0 64 26 70 62 l12 72 c6 34 -16 64 -48 64 c-22 0 -41 -13 -51 -33 l-15 -29 c-6 -11 -18 -18 -31 -18 h-78 c-13 0 -25 7 -31 18 l-15 29 c-10 20 -29 33 -51 33 c-32 0 -54 -30 -48 -64 l12 -72 c6 -36 34 -62 70 -62 z"
+    fill="url(#pad)"
+    stroke="url(#accent)"
+    stroke-width="12"
+    stroke-linejoin="round"
+  />
+  <!-- D-pad -->
+  <rect x="148" y="232" width="22" height="68" rx="6" fill="#22d3ee" />
+  <rect x="125" y="255" width="68" height="22" rx="6" fill="#22d3ee" />
+  <!-- Action buttons -->
+  <circle cx="352" cy="242" r="14" fill="#f43f5e" />
+  <circle cx="382" cy="268" r="14" fill="#38bdf8" />
+  <circle cx="322" cy="268" r="14" fill="#facc15" />
+  <circle cx="352" cy="294" r="14" fill="#34d399" />
+  <!-- Center emblem -->
+  <rect x="234" y="254" width="44" height="14" rx="7" fill="#64748b" />
+  <circle cx="256" cy="148" r="14" fill="#22d3ee" />
+  <path d="M214 148 h22 M276 148 h22" stroke="#38bdf8" stroke-width="8" stroke-linecap="round" />
+</svg>

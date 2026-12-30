@@ -9,6 +9,9 @@ import { ParticleFX, triggerImpactJuice } from '../graphics/ParticleFX';
 import { SpriteFactory } from '../graphics/SpriteFactory';
 import { multiplayerClient } from '../../services/multiplayerClient';
 import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
+import { swapRemove } from '../performance/GamePerfUtils';
+import { PerformanceManager } from '../performance/PerformanceManager';
+import { PerformanceMonitor } from '../performance/PerformanceMonitor';
 
 interface Enemy {
   id: string;
@@ -61,6 +64,8 @@ export class XGalagaScene extends Phaser.Scene {
 
   // Deep Space Bokeh Starfield
   private bokehStars: BokehStar[] = [];
+  private playerLaserPool: Phaser.GameObjects.Sprite[] = [];
+  private enemyLaserPool: Phaser.GameObjects.Sprite[] = [];
 
   // Player Entities
   private playerContainer!: Phaser.GameObjects.Container;
@@ -192,6 +197,8 @@ export class XGalagaScene extends Phaser.Scene {
     this.enemies = [];
     this.projectiles = [];
     this.powerups = [];
+    this.playerLaserPool = [];
+    this.enemyLaserPool = [];
     this.pendingSpawns = 0;
     this.spawnTimers = [];
     this.bokehStars = [];
@@ -1093,10 +1100,25 @@ export class XGalagaScene extends Phaser.Scene {
     }
   }
 
+  private releaseProjectileSprite(p: Projectile): void {
+    p.sprite.setVisible(false).setActive(false);
+    const pool = p.isPlayer ? this.playerLaserPool : this.enemyLaserPool;
+    if (pool.length < 48) {
+      pool.push(p.sprite);
+    } else {
+      p.sprite.destroy();
+    }
+  }
+
   private createLaser(x: number, y: number, vx: number = 0): void {
     const vy = -780;
-    const sprite = this.add.sprite(x, y, 'galaga_laser_player').setDepth(12);
-    sprite.setBlendMode(Phaser.BlendModes.ADD);
+    let sprite = this.playerLaserPool.pop();
+    if (sprite && sprite.scene) {
+      sprite.setPosition(x, y).setVisible(true).setActive(true);
+    } else {
+      sprite = this.add.sprite(x, y, 'galaga_laser_player').setDepth(12);
+      sprite.setBlendMode(Phaser.BlendModes.ADD);
+    }
     sprite.setRotation(Math.atan2(vy, vx) + Math.PI / 2);
 
     this.projectiles.push({
@@ -1110,8 +1132,13 @@ export class XGalagaScene extends Phaser.Scene {
   }
 
   private createAlienTorpedo(x: number, y: number, vx: number = 0, vy: number = 310): void {
-    const sprite = this.add.sprite(x, y, 'galaga_laser_enemy').setDepth(12);
-    sprite.setBlendMode(Phaser.BlendModes.ADD);
+    let sprite = this.enemyLaserPool.pop();
+    if (sprite && sprite.scene) {
+      sprite.setPosition(x, y).setVisible(true).setActive(true);
+    } else {
+      sprite = this.add.sprite(x, y, 'galaga_laser_enemy').setDepth(12);
+      sprite.setBlendMode(Phaser.BlendModes.ADD);
+    }
     sprite.setAlpha(this.getFellowAlpha());
     // Default galaga_laser_enemy points straight down (+PI/2)
     sprite.setRotation(Math.atan2(vy, vx) - Math.PI / 2);
@@ -1421,15 +1448,19 @@ export class XGalagaScene extends Phaser.Scene {
     this.particleFX.update(dt);
 
     // 2. Update Multi-Colored Bokeh Starfield
-    this.bokehStars.forEach((s) => {
+    const twinkleStars = PerformanceManager.getProfile().tier !== 'LOW';
+    for (let i = 0; i < this.bokehStars.length; i++) {
+      const s = this.bokehStars[i];
       s.sprite.y += s.speed * dt;
       if (s.sprite.y > height + 24) {
         s.sprite.y = -24;
         s.sprite.x = Phaser.Math.Between(0, width);
       }
-      s.twinklePhase += s.twinkleSpeed * dt;
-      s.sprite.setAlpha(s.baseAlpha * (0.78 + 0.22 * Math.sin(s.twinklePhase)));
-    });
+      if (twinkleStars) {
+        s.twinklePhase += s.twinkleSpeed * dt;
+        s.sprite.setAlpha(s.baseAlpha * (0.78 + 0.22 * Math.sin(s.twinklePhase)));
+      }
+    }
 
     // 3. Banner & Buff Timers
     if (this.bannerTimer > 0) {
@@ -1472,7 +1503,7 @@ export class XGalagaScene extends Phaser.Scene {
       this.updatePlayerFlames(time);
     }
 
-    // 5. Update Projectiles
+    // 5. Update Projectiles (pooled sprites + O(1) swapRemove)
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.x += p.vx * dt;
@@ -1480,26 +1511,31 @@ export class XGalagaScene extends Phaser.Scene {
       p.sprite.setPosition(p.x, p.y);
 
       if (p.y < -35 || p.y > height + 35 || p.x < -35 || p.x > width + 35) {
-        p.sprite.destroy();
-        this.projectiles.splice(i, 1);
+        this.releaseProjectileSprite(p);
+        swapRemove(this.projectiles, i);
         continue;
       }
 
       if (p.isPlayer) {
-        for (const enemy of this.enemies) {
-          const hitRadius = enemy.type === 'boss' ? 56 : 22;
-          if (Phaser.Math.Distance.Between(p.x, p.y, enemy.x, enemy.y) < hitRadius) {
-            p.sprite.destroy();
-            this.projectiles.splice(i, 1);
+        for (let eIdx = 0; eIdx < this.enemies.length; eIdx++) {
+          const enemy = this.enemies[eIdx];
+          const hitRadius = enemy.type === 'boss' ? 60 : 26;
+          const dx = p.x - enemy.x;
+          const dy = p.y - enemy.y;
+          if (dx * dx + dy * dy < hitRadius * hitRadius) {
+            this.releaseProjectileSprite(p);
+            swapRemove(this.projectiles, i);
             this.hitEnemy(enemy, 1);
             break;
           }
         }
       } else {
-        const playerRadius = this.hasDualFighter ? 30 : 17;
-        if (Phaser.Math.Distance.Between(p.x, p.y, this.playerX, this.playerY) < playerRadius) {
-          p.sprite.destroy();
-          this.projectiles.splice(i, 1);
+        const playerRadius = this.hasDualFighter ? 22 : 12; // forgiving inner ship core
+        const dx = p.x - this.playerX;
+        const dy = p.y - this.playerY;
+        if (dx * dx + dy * dy < playerRadius * playerRadius) {
+          this.releaseProjectileSprite(p);
+          swapRemove(this.projectiles, i);
           this.damagePlayer();
         }
       }
@@ -1514,17 +1550,21 @@ export class XGalagaScene extends Phaser.Scene {
 
       if (p.y > height + 35) {
         p.container.destroy();
-        this.powerups.splice(i, 1);
+        swapRemove(this.powerups, i);
         continue;
       }
 
-      if (Phaser.Math.Distance.Between(p.x, p.y, this.playerX, this.playerY) < 36) {
+      const pdx = p.x - this.playerX;
+      const pdy = p.y - this.playerY;
+      if (pdx * pdx + pdy * pdy < 1681) {
         this.collectPowerUp(p);
       }
     }
 
-    // 7. Update Enemies & Swooping Dives
+    // 7. Update Enemies & Swooping Dives (timed for AI telemetry)
+    const aiStartMs = performance.now();
     this.updateEnemies(dt, width, height);
+    PerformanceMonitor.recordAiTime(performance.now() - aiStartMs);
 
     // 8. Co-op Wingmen sync & rendering
     if (this.isOnlineMatch) {
@@ -1567,7 +1607,7 @@ export class XGalagaScene extends Phaser.Scene {
       s.x += s.vx * dt;
       s.y += s.vy * dt;
       if (s.y < -24) {
-        this.remoteShots.splice(i, 1);
+        swapRemove(this.remoteShots, i);
         continue;
       }
       g.fillStyle(s.color, 0.72);

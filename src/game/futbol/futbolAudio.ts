@@ -450,6 +450,167 @@ class FutbolAudioEngine {
     }
   }
 
+  public playCardSting(card: 'yellow' | 'red' | 'double_yellow'): void {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Dramatic broadcast low-brass stinger
+    const notes =
+      card === 'yellow'
+        ? [196.0, 233.08, 293.66]
+        : [146.83, 174.61, 207.65, 293.66];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = card === 'yellow' ? 'triangle' : 'sawtooth';
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(card === 'yellow' ? 1100 : 880, now);
+
+      osc.frequency.setValueAtTime(freq, now + i * 0.04);
+      gain.gain.setValueAtTime(0.001, now + i * 0.04);
+      gain.gain.linearRampToValueAtTime(card === 'yellow' ? 0.065 : 0.075, now + i * 0.04 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.04 + (card === 'yellow' ? 0.55 : 0.85));
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.04);
+      osc.stop(now + i * 0.04 + 0.9);
+    });
+  }
+
+  public playOffsideFlag(): void {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Crisp cloth flag snap + short double chime
+    const len = Math.floor(ctx.sampleRate * 0.12);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.9);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1600, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.11, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    noise.start(now);
+
+    [587.33, 440.0].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + 0.06 + idx * 0.11);
+      gain.gain.setValueAtTime(0.055, now + 0.06 + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06 + idx * 0.11 + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + 0.06 + idx * 0.11);
+      osc.stop(now + 0.06 + idx * 0.11 + 0.18);
+    });
+  }
+
+  public playMedicalAlert(): void {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Urgent double referee whistle + hushed concern tone
+    [0, 0.24].forEach((offset) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(2920, now + offset);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.075, now + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.17);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.19);
+    });
+    this.playCrowdReaction('ooh');
+  }
+
+  public playSubstitutionBoard(): void {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Electronic 4th-official board tone + stadium applause
+    [659.25, 880.0].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+      gain.gain.setValueAtTime(0.06, now + idx * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.09);
+      osc.stop(now + idx * 0.09 + 0.24);
+    });
+
+    // Warm rhythmic stadium applause burst
+    const dur = 1.15;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      const env = Math.sin(t * Math.PI) * (0.72 + 0.28 * Math.sin(t * 28));
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.Q.setValueAtTime(0.9, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.004, now);
+    ng.gain.linearRampToValueAtTime(0.095, now + 0.22);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    noise.start(now + 0.12);
+  }
+
+  public playFulltimeFanfare(isWinner: boolean): void {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    this.playCrowdReaction(isWinner ? 'cheer' : 'ooh');
+    const chord = isWinner
+      ? [261.63, 329.63, 392.0, 523.25, 659.25]
+      : [220.0, 261.63, 329.63];
+    chord.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + 0.22 + i * 0.085);
+      gain.gain.setValueAtTime(0.001, now + 0.22 + i * 0.085);
+      gain.gain.linearRampToValueAtTime(0.08, now + 0.26 + i * 0.085);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 1.15 + i * 0.085);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + 0.22 + i * 0.085);
+      osc.stop(now + 1.22 + i * 0.085);
+    });
+  }
+
   public playUiClick(): void {
     SoundSystem.getInstance().playButtonClick();
   }

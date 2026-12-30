@@ -25,49 +25,40 @@ import { TelemetryService } from '../telemetry/TelemetryService';
 import { multiplayerClient } from '../../services/multiplayerClient';
 import { deriveSubSeed, mulberry32 } from '../multiplayer/gameRules';
 
+import { isMobilePerfDevice } from '../config/mobilePerf';
+import { ParticleFX } from '../graphics/ParticleFX';
+
 export interface MissionObjective {
   id: string;
   text: string;
   completed: boolean;
 }
 
-function lineSegmentIntersectsAABB(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
+/**
+ * Lightweight, forgiving, allocation-free box check replacing exact
+ * Liang-Barsky segment-vs-AABB intersection.
+ */
+function simpleProjectileHitsBox(
+  prevX: number,
+  prevY: number,
+  x: number,
+  y: number,
   minX: number,
   minY: number,
   maxX: number,
-  maxY: number
+  maxY: number,
+  pad: number
 ): boolean {
-  if (x1 >= minX && x1 <= maxX && y1 >= minY && y1 <= maxY) return true;
-  if (x2 >= minX && x2 <= maxX && y2 >= minY && y2 <= maxY) return true;
-
-  let tmin = 0;
-  let tmax = 1;
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-
-  const p = [-dx, dx, -dy, dy];
-  const q = [x1 - minX, maxX - x1, y1 - minY, maxY - y1];
-
-  for (let i = 0; i < 4; i++) {
-    if (p[i] === 0) {
-      if (q[i] < 0) return false;
-    } else {
-      const t = q[i] / p[i];
-      if (p[i] < 0) {
-        if (t > tmax) return false;
-        if (t > tmin) tmin = t;
-      } else {
-        if (t < tmin) return false;
-        if (t < tmax) tmax = t;
-      }
-    }
-  }
-
-  return tmin <= tmax;
+  const bMinX = minX - pad;
+  const bMaxX = maxX + pad;
+  const bMinY = minY - pad;
+  const bMaxY = maxY + pad;
+  const segMinX = prevX < x ? prevX : x;
+  const segMaxX = prevX > x ? prevX : x;
+  if (segMaxX < bMinX || segMinX > bMaxX) return false;
+  const segMinY = prevY < y ? prevY : y;
+  const segMaxY = prevY > y ? prevY : y;
+  return segMaxY >= bMinY && segMinY <= bMaxY;
 }
 
 export class GameplayScene extends Phaser.Scene {
@@ -84,6 +75,7 @@ export class GameplayScene extends Phaser.Scene {
   private enemies: EnemyEntity[] = [];
   private powerups: PowerupEntity[] = [];
   private sceneryObjects: ContextObject[] = [];
+  private particleFX?: ParticleFX;
 
   // Player Active Abilities & Powerups
   private hasShield: boolean = false;
@@ -253,11 +245,17 @@ export class GameplayScene extends Phaser.Scene {
     this.dichopticRenderer = undefined;
     this.cameras.main.setBackgroundColor(0x06091b);
 
+    this.particleFX = new ParticleFX(this);
+
     this.events.once('shutdown', () => {
       DichopticObject.directRenderMode = true;
       if (this.dichopticRenderer) {
         this.dichopticRenderer.destroy();
         this.dichopticRenderer = undefined;
+      }
+      if (this.particleFX) {
+        this.particleFX.destroy();
+        this.particleFX = undefined;
       }
       if (this.mpRelayUnsub) {
         this.mpRelayUnsub();
@@ -2791,26 +2789,12 @@ export class GameplayScene extends Phaser.Scene {
   }
 
   private spawnParticleBurst(x: number, y: number, color: number): void {
-    for (let i = 0; i < 14; i++) {
-      const angle = (i * Math.PI * 2) / 14;
-      const speed = Phaser.Math.Between(60, 150);
-      const dot = this.add.graphics();
-      dot.fillStyle(color, 1);
-      dot.fillCircle(0, 0, 4);
-      dot.setPosition(x, y);
-      dot.setDepth(280);
-
-      this.tweens.add({
-        targets: dot,
-        x: x + Math.cos(angle) * speed,
-        y: y + Math.sin(angle) * speed,
-        alpha: 0,
-        scale: 0.1,
-        duration: 500,
-        ease: 'Quad.easeOut',
-        onComplete: () => dot.destroy(),
-      });
+    if (this.particleFX) {
+      this.particleFX.emitBurst(x, y, color, 14, 150, 'circle');
+      return;
     }
+    this.particleFX = new ParticleFX(this);
+    this.particleFX.emitBurst(x, y, color, 14, 150, 'circle');
   }
 
   private spawnFloatingText(x: number, y: number, msg: string): void {
@@ -3526,8 +3510,10 @@ export class GameplayScene extends Phaser.Scene {
     }
   }
 
-  update(time: number, delta: number): void {
+  update(time: number, rawDelta: number): void {
     if (this.isPaused) return;
+    const delta = Math.min(rawDelta, 50);
+    this.particleFX?.update(delta);
     if (!this.isVictoryActive && !this.isPlayerDying && !this.isLandingSequenceActive) {
       AchievementManager.tickErrorFree('space_treasure', delta);
     }
@@ -3551,6 +3537,10 @@ export class GameplayScene extends Phaser.Scene {
     if (this.player) {
       this.player.update(delta, this.worldWidth, this.worldHeight);
 
+      const camView = this.cameras.main.worldView;
+      const cullMinX = camView.x - 220;
+      const cullMaxX = camView.right + 220;
+
       // Check Zone name based on player coordinates
       const pPos = this.player.getPosition();
       let newZone = 'Valle Estelar';
@@ -3572,30 +3562,43 @@ export class GameplayScene extends Phaser.Scene {
         });
       }
 
-      // Check proximity prompts and auto-interact for power cells and crystals
-      this.npcs.forEach((npc) => {
-        const dist = Phaser.Math.Distance.Between(pPos.x, pPos.y, npc.getPosition().x, npc.getPosition().y);
-        npc.setPromptVisible(dist <= 75);
+      // Check proximity prompts and auto-interact (culled to camera viewport + margin)
+      for (let i = 0; i < this.npcs.length; i++) {
+        const npc = this.npcs[i];
+        const nPos = npc.getPosition();
+        if (nPos.x < cullMinX || nPos.x > cullMaxX) continue;
+        const dx = pPos.x - nPos.x;
+        const dy = pPos.y - nPos.y;
+        npc.setPromptVisible(dx * dx + dy * dy <= 5625);
         npc.update(delta);
-      });
+      }
 
-      // Interactive map flora sway & proximity squishy bounce for 8-year-old fun
-      this.sceneryObjects.forEach((decor) => {
+      // Interactive map flora sway & proximity squishy bounce (frustum-culled)
+      for (let i = 0; i < this.sceneryObjects.length; i++) {
+        const decor = this.sceneryObjects[i];
+        const dPos = decor.getPosition();
+        if (dPos.x < cullMinX || dPos.x > cullMaxX) continue;
         decor.update(time, delta);
-        const dist = Phaser.Math.Distance.Between(pPos.x, pPos.y, decor.getPosition().x, decor.getPosition().y);
-        if (dist <= 55) {
+        const dx = pPos.x - dPos.x;
+        const dy = pPos.y - dPos.y;
+        if (dx * dx + dy * dy <= 3025) {
           decor.triggerBounce(time);
         }
-      });
+      }
 
-      this.interactiveObjects.forEach((io) => {
-        const dist = Phaser.Math.Distance.Between(pPos.x, pPos.y, io.getPosition().x, io.getPosition().y);
-        if (dist <= 45 && io.objectType === 'power_cell' && !io.isActivated) {
+      for (let i = 0; i < this.interactiveObjects.length; i++) {
+        const io = this.interactiveObjects[i];
+        const ioPos = io.getPosition();
+        if (ioPos.x < cullMinX || ioPos.x > cullMaxX) continue;
+        const dx = pPos.x - ioPos.x;
+        const dy = pPos.y - ioPos.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq <= 2025 && io.objectType === 'power_cell' && !io.isActivated) {
           this.handleObjectInteraction(io);
         }
-        io.setPromptVisible(dist <= 75);
+        io.setPromptVisible(dSq <= 5625);
         io.update(delta);
-      });
+      }
 
       // Check powerup collections
       this.powerups.forEach((pup) => {
@@ -3649,7 +3652,8 @@ export class GameplayScene extends Phaser.Scene {
         for (const enemy of this.enemies) {
           if (!enemy.isDefeated) {
             const bounds = enemy.getHitBounds();
-            if (lineSegmentIntersectsAABB(prevX, prevY, proj.x, proj.y, bounds.minX, bounds.minY, bounds.maxX, bounds.maxY)) {
+            // Generous simple box hitbox on enemies so player shots register cleanly without pixel hunting
+            if (simpleProjectileHitsBox(prevX, prevY, proj.x, proj.y, bounds.minX, bounds.minY, bounds.maxX, bounds.maxY, 8)) {
               hit = true;
               this.spawnParticleBurst(proj.x, proj.y, 0x38bdf8);
               const dmg = ShopManager.getInstance().getLaserDamage();
@@ -3685,15 +3689,18 @@ export class GameplayScene extends Phaser.Scene {
           }
 
           const ePos = enemy.getPosition();
-          const dist = Phaser.Math.Distance.Between(pPos.x, pPos.y, ePos.x, ePos.y);
+          const dx = pPos.x - ePos.x;
+          const dy = pPos.y - ePos.y;
 
-          // Physical contact check: damage only on direct body overlap (dist <= 22)
-          if (dist <= 22 && !this.isPlayerDying && !this.isPlayerInvulnerable) {
+          // Simple forgiving contact box (no Math.hypot)
+          if (dx * dx + dy * dy <= 324 && !this.isPlayerDying && !this.isPlayerInvulnerable) {
             const dmg = enemy.enemyType === 'boss_crystal_lord' ? 20 : 12;
             this.damagePlayer(dmg, enemy.enemyName);
           }
         }
       });
+
+      const isMobile = isMobilePerfDevice();
 
       // Update Enemy Projectiles
       for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
@@ -3701,26 +3708,28 @@ export class GameplayScene extends Phaser.Scene {
         const prevX = proj.x;
         const prevY = proj.y;
         const dtSec = delta / 1000;
-        proj.x += proj.vx * dtSec;
-        proj.y += proj.vy * dtSec;
-        proj.distance += Math.hypot(proj.vx * dtSec, proj.vy * dtSec);
+        const stepX = proj.vx * dtSec;
+        const stepY = proj.vy * dtSec;
+        proj.x += stepX;
+        proj.y += stepY;
+        proj.distance += Math.abs(stepX) + Math.abs(stepY);
         proj.graphics.setPosition(proj.x, proj.y);
 
-        // Particle trail behind traveling projectile
-        if (Math.random() < 0.3) {
+        // Lighter particle trail on mobile
+        if (Math.random() < (isMobile ? 0.08 : 0.25)) {
           this.spawnParticleBurst(proj.x - proj.vx * 0.02, proj.y - proj.vy * 0.02, 0xef4444);
         }
 
-        // Check continuous segment collision with player bounding box
-        const playerMinX = pPos.x - 26;
-        const playerMaxX = pPos.x + 26;
-        const playerMinY = pPos.y - 55;
-        const playerMaxY = pPos.y + 20;
+        // Simple forgiving inner player core box (no exact hitbox)
+        const playerMinX = pPos.x - 19;
+        const playerMaxX = pPos.x + 19;
+        const playerMinY = pPos.y - 44;
+        const playerMaxY = pPos.y + 14;
 
         if (
           !this.isPlayerDying &&
           !this.isPlayerInvulnerable &&
-          lineSegmentIntersectsAABB(
+          simpleProjectileHitsBox(
             prevX,
             prevY,
             proj.x,
@@ -3728,7 +3737,8 @@ export class GameplayScene extends Phaser.Scene {
             playerMinX,
             playerMinY,
             playerMaxX,
-            playerMaxY
+            playerMaxY,
+            0
           )
         ) {
           this.spawnParticleBurst(proj.x, proj.y, 0xef4444);

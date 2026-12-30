@@ -35,6 +35,12 @@ import {
   TreasureChest,
   VillagerCage,
 } from './guardianesTypes';
+import { SpatialHashGrid } from '../performance/ObjectPool';
+import { swapRemove } from '../performance/GamePerfUtils';
+import { PerformanceManager } from '../performance/PerformanceManager';
+import { PerformanceMonitor } from '../performance/PerformanceMonitor';
+
+const guardianEnemyGrid = new SpatialHashGrid<EnemyEntity>(140);
 
 let nextUid = 1;
 const uid = (prefix: string) => `${prefix}_${nextUid++}`;
@@ -1409,6 +1415,13 @@ export function updateMissionState(
   state.camera.x += (desiredCamX - state.camera.x) * camLerp;
   state.camera.y += (desiredCamY - state.camera.y) * camLerp;
 
+  // Rebuild SpatialHashGrid once per tick for fast camp, cage, AI & projectile queries
+  guardianEnemyGrid.clear();
+  for (let i = 0; i < state.enemies.length; i++) {
+    const e = state.enemies[i];
+    if (e.hp > 0) guardianEnemyGrid.insert(e);
+  }
+
   // 3. Camps Capture & Periodic Reinforcements
   let allCampsCaptured = true;
   for (const camp of state.camps) {
@@ -1416,12 +1429,31 @@ export function updateMissionState(
     if (camp.captured) continue;
     allCampsCaptured = false;
 
-    const defendersAlive = state.enemies.filter(
-      (e) => e.hp > 0 && Math.hypot(e.x - camp.x, e.y - camp.y) < camp.radius + 70
-    ).length;
+    const defRange = camp.radius + 70;
+    const defRangeSq = defRange * defRange;
+    const nearEnemies = guardianEnemyGrid.queryRadius(camp.x, camp.y, defRange);
+    let defendersAlive = 0;
+    for (let k = 0; k < nearEnemies.length; k++) {
+      const e = nearEnemies[k];
+      if (e.hp > 0) {
+        const dx = e.x - camp.x;
+        const dy = e.y - camp.y;
+        if (dx * dx + dy * dy < defRangeSq) defendersAlive++;
+      }
+    }
 
-    const heroNear = hero.respawnTimer <= 0 && Math.hypot(hero.x - camp.x, hero.y - camp.y) <= camp.radius + 25;
-    const alliesNear = state.allies.filter((a) => Math.hypot(a.x - camp.x, a.y - camp.y) <= camp.radius + 25).length;
+    const allyRange = camp.radius + 25;
+    const allyRangeSq = allyRange * allyRange;
+    const hdx = hero.x - camp.x;
+    const hdy = hero.y - camp.y;
+    const heroNear = hero.respawnTimer <= 0 && hdx * hdx + hdy * hdy <= allyRangeSq;
+    let alliesNear = 0;
+    for (let k = 0; k < state.allies.length; k++) {
+      const a = state.allies[k];
+      const adx = a.x - camp.x;
+      const ady = a.y - camp.y;
+      if (adx * adx + ady * ady <= allyRangeSq) alliesNear++;
+    }
 
     if ((heroNear || alliesNear > 0) && defendersAlive === 0) {
       camp.captureProgress = Math.min(100, camp.captureProgress + (36 + alliesNear * 12) * dt);
@@ -1479,9 +1511,29 @@ export function updateMissionState(
       if (cage.cheerTimer > 0) cage.cheerTimer -= dt;
       continue;
     }
-    const guards = state.enemies.filter((e) => e.hp > 0 && Math.hypot(e.x - cage.x, e.y - cage.y) < 95).length;
-    const heroNear = hero.respawnTimer <= 0 && Math.hypot(hero.x - cage.x, hero.y - cage.y) <= 72;
-    const allyNear = state.allies.some((a) => Math.hypot(a.x - cage.x, a.y - cage.y) <= 72);
+    const nearCageEnemies = guardianEnemyGrid.queryRadius(cage.x, cage.y, 95);
+    let guards = 0;
+    for (let k = 0; k < nearCageEnemies.length; k++) {
+      const e = nearCageEnemies[k];
+      if (e.hp > 0) {
+        const dx = e.x - cage.x;
+        const dy = e.y - cage.y;
+        if (dx * dx + dy * dy < 9025) guards++;
+      }
+    }
+    const cdx = hero.x - cage.x;
+    const cdy = hero.y - cage.y;
+    const heroNear = hero.respawnTimer <= 0 && cdx * cdx + cdy * cdy <= 5184;
+    let allyNear = false;
+    for (let k = 0; k < state.allies.length; k++) {
+      const a = state.allies[k];
+      const adx = a.x - cage.x;
+      const ady = a.y - cage.y;
+      if (adx * adx + ady * ady <= 5184) {
+        allyNear = true;
+        break;
+      }
+    }
     if ((heroNear || allyNear) && guards === 0) {
       cage.rescueProgress = Math.min(100, cage.rescueProgress + 62 * dt);
       if (cage.rescueProgress >= 100) {
@@ -1569,7 +1621,8 @@ export function updateMissionState(
     }
   }
 
-  // 7. Allied Squad AI
+  // 7. Allied Squad AI (timed for real PerformanceMonitor AI telemetry)
+  const aiStartMs = performance.now();
   for (let i = state.allies.length - 1; i >= 0; i--) {
     const a = state.allies[i];
     if (a.attackCd > 0) a.attackCd = Math.max(0, a.attackCd - dt);
@@ -1580,7 +1633,7 @@ export function updateMissionState(
       a.lifeTimer -= dt;
       if (a.lifeTimer <= 0) {
         spawnParticles(state, a.x, a.y, '#34d399', 8);
-        state.allies.splice(i, 1);
+        swapRemove(state.allies, i);
         continue;
       }
     }
@@ -1665,7 +1718,7 @@ export function updateMissionState(
   for (let i = state.enemies.length - 1; i >= 0; i--) {
     const e = state.enemies[i];
     if (e.hp <= 0) {
-      state.enemies.splice(i, 1);
+      swapRemove(state.enemies, i);
       continue;
     }
     if (e.type === 'boss') bossAlive = true;
@@ -1682,7 +1735,7 @@ export function updateMissionState(
       if (Math.random() < 0.18) spawnParticles(state, e.x, e.y - 8, '#f97316', 1);
       if (e.hp <= 0) {
         onEnemyKilled(state, e);
-        state.enemies.splice(i, 1);
+        swapRemove(state.enemies, i);
         continue;
       }
     }
@@ -1815,23 +1868,30 @@ export function updateMissionState(
     }
   }
 
-  // 9. Projectiles Update & Collisions
+  PerformanceMonitor.recordAiTime(performance.now() - aiStartMs);
+
+  // 9. Projectiles Update & Collisions (SpatialHashGrid accelerated)
   for (let i = state.projectiles.length - 1; i >= 0; i--) {
     const p = state.projectiles[i];
     p.life -= dt;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     if (p.life <= 0 || p.x < 0 || p.x > state.worldW || p.y < 0 || p.y > state.worldH) {
-      state.projectiles.splice(i, 1);
+      swapRemove(state.projectiles, i);
       continue;
     }
 
     if (p.team === 'ally') {
       let remove = false;
-      for (const e of state.enemies) {
+      const nearby = guardianEnemyGrid.queryRadius(p.x, p.y, p.radius + 44);
+      for (let k = 0; k < nearby.length; k++) {
+        const e = nearby[k];
         if (e.hp <= 0) continue;
         if (p.hitIds?.has(e.id)) continue;
-        if (Math.hypot(e.x - p.x, e.y - p.y) <= e.radius + p.radius) {
+        const rSum = e.radius + p.radius;
+        const dx = e.x - p.x;
+        const dy = e.y - p.y;
+        if (dx * dx + dy * dy <= rSum * rSum) {
           if (p.aoeRadius) {
             guardianesAudio.playFireballBoom();
             state.effects.push({
@@ -1845,12 +1905,19 @@ export function updateMissionState(
               color: p.color,
               team: 'ally',
             });
-            for (const oe of state.enemies) {
-              if (oe.hp > 0 && Math.hypot(oe.x - p.x, oe.y - p.y) <= p.aoeRadius + oe.radius) {
-                damageEnemy(state, oe, p.damage, p.kind === 'fireball', 0, 0);
-                if (p.burnDps) {
-                  oe.burnTimer = Math.max(oe.burnTimer, 3.0);
-                  oe.burnDps = Math.max(oe.burnDps, p.burnDps);
+            const aoeTargets = guardianEnemyGrid.queryRadius(p.x, p.y, p.aoeRadius + 44);
+            for (let m = 0; m < aoeTargets.length; m++) {
+              const oe = aoeTargets[m];
+              if (oe.hp > 0) {
+                const ar = p.aoeRadius + oe.radius;
+                const adx = oe.x - p.x;
+                const ady = oe.y - p.y;
+                if (adx * adx + ady * ady <= ar * ar) {
+                  damageEnemy(state, oe, p.damage, p.kind === 'fireball', 0, 0);
+                  if (p.burnDps) {
+                    oe.burnTimer = Math.max(oe.burnTimer, 3.0);
+                    oe.burnDps = Math.max(oe.burnDps, p.burnDps);
+                  }
                 }
               }
             }
@@ -1873,30 +1940,42 @@ export function updateMissionState(
           }
         }
       }
-      if (remove) state.projectiles.splice(i, 1);
+      if (remove) swapRemove(state.projectiles, i);
     } else {
       // Enemy projectile hits hero, allies, or fortress
       let hit = false;
-      if (hero.respawnTimer <= 0 && Math.hypot(hero.x - p.x, hero.y - p.y) <= hero.radius + p.radius) {
+      const hSum = hero.radius + p.radius;
+      const hdx = hero.x - p.x;
+      const hdy = hero.y - p.y;
+      if (hero.respawnTimer <= 0 && hdx * hdx + hdy * hdy <= hSum * hSum) {
         damageHero(state, p.damage);
         hit = true;
       }
       if (!hit) {
-        for (const a of state.allies) {
-          if (Math.hypot(a.x - p.x, a.y - p.y) <= a.radius + p.radius) {
+        for (let k = 0; k < state.allies.length; k++) {
+          const a = state.allies[k];
+          const aSum = a.radius + p.radius;
+          const adx = a.x - p.x;
+          const ady = a.y - p.y;
+          if (adx * adx + ady * ady <= aSum * aSum) {
             damageAlly(state, a, p.damage);
             hit = true;
             break;
           }
         }
       }
-      if (!hit && Math.hypot(state.fortress.x - p.x, state.fortress.y - p.y) <= 68 + p.radius) {
-        damageFortress(state, p.damage);
-        hit = true;
+      if (!hit) {
+        const fSum = 68 + p.radius;
+        const fdx = state.fortress.x - p.x;
+        const fdy = state.fortress.y - p.y;
+        if (fdx * fdx + fdy * fdy <= fSum * fSum) {
+          damageFortress(state, p.damage);
+          hit = true;
+        }
       }
       if (hit) {
         spawnParticles(state, p.x, p.y, p.color, 7);
-        state.projectiles.splice(i, 1);
+        swapRemove(state.projectiles, i);
       }
     }
   }
@@ -1945,7 +2024,7 @@ export function updateMissionState(
       }
     }
 
-    if (fx.life <= 0) state.effects.splice(i, 1);
+    if (fx.life <= 0) swapRemove(state.effects, i);
   }
 
   // 11. Loot Drops Pickup & Physics
@@ -1959,13 +2038,16 @@ export function updateMissionState(
     l.vy *= 0.88;
 
     if (hero.respawnTimer <= 0) {
-      const d = Math.hypot(hero.x - l.x, hero.y - l.y);
-      if (d < 105) {
+      const dx = hero.x - l.x;
+      const dy = hero.y - l.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < 11025) {
+        const d = Math.sqrt(dSq);
         // Magnetic pull toward hero
-        l.x += ((hero.x - l.x) / Math.max(1, d)) * 280 * dt;
-        l.y += ((hero.y - l.y) / Math.max(1, d)) * 280 * dt;
+        l.x += (dx / Math.max(1, d)) * 280 * dt;
+        l.y += (dy / Math.max(1, d)) * 280 * dt;
       }
-      if (d < 30) {
+      if (dSq < 900) {
         if (l.kind === 'gold') {
           state.gold += l.value;
           state.goldEarned += l.value;
@@ -1982,11 +2064,11 @@ export function updateMissionState(
           pushFloatingText(state, l.x, l.y - 16, `+${mp} Maná`, '#60a5fa', 1.0);
           guardianesAudio.playMagicCast();
         }
-        state.loots.splice(i, 1);
+        swapRemove(state.loots, i);
         continue;
       }
     }
-    if (l.life <= 0) state.loots.splice(i, 1);
+    if (l.life <= 0) swapRemove(state.loots, i);
   }
 
   // 12. Floating Texts & Particles
@@ -1994,7 +2076,7 @@ export function updateMissionState(
     const ft = state.floatingTexts[i];
     ft.life -= dt;
     ft.y += ft.vy * dt;
-    if (ft.life <= 0) state.floatingTexts.splice(i, 1);
+    if (ft.life <= 0) swapRemove(state.floatingTexts, i);
   }
   for (let i = state.particles.length - 1; i >= 0; i--) {
     const pt = state.particles[i];
@@ -2002,14 +2084,14 @@ export function updateMissionState(
     pt.x += pt.vx * dt;
     pt.y += pt.vy * dt;
     if (pt.gravity) pt.vy += pt.gravity * dt;
-    if (pt.life <= 0) state.particles.splice(i, 1);
+    if (pt.life <= 0) swapRemove(state.particles, i);
   }
 
   // 13. Clean up dead allies
   for (let i = state.allies.length - 1; i >= 0; i--) {
     if (state.allies[i].hp <= 0) {
       spawnParticles(state, state.allies[i].x, state.allies[i].y, '#94a3b8', 8);
-      state.allies.splice(i, 1);
+      swapRemove(state.allies, i);
     }
   }
 
@@ -2181,12 +2263,17 @@ function findNearestEnemy(
   maxDist: number
 ): EnemyEntity | null {
   let best: EnemyEntity | null = null;
-  let bestD = maxDist;
-  for (const e of state.enemies) {
+  let bestDSq = maxDist * maxDist;
+  const candidates =
+    maxDist <= 420 ? guardianEnemyGrid.queryRadius(x, y, maxDist) : state.enemies;
+  for (let i = 0; i < candidates.length; i++) {
+    const e = candidates[i];
     if (e.hp <= 0) continue;
-    const d = Math.hypot(e.x - x, e.y - y);
-    if (d < bestD) {
-      bestD = d;
+    const dx = e.x - x;
+    const dy = e.y - y;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDSq) {
+      bestDSq = dSq;
       best = e;
     }
   }
@@ -2401,8 +2488,11 @@ function spawnParticles(
   color: string,
   count: number
 ): void {
-  for (let i = 0; i < count; i++) {
-    if (state.particles.length > 160) state.particles.shift();
+  const profile = PerformanceManager.getProfile();
+  const maxAllowed = Math.max(55, Math.min(180, profile.maxParticles));
+  const scaledCount = Math.max(1, Math.round(count * profile.particleScale));
+  for (let i = 0; i < scaledCount; i++) {
+    if (state.particles.length >= maxAllowed) break;
     const ang = Math.random() * Math.PI * 2;
     const spd = 45 + Math.random() * 140;
     state.particles.push({

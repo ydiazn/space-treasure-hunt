@@ -33,6 +33,7 @@ import {
   multiplayerClient,
 } from '../services/multiplayerClient';
 import { getGameMultiplayerSpec, getModeRuleSpec } from '../game/multiplayer/gameRules';
+import { useOnlineStatus } from '../hooks/usePWA';
 
 interface MultiplayerLobbyProps {
   initialSceneKey?: string;
@@ -51,6 +52,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   initialRoomCode,
   onEnterActiveGame,
 }) => {
+  const isOnline = useOnlineStatus();
   const [snap, setSnap] = useState<MpSnapshot>(() => multiplayerClient.getSnapshot());
   const [playerName, setPlayerName] = useState<string>(() => multiplayerClient.getPlayerName());
 
@@ -121,6 +123,10 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   }, [initialRoomCode, autoJoinedInitial, snap.connectionStatus, snap.room, playerName]);
 
   const refreshNetworkAndRooms = useCallback(async () => {
+    if (!isOnline) {
+      setLoadingRooms(false);
+      return;
+    }
     setLoadingRooms(true);
     const [net, rooms] = await Promise.all([
       multiplayerClient.fetchNetworkInfo(),
@@ -129,10 +135,12 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     if (net) setNetworkInfo(net);
     setPublicRooms(rooms);
     setLoadingRooms(false);
-  }, []);
+  }, [isOnline]);
 
   useEffect(() => {
-    multiplayerClient.connect();
+    if (isOnline) {
+      multiplayerClient.connect();
+    }
     const unsub = multiplayerClient.subscribe(setSnap);
     refreshNetworkAndRooms();
     const timer = window.setInterval(refreshNetworkAndRooms, 6000);
@@ -140,7 +148,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
       unsub();
       clearInterval(timer);
     };
-  }, [refreshNetworkAndRooms]);
+  }, [refreshNetworkAndRooms, isOnline]);
 
   const handleCopy = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -162,6 +170,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
   const handleCreateRoom = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) return;
     const cleanName = playerName.trim() || multiplayerClient.getPlayerName();
     multiplayerClient.setPlayerName(cleanName);
     multiplayerClient.createRoom({
@@ -177,6 +186,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   };
 
   const handleJoinRoom = (codeToJoin: string) => {
+    if (!isOnline) return;
     const cleanCode = codeToJoin.trim().toUpperCase();
     if (!cleanCode) return;
     const cleanName = playerName.trim() || multiplayerClient.getPlayerName();
@@ -185,6 +195,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   };
 
   const handleFindMatch = () => {
+    if (!isOnline) return;
     const cleanName = playerName.trim() || multiplayerClient.getPlayerName();
     multiplayerClient.setPlayerName(cleanName);
     multiplayerClient.findMatch({
@@ -247,7 +258,9 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           >
             <Signal className="w-4 h-4" />
             <span>
-              {snap.connectionStatus === 'connected'
+              {!isOnline
+                ? 'Sin conexión a Internet'
+                : snap.connectionStatus === 'connected'
                 ? `Conectado (${snap.pingMs} ms)`
                 : snap.connectionStatus === 'connecting'
                 ? 'Conectando...'
@@ -272,6 +285,20 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           </div>
         </div>
       </div>
+
+      {!isOnline && (
+        <div className="rounded-xl bg-amber-950/75 border border-amber-400/55 px-4 py-3 flex items-start gap-3 text-xs text-amber-100 shadow-lg">
+          <WifiOff className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="font-extrabold text-amber-200">
+              Multijugador online no disponible sin conexión
+            </div>
+            <p className="text-amber-100/85 leading-relaxed">
+              Las salas WiFi/online y el emparejamiento requieren conexión activa con el servidor. Mientras tanto, puedes regresar al <strong>Catálogo</strong> y seguir jugando sin conexión a los juegos locales ya cargados.
+            </p>
+          </div>
+        </div>
+      )}
 
       {snap.lastError && (
         <div className="rounded-xl bg-rose-950/70 border border-rose-500/60 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-200">

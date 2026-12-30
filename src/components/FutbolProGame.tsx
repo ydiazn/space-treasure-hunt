@@ -10,27 +10,37 @@ import {
   ChevronLeft,
   ChevronRight,
   CloudRain,
+  Coins,
+  Crosshair,
   Dumbbell,
   Eye,
   FastForward,
   Flame,
   Gamepad2,
+  Globe,
   HeartPulse,
   Lock,
+  MapPin,
   Maximize,
+  Medal,
   Mic,
   Minimize,
   Moon,
+  Palette,
   Pause,
   Play,
+  RotateCcw,
   Settings,
   Shield,
   ShoppingBag,
   Sparkles,
   Sun,
+  Sunset,
+  Target,
   Trophy,
   User,
   Users,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -43,36 +53,55 @@ import {
   applyMatchToStandings,
   BASE_CLUBS_LIST,
   CareerSaveState,
+  CHALLENGES_CATALOG,
+  ChallengeDefinition,
+  ChallengeMode,
   Club,
   computeOvr,
+  createCupTournament,
+  createDefaultMissionState,
+  createDefaultSeasonRanking,
   createNewCareerSave,
   createNewManagerSave,
+  CupBracketMatch,
+  CupType,
   FootballPlayer,
   FormationId,
   FORMATIONS,
   FutbolSaveRoot,
+  getAllTeamsMap,
   getClubAverageOvr,
   getInitialClubsMap,
   getPlayerAvgRating,
   getPlayerPassAccuracy,
   getPlayerSeasonStats,
+  getSeasonDivision,
+  getStadiumById,
   LeagueFixture,
   loadFutbolSave,
   ManagerSaveState,
   MatchDifficulty,
+  MISSIONS_CATALOG,
+  NATIONAL_TEAMS_LIST,
   PlayerAttributes,
   PlayerPosition,
+  resolveCupUserMatchAndAdvance,
   sanitizeManagerSave,
   saveFutbolRoot,
   simulateAiMatchResult,
   sortStandings,
+  STADIUMS,
+  StadiumId,
+  StoryChapter,
   TACTIC_META,
   TacticStyle,
 } from '../game/futbol/futbolData';
 import {
+  CinematicEventType,
   confirmForcedHomeSub,
   createMatchState,
   cycleFreeKickPassTarget,
+  MatchCinematicState,
   MatchInput,
   MatchRuntimeState,
   MatchWeather,
@@ -85,16 +114,26 @@ import {
   refreshLivePlayerRatings,
   resumeFromHalftime,
   SetPieceKind,
+  skipMatchCinematic,
   startExtraTime,
   stepMatchSimulation,
   substituteHomePlayer,
+  togglePlayCamera,
+  triggerInstantReplay,
 } from '../game/futbol/futbolEngine';
 import {
+  clearFutbolRenderCache,
   renderFootballMatch,
   renderFootballMinimap,
 } from '../game/futbol/futbolRenderer';
+import { PerformanceManager } from '../game/performance/PerformanceManager';
+import { PerformanceMonitor } from '../game/performance/PerformanceMonitor';
 import { FutbolProScene } from '../game/futbol/FutbolProScene';
 import { FutbolNarratorOverlay } from './FutbolNarratorOverlay';
+import { FutbolCupScreen } from './futbol/FutbolCupScreen';
+import { FutbolChallengesAndStoryScreen } from './futbol/FutbolChallengesAndStoryScreen';
+import { FutbolCustomizationScreen } from './futbol/FutbolCustomizationScreen';
+import { FutbolMissionsAndRankingScreen } from './futbol/FutbolMissionsAndRankingScreen';
 import {
   AchievementManager,
   PlatformAchievement,
@@ -102,6 +141,7 @@ import {
 import { SoundSystem } from '../game/systems/SoundSystem';
 import { TelemetryService } from '../game/telemetry/TelemetryService';
 import { DeviceType } from '../hooks/useResponsiveDevice';
+import { ExpandableSheet } from './ui/ResponsiveGameUI';
 
 interface FutbolProGameProps {
   deviceType?: DeviceType;
@@ -116,13 +156,18 @@ interface FutbolProGameProps {
 type ScreenView =
   | 'HUB'
   | 'QUICK_SETUP'
+  | 'CUP'
+  | 'CHALLENGES'
+  | 'STORY'
+  | 'CUSTOMIZE'
+  | 'PROGRESSION'
   | 'CAREER_CREATE'
   | 'CAREER_HUB'
   | 'MANAGER_PICK'
   | 'MANAGER_HUB'
   | 'MATCH';
 
-type MatchContextMode = 'quick' | 'career' | 'manager';
+type MatchContextMode = 'quick' | 'career' | 'manager' | 'cup' | 'challenge' | 'story';
 
 type ManagerTab = 'resumen' | 'tactica' | 'mercado' | 'entrenamiento' | 'liga';
 type CareerTab = 'perfil' | 'entrenamiento' | 'ofertas' | 'liga';
@@ -651,14 +696,49 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
   const [screen, setScreen] = useState<ScreenView>('HUB');
   const [muted, setMuted] = useState(() => SoundSystem.getInstance().isMuted());
   const [showDesktopTouchPad, setShowDesktopTouchPad] = useState(() => Boolean(hasTouch));
+  const [mobilePerfMode, setMobilePerfMode] = useState<boolean>(() => isPhone);
+  const mobilePerfRef = useRef<boolean>(isPhone);
+  const isPhoneRef = useRef<boolean>(isPhone);
+  useEffect(() => {
+    isPhoneRef.current = isPhone;
+    if (isPhone) {
+      setMobilePerfMode(true);
+    }
+  }, [isPhone]);
+  useEffect(() => {
+    mobilePerfRef.current = mobilePerfMode;
+  }, [mobilePerfMode]);
+
+  const triggerTouchHaptic = useCallback((ms = 12) => {
+    if (
+      isPhoneRef.current &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function'
+    ) {
+      try {
+        navigator.vibrate(ms);
+      } catch {
+        // Ignore if browser blocks vibration
+      }
+    }
+  }, []);
 
   // Quick Match Setup State
+  const [quickTeamCategory, setQuickTeamCategory] = useState<'club' | 'national'>('club');
   const [quickHomeId, setQuickHomeId] = useState('bar');
   const [quickAwayId, setQuickAwayId] = useState('rma');
   const [quickDifficulty, setQuickDifficulty] = useState<MatchDifficulty>('profesional');
   const [quickDuration, setQuickDuration] = useState<number>(120);
   const [quickKnockout, setQuickKnockout] = useState<boolean>(false);
-  const [selectedWeather, setSelectedWeather] = useState<MatchWeather>('soleado');
+  const [selectedWeather, setSelectedWeather] = useState<MatchWeather>(
+    () => saveRoot.preferredWeather ?? 'soleado'
+  );
+  const [selectedStadiumId, setSelectedStadiumId] = useState<StadiumId>(
+    () => saveRoot.selectedStadiumId ?? 'estadio_pro'
+  );
+  const [activeCupMatchId, setActiveCupMatchId] = useState<string | null>(null);
+  const [activeChallenge, setActiveChallenge] = useState<ChallengeDefinition | null>(null);
+  const [activeStoryChapter, setActiveStoryChapter] = useState<StoryChapter | null>(null);
   const [showRulesModal, setShowRulesModal] = useState<boolean>(false);
   const [showAchievementsModal, setShowAchievementsModal] = useState<boolean>(false);
   const [achFilter, setAchFilter] = useState<'ALL' | 'UNLOCKED' | 'LOCKED'>('ALL');
@@ -733,6 +813,9 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
   const [matchPaused, setMatchPaused] = useState(false);
   const [matchSpeed, setMatchSpeed] = useState<1 | 2>(1);
   const [showMatchSettings, setShowMatchSettings] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileMinimapVisible, setMobileMinimapVisible] = useState(true);
+  const [mobileSetPiecePanelOpen, setMobileSetPiecePanelOpen] = useState(false);
   const [coachAutoUi, setCoachAutoUi] = useState(false);
   const [homeTacticUi, setHomeTacticUi] = useState<TacticStyle>('ofensivo');
   const [liveWeatherUi, setLiveWeatherUi] = useState<MatchWeather>('soleado');
@@ -778,6 +861,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
     awayShots: number;
     medicalAlert: MedicalAttentionAlert | null;
     pendingForcedSub: PendingForcedSub | null;
+    cinematicActive: boolean;
+    cinematicType: CinematicEventType | null;
+    cinematicSkippable: boolean;
+    fulltimeCinematicDone: boolean;
   }>({
     homeScore: 0,
     awayScore: 0,
@@ -807,7 +894,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
     setPieceDefendingClub: '',
     passTargetName: '',
     passTargetNum: null,
-    cameraMode: 'broadcast',
+    cameraMode: 'pro_3d',
     cameraCurve: 0,
     showTrajectory: true,
     gkDiveChoice: null,
@@ -818,10 +905,21 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
     awayShots: 0,
     medicalAlert: null,
     pendingForcedSub: null,
+    cinematicActive: false,
+    cinematicType: null,
+    cinematicSkippable: false,
+    fulltimeCinematicDone: false,
   });
   const [joyKnob, setJoyKnob] = useState({ x: 0, y: 0 });
-  const joyDragRef = useRef<{ active: boolean; centerX: number; centerY: number }>({
+  const [joyActive, setJoyActive] = useState(false);
+  const joyDragRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    centerX: number;
+    centerY: number;
+  }>({
     active: false,
+    pointerId: null,
     centerX: 0,
     centerY: 0,
   });
@@ -869,25 +967,38 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       difficulty: MatchDifficulty;
       durationSec: number;
       weather?: MatchWeather;
+      stadiumId?: StadiumId;
       lockToPlayerId?: string | null;
       coachAutoMode?: boolean;
       knockoutTiebreaker?: boolean;
+      initialHomeScore?: number;
+      initialAwayScore?: number;
+      startMinute?: number;
+      challengeMode?: ChallengeMode | null;
+      challengeTargetGoals?: number;
     }) => {
       const chosenWeather = opts.weather ?? selectedWeather;
+      const chosenStadium = opts.stadiumId ?? selectedStadiumId;
       const mState = createMatchState({
         homeClub: opts.homeClub,
         awayClub: opts.awayClub,
         difficulty: opts.difficulty,
         durationRealSec: opts.durationSec,
         weather: chosenWeather,
+        stadiumId: chosenStadium,
         lockToPlayerId: opts.lockToPlayerId ?? null,
         coachAutoMode: opts.coachAutoMode ?? false,
         knockoutTiebreaker: opts.knockoutTiebreaker ?? false,
+        initialHomeScore: opts.initialHomeScore,
+        initialAwayScore: opts.initialAwayScore,
+        startMinute: opts.startMinute,
+        challengeMode: opts.challengeMode ?? null,
+        challengeTargetGoals: opts.challengeTargetGoals,
       });
       matchStateRef.current = mState;
       futbolSceneRef.current = new FutbolProScene(mState);
-      prevHomeScoreRef.current = 0;
-      prevAwayScoreRef.current = 0;
+      prevHomeScoreRef.current = mState.homeScore;
+      prevAwayScoreRef.current = mState.awayScore;
       hatTrickCheckedRef.current = false;
       fulltimeAchCheckedRef.current = false;
       onlineFinishSentRef.current = false;
@@ -915,11 +1026,11 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       setSummaryTeamTab('home');
       setHalftimeStatsOpen(false);
       setHudSnapshot({
-        homeScore: 0,
-        awayScore: 0,
-        minute: 0,
+        homeScore: mState.homeScore,
+        awayScore: mState.awayScore,
+        minute: mState.matchMinute,
         second: 0,
-        period: 1,
+        period: mState.period,
         inAddedTime: false,
         addedTimeMin: 1,
         homeRedCards: 0,
@@ -954,6 +1065,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
         awayShots: 0,
         medicalAlert: null,
         pendingForcedSub: null,
+        cinematicActive: false,
+        cinematicType: null,
+        cinematicSkippable: false,
+        fulltimeCinematicDone: false,
       });
       setScreen('MATCH');
       futbolAudio.playUiClick();
@@ -1093,6 +1208,89 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           mState.eventCalloutText = p.eventCallout;
           mState.eventCalloutTimer = 1.2;
         }
+        const pRef = (
+          p as {
+            referee?: {
+              x: number;
+              y: number;
+              facing: number;
+              gesture: MatchRuntimeState['referee']['gesture'];
+              cardTimer: number;
+              cardColor: MatchRuntimeState['referee']['cardColor'];
+            };
+          }
+        ).referee;
+        if (pRef) {
+          mState.referee.x = pRef.x;
+          mState.referee.y = pRef.y;
+          mState.referee.facing = pRef.facing;
+          mState.referee.gesture = pRef.gesture;
+          mState.referee.cardTimer = pRef.cardTimer;
+          mState.referee.cardColor = pRef.cardColor;
+        }
+        const pCin = (
+          p as {
+            cinematic?: {
+              id: string;
+              type: CinematicEventType;
+              elapsed: number;
+              duration: number;
+              focusX: number;
+              focusY: number;
+              goalX: number;
+              lookY: number;
+              camBack: number;
+              camHeight: number;
+              letterboxWeight: number;
+              card: MatchCinematicState['card'];
+              offsideX?: number;
+              offsideSide?: 'top' | 'bottom';
+            } | null;
+          }
+        ).cinematic;
+        if (pCin) {
+          mState.cameraMode = 'cinematic';
+          mState.cameraSpotX = pCin.focusX;
+          mState.cameraSpotY = pCin.focusY;
+          mState.cameraGoalX = pCin.goalX;
+          mState.cameraLookY = pCin.lookY;
+          mState.cameraCinematicBack = pCin.camBack;
+          mState.cameraCinematicHeight = pCin.camHeight;
+          mState.cameraTransition = 1;
+          mState.cinematic = {
+            id: pCin.id,
+            type: pCin.type,
+            elapsed: pCin.elapsed,
+            duration: pCin.duration,
+            skippableAfter: 99,
+            focusX: pCin.focusX,
+            focusY: pCin.focusY,
+            startFocusX: pCin.focusX,
+            startFocusY: pCin.focusY,
+            endFocusX: pCin.focusX,
+            endFocusY: pCin.focusY,
+            startLookAngle: 0,
+            endLookAngle: 0,
+            startCamBack: pCin.camBack,
+            endCamBack: pCin.camBack,
+            startCamHeight: pCin.camHeight,
+            endCamHeight: pCin.camHeight,
+            letterboxWeight: pCin.letterboxWeight,
+            team: pCin.card.team,
+            offsideX: pCin.offsideX,
+            offsideSide: pCin.offsideSide,
+            extraActors: [],
+            card: pCin.card,
+            savedPositions: [],
+            blocksSimulation: false,
+            audioBeatFired: true,
+            secondaryBeatFired: true,
+            restoreSetPieceCamera: false,
+          };
+        } else if (mState.cinematic) {
+          mState.cinematic = null;
+          mState.cameraMode = 'broadcast';
+        }
       }
     });
 
@@ -1114,6 +1312,16 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
         e.preventDefault();
       }
       if (!keysRef.current.has(code)) {
+        if (
+          (code === 'Enter' || code === 'Space') &&
+          matchStateRef.current?.cinematic &&
+          !multiplayerClient.isInActiveMatch('futbol_pro')
+        ) {
+          if (skipMatchCinematic(matchStateRef.current)) {
+            keysRef.current.add(code);
+            return;
+          }
+        }
         if (code === 'KeyJ' || code === 'Space' || code === 'KeyZ') {
           virtualInputRef.current.passQueued = true;
         }
@@ -1125,6 +1333,14 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
         }
         if (code === 'KeyT' && matchStateRef.current) {
           matchStateRef.current.showTrajectory = !matchStateRef.current.showTrajectory;
+        }
+        if (code === 'KeyV' && matchStateRef.current) {
+          const nextCam = togglePlayCamera(matchStateRef.current);
+          showToast(
+            nextCam === 'pro_3d'
+              ? '🎥 Cámara Pro 3D activada'
+              : '📺 Cámara TV Clásica activada'
+          );
         }
         if (matchStateRef.current?.cameraMode === 'goalkeeper') {
           if (code === 'KeyQ' || code === 'Digit1') {
@@ -1160,7 +1376,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       keysRef.current.clear();
     };
-  }, [screen]);
+  }, [screen, showToast]);
 
   // Main Match Animation Loop
   useEffect(() => {
@@ -1168,9 +1384,42 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
     let rafId = 0;
     let lastTime = performance.now();
+    let lastRenderTs = 0;
     let hudTick = 0;
+    let minimapFrameCount = 0;
+    let cachedCssW = 0;
+    let cachedCssH = 0;
+    let cachedCtxEl: HTMLCanvasElement | null = null;
+    let cachedCtx: CanvasRenderingContext2D | null = null;
+    let qProfile = PerformanceManager.getProfile();
+    const unsubQuality = PerformanceManager.subscribe((p) => {
+      qProfile = p;
+    });
+
+    const measureCanvas = () => {
+      const c = matchCanvasRef.current;
+      if (!c) return;
+      const rect = c.getBoundingClientRect();
+      if (rect.width > 10 && rect.height > 10) {
+        cachedCssW = rect.width;
+        cachedCssH = rect.height;
+      }
+    };
+    measureCanvas();
+    const ro =
+      typeof ResizeObserver !== 'undefined' && matchCanvasRef.current
+        ? new ResizeObserver(() => measureCanvas())
+        : null;
+    if (ro && matchCanvasRef.current) ro.observe(matchCanvasRef.current);
+    window.addEventListener('resize', measureCanvas);
 
     const frame = (now: number) => {
+      if (qProfile.minFrameIntervalMs > 0 && now - lastRenderTs < qProfile.minFrameIntervalMs) {
+        rafId = requestAnimationFrame(frame);
+        return;
+      }
+      lastRenderTs = now;
+      PerformanceMonitor.beginFrame(now);
       const rawDt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
@@ -1178,17 +1427,25 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       const state = scene?.state ?? matchStateRef.current;
       const canvas = matchCanvasRef.current;
       if (state && canvas) {
-        // Sync dynamic container size sharply
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width > 10 && rect.height > 10) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          const targetW = Math.round(rect.width * dpr);
-          const targetH = Math.round(rect.height * dpr);
+        const useMobilePerf =
+          mobilePerfRef.current || isPhoneRef.current || qProfile.tier === 'LOW';
+        const dpr = Math.min(window.devicePixelRatio || 1, qProfile.maxDpr);
+        if (cachedCssW <= 10 || cachedCssH <= 10) {
+          measureCanvas();
+        }
+        if (cachedCssW > 10 && cachedCssH > 10) {
+          const targetW = Math.round(cachedCssW * dpr);
+          const targetH = Math.round(cachedCssH * dpr);
           if (canvas.width !== targetW || canvas.height !== targetH) {
             canvas.width = targetW;
             canvas.height = targetH;
           }
         }
+        if (cachedCtxEl !== canvas) {
+          cachedCtxEl = canvas;
+          cachedCtx = canvas.getContext('2d', { alpha: false });
+        }
+        const simStart = performance.now();
 
         const isOnlineMatch = multiplayerClient.isInActiveMatch('futbol_pro');
         const isOnlineHost = isOnlineMatch && multiplayerClient.isHost();
@@ -1203,8 +1460,9 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           if (keys.has('KeyS') || keys.has('ArrowDown')) ky += 1;
 
           const vIn = virtualInputRef.current;
-          const moveX = Math.abs(vIn.joyX) > 0.08 ? vIn.joyX : kx;
-          const moveY = Math.abs(vIn.joyY) > 0.08 ? vIn.joyY : ky;
+          const joyMag = Math.hypot(vIn.joyX, vIn.joyY);
+          const moveX = joyMag > 0.08 ? vIn.joyX : kx;
+          const moveY = joyMag > 0.08 ? vIn.joyY : ky;
           const sprint =
             vIn.sprint || keys.has('ShiftLeft') || keys.has('ShiftRight');
 
@@ -1300,6 +1558,22 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
             if (isOnlineHost && now - lastFutbolRelayAtRef.current >= 55) {
               lastFutbolRelayAtRef.current = now;
+              const actorPackets: (string | number)[][] = [];
+              for (let i = 0; i < state.actors.length; i++) {
+                const a = state.actors[i];
+                if (a.sentOff) continue;
+                actorPackets.push([
+                  a.id,
+                  Math.round(a.x * 20) / 20,
+                  Math.round(a.y * 20) / 20,
+                  Math.round(a.vx * 10) / 10,
+                  Math.round(a.vy * 10) / 10,
+                  Math.round(a.facing * 100) / 100,
+                  Math.round(a.stamina),
+                  a.slideTimer > 0 ? 1 : 0,
+                  a.kickTimer > 0 ? 1 : 0,
+                ]);
+              }
               multiplayerClient.sendAction('futbol_state', {
                 elapsedRealSec: Math.round(state.elapsedRealSec * 10) / 10,
                 matchMinute: state.matchMinute,
@@ -1325,41 +1599,58 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   vy: Math.round(state.ball.vy * 10) / 10,
                   ownerId: state.ball.ownerId,
                 },
-                actors: state.actors
-                  .filter((a) => !a.sentOff)
-                  .map((a) => [
-                    a.id,
-                    Math.round(a.x * 20) / 20,
-                    Math.round(a.y * 20) / 20,
-                    Math.round(a.vx * 10) / 10,
-                    Math.round(a.vy * 10) / 10,
-                    Math.round(a.facing * 100) / 100,
-                    Math.round(a.stamina),
-                    a.slideTimer > 0 ? 1 : 0,
-                    a.kickTimer > 0 ? 1 : 0,
-                  ]),
+                actors: actorPackets,
+                referee: {
+                  x: Math.round(state.referee.x * 20) / 20,
+                  y: Math.round(state.referee.y * 20) / 20,
+                  facing: Math.round(state.referee.facing * 100) / 100,
+                  gesture: state.referee.gesture,
+                  cardTimer: Math.round(state.referee.cardTimer * 10) / 10,
+                  cardColor: state.referee.cardColor,
+                },
+                cinematic: state.cinematic
+                  ? {
+                      id: state.cinematic.id,
+                      type: state.cinematic.type,
+                      elapsed: Math.round(state.cinematic.elapsed * 20) / 20,
+                      duration: state.cinematic.duration,
+                      focusX: Math.round(state.cameraSpotX * 20) / 20,
+                      focusY: Math.round(state.cameraSpotY * 20) / 20,
+                      goalX: Math.round(state.cameraGoalX * 20) / 20,
+                      lookY: Math.round((state.cameraLookY ?? PITCH_H * 0.5) * 20) / 20,
+                      camBack: Math.round((state.cameraCinematicBack ?? 6.2) * 20) / 20,
+                      camHeight: Math.round((state.cameraCinematicHeight ?? 2.2) * 20) / 20,
+                      letterboxWeight: Math.round(state.cinematic.letterboxWeight * 20) / 20,
+                      card: state.cinematic.card,
+                      offsideX: state.cinematic.offsideX,
+                      offsideSide: state.cinematic.offsideSide,
+                    }
+                  : null,
               });
             }
           }
         }
 
-        const ctx = canvas.getContext('2d');
+        PerformanceMonitor.recordSimTime(performance.now() - simStart);
+
+        const renderStart = performance.now();
+        const ctx = cachedCtx;
         if (ctx) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const cssW = canvas.width / dpr;
           const cssH = canvas.height / dpr;
           ctx.save();
           ctx.scale(dpr, dpr);
           if (scene) {
-            scene.render(ctx, cssW, cssH, now / 1000, renderFootballMatch);
+            scene.render(ctx, cssW, cssH, now / 1000, renderFootballMatch, useMobilePerf);
           } else {
-            renderFootballMatch(ctx, state, cssW, cssH, now / 1000);
+            renderFootballMatch(ctx, state, cssW, cssH, now / 1000, useMobilePerf);
           }
           ctx.restore();
         }
 
+        minimapFrameCount += 1;
         const mini = minimapCanvasRef.current;
-        if (mini) {
+        if (mini && minimapFrameCount % qProfile.minimapEveryNFrames === 0) {
           const mCtx = mini.getContext('2d');
           if (mCtx) {
             if (scene) {
@@ -1369,12 +1660,16 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             }
           }
         }
+        PerformanceMonitor.recordRenderTime(performance.now() - renderStart);
+        PerformanceMonitor.endFrame(state.actors.length + state.particles.length + 1);
 
         hudTick += rawDt;
+        const hudInterval = qProfile.hudSyncIntervalSec;
         if (
-          hudTick > 0.08 ||
+          hudTick > hudInterval ||
           state.shootCharge > 0.04 ||
           state.pendingForcedSub !== null ||
+          state.cinematic !== null ||
           state.phase === 'fulltime' ||
           state.phase === 'halftime' ||
           state.phase === 'extratime_break' ||
@@ -1407,7 +1702,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             : null;
           const spGoalX = activeKickTeam === 'home' ? PITCH_W : 0;
           const spDistM = sp
-            ? Math.round(Math.hypot(spGoalX - sp.x, PITCH_H * 0.5 - sp.y) * 0.85)
+            ? Math.round(Math.hypot(spGoalX - sp.x, PITCH_H * 0.5 - sp.y))
             : 11;
           const passTargetActor = state.passTargetId
             ? state.actors.find((a) => a.id === state.passTargetId && !a.sentOff) ?? null
@@ -1459,6 +1754,14 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             awayShots: state.stats.awayShots,
             medicalAlert: state.medicalAlert ? { ...state.medicalAlert } : null,
             pendingForcedSub: state.pendingForcedSub ? { ...state.pendingForcedSub } : null,
+            cinematicActive: Boolean(state.cinematic),
+            cinematicType: state.cinematic?.type ?? null,
+            cinematicSkippable: Boolean(
+              state.cinematic &&
+                (state.cinematic.type === 'fulltime' ||
+                  state.cinematic.elapsed >= state.cinematic.skippableAfter)
+            ),
+            fulltimeCinematicDone: state.fulltimeCinematicDone,
           });
 
           const myGoals = isOnlineMatch && !isOnlineHost ? state.awayScore : state.homeScore;
@@ -1590,10 +1893,76 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
     };
 
     rafId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      unsubQuality();
+      ro?.disconnect();
+      window.removeEventListener('resize', measureCanvas);
+      clearFutbolRenderCache();
+    };
   }, [screen, matchPaused, matchSpeed, matchContext]);
 
-  // Complete Fulltime Match & Update Career / Manager State
+  // Helper: update Daily/Weekly Missions & AI Season Ranking after every match
+  const applyPostMatchProgression = (
+    root: FutbolSaveRoot,
+    state: MatchRuntimeState,
+    won: boolean,
+    drew: boolean,
+    extra: {
+      bonusCoins?: number;
+      bonusRp?: number;
+      completedChallengeOrStory?: boolean;
+      wonCupTrophy?: boolean;
+    } = {}
+  ): FutbolSaveRoot => {
+    const baseMissions = root.missions ?? createDefaultMissionState();
+    const baseRanking = root.seasonRanking ?? createDefaultSeasonRanking();
+    const cleanSheet = state.awayScore === 0 ? 1 : 0;
+    const delta = {
+      goals: Math.max(0, state.homeScore),
+      wins: won ? 1 : 0,
+      matches: 1,
+      passes: state.stats.homePassesCompleted,
+      tackles: state.stats.homeTackles,
+      cleanSheets: cleanSheet,
+      saves: state.stats.homeSaves,
+      challengesOrStory: extra.completedChallengeOrStory ? 1 : 0,
+    };
+    const nextCounters = { ...baseMissions.counters };
+    const nextDaily = { ...baseMissions.dailyCounters };
+    (Object.keys(delta) as Array<keyof typeof delta>).forEach((k) => {
+      nextCounters[k] = (nextCounters[k] ?? 0) + delta[k];
+      nextDaily[k] = (nextDaily[k] ?? 0) + delta[k];
+    });
+    const earnedRp =
+      (won ? 30 : drew ? 12 : 4) +
+      Math.min(20, state.homeScore * 4) +
+      (cleanSheet ? 10 : 0) +
+      (extra.bonusRp ?? 0);
+    const earnedCoins = (won ? 45 : drew ? 20 : 10) + (extra.bonusCoins ?? 0);
+    return {
+      ...root,
+      missions: {
+        ...baseMissions,
+        counters: nextCounters,
+        dailyCounters: nextDaily,
+        coins: baseMissions.coins + earnedCoins,
+        xp: baseMissions.xp + earnedRp * 2,
+      },
+      seasonRanking: {
+        ...baseRanking,
+        points: baseRanking.points + earnedRp,
+        wins: baseRanking.wins + (won ? 1 : 0),
+        draws: baseRanking.draws + (drew ? 1 : 0),
+        losses: baseRanking.losses + (!won && !drew ? 1 : 0),
+        goalsFor: baseRanking.goalsFor + state.homeScore,
+        goalsAgainst: baseRanking.goalsAgainst + state.awayScore,
+        cupsWon: baseRanking.cupsWon + (extra.wonCupTrophy ? 1 : 0),
+      },
+    };
+  };
+
+  // Complete Fulltime Match & Update Career / Manager / Cup / Story / Challenge State
   const handleFinishMatchAndContinue = () => {
     const state = matchStateRef.current;
     if (!state) {
@@ -1614,15 +1983,150 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       }
     );
 
+    if (matchContext === 'cup' && saveRoot.cup && activeCupMatchId) {
+      const userWonShootout = state.shootout?.winner
+        ? state.shootout.winner === 'home'
+        : null;
+      const updatedCup = resolveCupUserMatchAndAdvance(
+        saveRoot.cup,
+        activeCupMatchId,
+        state.homeScore,
+        state.awayScore,
+        userWonShootout,
+        getAllTeamsMap(saveRoot.customTeams)
+      );
+      const isChampion = updatedCup.championId === updatedCup.userTeamId;
+      const next = applyPostMatchProgression(
+        { ...saveRoot, cup: updatedCup },
+        state,
+        won,
+        drew,
+        {
+          bonusCoins: isChampion ? 350 : won ? 80 : 15,
+          bonusRp: isChampion ? 90 : won ? 25 : 0,
+          wonCupTrophy: isChampion,
+        }
+      );
+      persistRoot(next);
+      setActiveCupMatchId(null);
+      showToast(
+        isChampion
+          ? `🏆 ¡CAMPEÓN DE ${updatedCup.name.toUpperCase()}! (+350 Monedas)`
+          : updatedCup.userEliminated
+          ? 'Has quedado eliminado de la Copa.'
+          : '¡Clasificado a la siguiente ronda!'
+      );
+      setScreen('CUP');
+      return;
+    }
+
+    if (matchContext === 'challenge' && activeChallenge) {
+      const ch = activeChallenge;
+      const passed =
+        ch.mode === 'free_kick'
+          ? state.homeScore >= (ch.targetGoals ?? 2)
+          : ch.mode === 'clean_sheet'
+          ? won && state.awayScore === 0
+          : won;
+      const stars = !passed
+        ? 0
+        : ch.mode === 'free_kick'
+        ? state.homeScore >= 4
+          ? 3
+          : state.homeScore >= 3
+          ? 2
+          : 1
+        : state.homeScore - state.awayScore >= 2
+        ? 3
+        : 2;
+      const prevStory = saveRoot.story ?? { completedChapters: {}, completedChallenges: {} };
+      const nextStory = passed
+        ? {
+            ...prevStory,
+            completedChallenges: {
+              ...prevStory.completedChallenges,
+              [ch.id]: {
+                stars: Math.max(stars, prevStory.completedChallenges[ch.id]?.stars ?? 0),
+                completedAt: Date.now(),
+              },
+            },
+          }
+        : prevStory;
+      const next = applyPostMatchProgression(
+        { ...saveRoot, story: nextStory },
+        state,
+        passed,
+        false,
+        {
+          bonusCoins: passed ? ch.rewardCoins : 15,
+          bonusRp: passed ? ch.rewardRp : 5,
+          completedChallengeOrStory: passed,
+        }
+      );
+      persistRoot(next);
+      setActiveChallenge(null);
+      showToast(
+        passed
+          ? `🎯 ¡Desafío superado! +${ch.rewardCoins} Monedas y +${ch.rewardRp} RP`
+          : 'Desafío no superado. ¡Vuelve a intentarlo!'
+      );
+      setScreen('CHALLENGES');
+      return;
+    }
+
+    if (matchContext === 'story' && activeStoryChapter) {
+      const chap = activeStoryChapter;
+      const passed = won;
+      const stars = !passed ? 0 : state.awayScore === 0 ? 3 : state.homeScore - state.awayScore >= 2 ? 3 : 2;
+      const prevStory = saveRoot.story ?? { completedChapters: {}, completedChallenges: {} };
+      const nextStory = passed
+        ? {
+            ...prevStory,
+            completedChapters: {
+              ...prevStory.completedChapters,
+              [chap.id]: {
+                stars: Math.max(stars, prevStory.completedChapters[chap.id]?.stars ?? 0),
+                bestScore: `${state.homeScore}-${state.awayScore}`,
+              },
+            },
+          }
+        : prevStory;
+      const next = applyPostMatchProgression(
+        { ...saveRoot, story: nextStory },
+        state,
+        passed,
+        drew,
+        {
+          bonusCoins: passed ? chap.rewardCoins : 20,
+          bonusRp: passed ? chap.rewardRp : 5,
+          completedChallengeOrStory: passed,
+        }
+      );
+      persistRoot(next);
+      setActiveStoryChapter(null);
+      showToast(
+        passed
+          ? `⭐ Capítulo ${chap.chapterNumber} completado (+${chap.rewardCoins} Monedas)`
+          : `Capítulo ${chap.chapterNumber}: necesitas ganar para avanzar.`
+      );
+      setScreen('STORY');
+      return;
+    }
+
     if (matchContext === 'quick') {
-      const next: FutbolSaveRoot = {
-        ...saveRoot,
-        quickMatchStats: {
-          played: saveRoot.quickMatchStats.played + 1,
-          wins: saveRoot.quickMatchStats.wins + (won ? 1 : 0),
-          goalsScored: saveRoot.quickMatchStats.goalsScored + state.homeScore,
+      const next = applyPostMatchProgression(
+        {
+          ...saveRoot,
+          quickMatchStats: {
+            played: saveRoot.quickMatchStats.played + 1,
+            wins: saveRoot.quickMatchStats.wins + (won ? 1 : 0),
+            goalsScored: saveRoot.quickMatchStats.goalsScored + state.homeScore,
+          },
         },
-      };
+        state,
+        won,
+        drew
+      );
       persistRoot(next);
       setScreen('QUICK_SETUP');
       return;
@@ -1705,7 +2209,9 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
         trophies: mgr.trophies + (finishedFirst ? 1 : 0),
       };
 
-      persistRoot({ ...saveRoot, manager: updatedManager });
+      persistRoot(
+        applyPostMatchProgression({ ...saveRoot, manager: updatedManager }, state, won, drew)
+      );
       if (finishedFirst) {
         AchievementManager.recordStat('futbol_pro', 'fp_league_titles', 1);
       }
@@ -1879,7 +2385,9 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
         trophies: car.trophies + (finishedFirst ? 1 : 0),
       };
 
-      persistRoot({ ...saveRoot, career: updatedCareer });
+      persistRoot(
+        applyPostMatchProgression({ ...saveRoot, career: updatedCareer }, state, won, drew)
+      );
       if (finishedFirst) {
         AchievementManager.recordStat('futbol_pro', 'fp_league_titles', 1);
       }
@@ -2092,14 +2600,15 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
   const updateJoystickFromPointer = (clientX: number, clientY: number) => {
     const d = joyDragRef.current;
     if (!d.active) return;
-    const maxR = isShortLandscape ? 30 : isPhone ? 40 : 34;
+    const maxR = isShortLandscape ? 32 : isPhone ? 44 : 36;
     const dx = clientX - d.centerX;
     const dy = clientY - d.centerY;
     const distVal = Math.hypot(dx, dy);
     const clamped = Math.min(maxR, distVal);
     const ang = Math.atan2(dy, dx);
-    const kx = distVal > 2 ? (Math.cos(ang) * clamped) / maxR : 0;
-    const ky = distVal > 2 ? (Math.sin(ang) * clamped) / maxR : 0;
+    const normMag = distVal > 3 ? clamped / maxR : 0;
+    const kx = normMag > 0 ? Math.cos(ang) * normMag : 0;
+    const ky = normMag > 0 ? Math.sin(ang) * normMag : 0;
     virtualInputRef.current.joyX = kx;
     virtualInputRef.current.joyY = ky;
     setJoyKnob({ x: kx * maxR, y: ky * maxR });
@@ -2119,7 +2628,115 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
     ? saveRoot.career.clubs[saveRoot.career.clubId]
     : null;
 
-  const previewClubs = useMemo(() => getInitialClubsMap(), []);
+  const previewClubs = useMemo(
+    () => getAllTeamsMap(saveRoot.customTeams),
+    [saveRoot.customTeams]
+  );
+  const missionState = saveRoot.missions ?? createDefaultMissionState();
+  const rankingState = saveRoot.seasonRanking ?? createDefaultSeasonRanking();
+  const currentDivision = getSeasonDivision(rankingState.points);
+  const storyProgressState = saveRoot.story ?? {
+    completedChapters: {},
+    completedChallenges: {},
+  };
+
+  const handleClaimMissionReward = (missionId: string) => {
+    const def = MISSIONS_CATALOG.find((m) => m.id === missionId);
+    if (!def || missionState.claimedIds.includes(missionId)) return;
+    const next: FutbolSaveRoot = {
+      ...saveRoot,
+      missions: {
+        ...missionState,
+        claimedIds: [...missionState.claimedIds, missionId],
+        coins: missionState.coins + def.rewardCoins,
+        xp: missionState.xp + def.rewardRp * 2,
+      },
+      seasonRanking: {
+        ...rankingState,
+        points: rankingState.points + def.rewardRp,
+      },
+    };
+    persistRoot(next);
+    showToast(`🎁 +${def.rewardCoins} Monedas y +${def.rewardRp} RP reclamados`);
+  };
+
+  const handleSaveCustomTeam = (team: Club) => {
+    persistRoot({
+      ...saveRoot,
+      customTeams: { ...(saveRoot.customTeams ?? {}), [team.id]: team },
+    });
+  };
+
+  const handleResetCustomTeam = (teamId: string) => {
+    const nextCustom = { ...(saveRoot.customTeams ?? {}) };
+    delete nextCustom[teamId];
+    persistRoot({ ...saveRoot, customTeams: nextCustom });
+  };
+
+  const handleChangeStadiumAndWeather = (stadiumId: StadiumId, weather: MatchWeather) => {
+    setSelectedStadiumId(stadiumId);
+    setSelectedWeather(weather);
+    persistRoot({ ...saveRoot, selectedStadiumId: stadiumId, preferredWeather: weather });
+  };
+
+  const handleStartCupMatch = (match: CupBracketMatch) => {
+    if (!saveRoot.cup) return;
+    const teams = previewClubs;
+    const userIsHome = match.homeTeamId === saveRoot.cup.userTeamId;
+    const homeTeam = userIsHome ? teams[match.homeTeamId] : teams[match.awayTeamId];
+    const awayTeam = userIsHome ? teams[match.awayTeamId] : teams[match.homeTeamId];
+    if (!homeTeam || !awayTeam) return;
+    setActiveCupMatchId(match.id);
+    launchLiveMatch({
+      context: 'cup',
+      homeClub: homeTeam,
+      awayClub: awayTeam,
+      difficulty: match.round === 'FINAL' ? 'leyenda' : 'profesional',
+      durationSec: 120,
+      weather: match.round === 'FINAL' ? 'noche' : selectedWeather,
+      stadiumId: saveRoot.cup.stadiumId,
+      knockoutTiebreaker: true,
+    });
+  };
+
+  const handleStartChallenge = (ch: ChallengeDefinition) => {
+    const home = previewClubs[ch.homeTeamId] ?? previewClubs.bar;
+    const away = previewClubs[ch.awayTeamId] ?? previewClubs.rma;
+    setActiveChallenge(ch);
+    launchLiveMatch({
+      context: 'challenge',
+      homeClub: home,
+      awayClub: away,
+      difficulty: ch.difficulty,
+      durationSec: ch.durationRealSec,
+      weather: ch.weather,
+      stadiumId: ch.stadiumId,
+      initialHomeScore: ch.initialHomeScore,
+      initialAwayScore: ch.initialAwayScore,
+      startMinute: ch.startMinute,
+      challengeMode: ch.mode,
+      challengeTargetGoals: ch.targetGoals,
+    });
+  };
+
+  const handleStartStoryChapter = (chap: StoryChapter) => {
+    const home = previewClubs[chap.homeTeamId] ?? previewClubs.bar;
+    const away = previewClubs[chap.awayTeamId] ?? previewClubs.rma;
+    setActiveStoryChapter(chap);
+    launchLiveMatch({
+      context: 'story',
+      homeClub: home,
+      awayClub: away,
+      difficulty: chap.difficulty,
+      durationSec: chap.durationRealSec,
+      weather: chap.weather,
+      stadiumId: chap.stadiumId,
+      initialHomeScore: chap.initialHomeScore,
+      initialAwayScore: chap.initialAwayScore,
+      startMinute: chap.startMinute,
+      knockoutTiebreaker: Boolean(chap.knockoutTiebreaker),
+    });
+  };
 
   return (
     <div
@@ -2149,68 +2766,142 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           }`}
         >
           {/* Top Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
-                <Trophy className="w-6 h-6 text-amber-400" />
+          {isPhone ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-400/50 flex items-center justify-center shadow-lg shrink-0">
+                    <Trophy className="w-5 h-5 text-amber-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-black tracking-tight text-white uppercase truncate leading-tight">
+                      Fútbol Pro <span className="text-amber-400">2026</span>
+                    </h2>
+                    <p className="text-[11px] text-emerald-200/80 truncate">
+                      Clubes · Selecciones · Copa · Desafíos
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={handleToggleMute}
+                    className="touch-btn w-10 h-10 rounded-xl bg-slate-900/85 border border-slate-700 hover:bg-slate-800 text-slate-200 flex items-center justify-center"
+                    title={muted ? 'Activar sonido' : 'Silenciar'}
+                  >
+                    {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
+                  </button>
+                  <button
+                    onClick={onExitToCatalog}
+                    className="touch-btn min-h-[40px] px-2.5 py-2 rounded-xl bg-slate-900/85 border border-slate-700 hover:bg-slate-800 text-xs font-bold text-slate-200 flex items-center gap-1"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Catálogo</span>
+                  </button>
+                </div>
               </div>
-              <div>
-                <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white uppercase">
-                  Fútbol Pro <span className="text-amber-400">Liga Mundial</span>
-                </h2>
-                <p className="text-xs text-emerald-200/80">
-                  Estadio 2.5D • Modo Carrera Jugador • Dirección Técnica
-                </p>
-              </div>
-            </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setShowAchievementsModal(true)}
-                className="px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-400/50 hover:bg-amber-500/25 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer tabular-nums"
-                title="Logros de Fútbol Pro"
-              >
-                <Trophy className="w-3.5 h-3.5 text-amber-400" />
-                <span>
-                  Logros ({futbolAchUnlockedCount}/{futbolAchievements.length})
-                </span>
-              </button>
-              <button
-                onClick={() => setShowRulesModal(true)}
-                className="px-3 py-2 rounded-lg bg-slate-900/80 border border-amber-500/45 hover:bg-slate-800 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer"
-                title="Reglamento Oficial FIFA (17 Reglas)"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>Reglamento</span>
-              </button>
-              <button
-                onClick={handleToggleMute}
-                className="p-2 rounded-lg bg-slate-900/80 border border-slate-700 hover:bg-slate-800 text-slate-200"
-                title={muted ? 'Activar sonido' : 'Silenciar'}
-              >
-                {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-              </button>
-              {onToggleFullscreen && (
+              <div className="grid grid-cols-3 gap-2">
                 <button
-                  onClick={onToggleFullscreen}
-                  className="p-2 rounded-lg bg-slate-900/80 border border-slate-700 hover:bg-slate-800 text-slate-200"
-                  title="Pantalla completa"
+                  onClick={() => setScreen('PROGRESSION')}
+                  className="touch-btn min-h-[42px] px-2 py-2 rounded-xl bg-amber-500/15 border border-amber-400/50 hover:bg-amber-500/25 text-[11px] font-black text-amber-300 flex items-center justify-center gap-1 cursor-pointer tabular-nums truncate"
+                  title="Monedas y Ranking de Temporada"
                 >
-                  {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                  <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">{missionState.coins}</span>
                 </button>
-              )}
-              <button
-                onClick={onExitToCatalog}
-                className="px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-700 hover:bg-slate-800 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Catálogo</span>
-              </button>
+                <button
+                  onClick={() => setShowAchievementsModal(true)}
+                  className="touch-btn min-h-[42px] px-2 py-2 rounded-xl bg-amber-500/15 border border-amber-400/50 hover:bg-amber-500/25 text-[11px] font-bold text-amber-300 flex items-center justify-center gap-1 cursor-pointer tabular-nums truncate"
+                  title="Logros de Fútbol Pro"
+                >
+                  <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">
+                    {futbolAchUnlockedCount}/{futbolAchievements.length}
+                  </span>
+                </button>
+                <button
+                  onClick={() => setShowRulesModal(true)}
+                  className="touch-btn min-h-[42px] px-2 py-2 rounded-xl bg-slate-900/85 border border-amber-500/45 hover:bg-slate-800 text-[11px] font-bold text-amber-300 flex items-center justify-center gap-1 cursor-pointer truncate"
+                  title="Reglamento Oficial FIFA (17 Reglas)"
+                >
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Reglas</span>
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-amber-400/20 border border-amber-400/50 flex items-center justify-center shadow-lg">
+                  <Trophy className="w-6 h-6 text-amber-400" />
+                </div>
+                <div>
+                  <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white uppercase">
+                    Fútbol Pro <span className="text-amber-400">2026</span>
+                  </h2>
+                  <p className="text-xs text-emerald-200/85">
+                    Fútbol Real, Diversión Total • Clubes, Selecciones, Copa, Historia y Desafíos
+                  </p>
+                </div>
+              </div>
 
-          {/* Broadcast Matchday Featured Hero Strip */}
-          <div className="relative my-6 rounded-2xl border border-emerald-400/35 bg-slate-950 overflow-hidden p-5 sm:p-7 flex flex-col lg:flex-row items-center justify-between gap-6 shadow-2xl">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setScreen('PROGRESSION')}
+                  className="px-2.5 py-2 rounded-lg bg-amber-500/15 border border-amber-400/50 hover:bg-amber-500/25 text-xs font-black text-amber-300 flex items-center gap-1.5 cursor-pointer tabular-nums"
+                  title="Monedas y Ranking de Temporada"
+                >
+                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{missionState.coins}</span>
+                  <span className="text-sky-300">• {currentDivision.badge} {rankingState.points} RP</span>
+                </button>
+                <button
+                  onClick={() => setShowAchievementsModal(true)}
+                  className="px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-400/50 hover:bg-amber-500/25 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer tabular-nums"
+                  title="Logros de Fútbol Pro"
+                >
+                  <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                  <span>
+                    Logros ({futbolAchUnlockedCount}/{futbolAchievements.length})
+                  </span>
+                </button>
+                <button
+                  onClick={() => setShowRulesModal(true)}
+                  className="px-3 py-2 rounded-lg bg-slate-900/80 border border-amber-500/45 hover:bg-slate-800 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                  title="Reglamento Oficial FIFA (17 Reglas)"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Reglamento</span>
+                </button>
+                <button
+                  onClick={handleToggleMute}
+                  className="p-2 rounded-lg bg-slate-900/80 border border-slate-700 hover:bg-slate-800 text-slate-200"
+                  title={muted ? 'Activar sonido' : 'Silenciar'}
+                >
+                  {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
+                </button>
+                {onToggleFullscreen && (
+                  <button
+                    onClick={onToggleFullscreen}
+                    className="p-2 rounded-lg bg-slate-900/80 border border-slate-700 hover:bg-slate-800 text-slate-200"
+                    title="Pantalla completa"
+                  >
+                    {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                  </button>
+                )}
+                <button
+                  onClick={onExitToCatalog}
+                  className="px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-700 hover:bg-slate-800 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Catálogo</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Broadcast Matchday Featured Hero Strip + Instant Skill Shortcuts */}
+          <div className="relative my-3 sm:my-4 rounded-2xl border border-emerald-400/35 bg-slate-950 overflow-hidden p-3.5 sm:p-6 flex flex-col lg:flex-row items-center justify-between gap-4 sm:gap-5 shadow-2xl">
             <img
               src="/assets/aistudio/image_c5385bc4.png"
               alt="Estadio Fútbol Pro"
@@ -2218,32 +2909,49 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             />
             <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/82 to-emerald-950/70 pointer-events-none" />
 
-            <div className="relative z-10 space-y-3 max-w-xl">
+            <div className="relative z-10 space-y-2.5 max-w-xl w-full">
               <div className="text-[11px] font-bold uppercase tracking-widest text-amber-400">
-                Clásico de Exhibición • Partido Inmediato
+                Clásico de Exhibición • {getStadiumById(selectedStadiumId).name}
               </div>
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="flex items-center gap-2.5">
-                  <JerseyPreviewSvg club={previewClubs.bar} number={10} size={52} />
-                  <ClubCrestSvg club={previewClubs.bar} size={38} />
+              <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+                <div className="flex items-center gap-2 sm:gap-2.5">
+                  <JerseyPreviewSvg club={previewClubs.bar} number={10} size={isPhone ? 40 : 48} />
+                  <ClubCrestSvg club={previewClubs.bar} size={isPhone ? 30 : 36} />
                   <div>
-                    <div className="font-black text-white text-base">BAR</div>
-                    <div className="text-[11px] text-slate-300">FC Blaugrana</div>
+                    <div className="font-black text-white text-sm sm:text-base">{previewClubs.bar.shortName}</div>
+                    <div className="text-[11px] text-slate-300">{previewClubs.bar.name}</div>
                   </div>
                 </div>
-                <div className="text-xl font-black text-amber-400 px-1">VS</div>
-                <div className="flex items-center gap-2.5">
-                  <ClubCrestSvg club={previewClubs.rma} size={38} />
-                  <JerseyPreviewSvg club={previewClubs.rma} number={9} size={52} />
+                <div className="text-lg sm:text-xl font-black text-amber-400 px-1">VS</div>
+                <div className="flex items-center gap-2 sm:gap-2.5">
+                  <ClubCrestSvg club={previewClubs.rma} size={isPhone ? 30 : 36} />
+                  <JerseyPreviewSvg club={previewClubs.rma} number={9} size={isPhone ? 40 : 48} />
                   <div>
-                    <div className="font-black text-white text-base">RMA</div>
-                    <div className="text-[11px] text-slate-300">Real Blanco</div>
+                    <div className="font-black text-white text-sm sm:text-base">{previewClubs.rma.shortName}</div>
+                    <div className="text-[11px] text-slate-300">{previewClubs.rma.name}</div>
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-slate-200 leading-relaxed">
-                Estadio 2.5D con público animado, vallas Liga Mundial, iluminación nocturna o lluvia, minimapa táctico y controles completos de pase, tiro con potencia, entrada y sprint.
-              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  onClick={() => handleStartChallenge(CHALLENGES_CATALOG[0])}
+                  className="touch-btn min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-[11px] font-black text-sky-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Target className="w-3.5 h-3.5 text-sky-400" /> Tiro Libre Directo
+                </button>
+                <button
+                  onClick={() => handleStartChallenge(CHALLENGES_CATALOG[1])}
+                  className="touch-btn min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-[11px] font-black text-amber-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Crosshair className="w-3.5 h-3.5 text-amber-400" /> Tanda de Penaltis
+                </button>
+                <button
+                  onClick={() => setScreen('CUSTOMIZE')}
+                  className="touch-btn min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/50 text-[11px] font-black text-purple-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Palette className="w-3.5 h-3.5 text-purple-300" /> Personalizar Kits y Jugadores
+                </button>
+              </div>
             </div>
 
             <div className="relative z-10 flex flex-wrap items-center gap-3 shrink-0">
@@ -2251,10 +2959,12 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                 onClick={() =>
                   launchLiveMatch({
                     context: 'quick',
-                    homeClub: getInitialClubsMap().bar,
-                    awayClub: getInitialClubsMap().rma,
+                    homeClub: previewClubs.bar,
+                    awayClub: previewClubs.rma,
                     difficulty: 'profesional',
                     durationSec: 120,
+                    weather: selectedWeather,
+                    stadiumId: selectedStadiumId,
                   })
                 }
                 className="px-6 py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-500 hover:from-emerald-400 hover:to-green-400 text-slate-950 font-black text-sm shadow-lg shadow-emerald-950/70 flex items-center gap-2 whitespace-nowrap cursor-pointer transition"
@@ -2267,101 +2977,79 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                 className="px-4 py-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-600 text-slate-100 font-bold text-xs flex items-center gap-2 whitespace-nowrap cursor-pointer transition"
               >
                 <Settings className="w-4 h-4 text-sky-400" />
-                <span>Elegir Equipos</span>
+                <span>Clubes y Selecciones</span>
               </button>
             </div>
           </div>
 
-          {/* 3 Main Game Mode Cards */}
+          {/* 6 Game Modes + Personalización + Progresión Grid (Fútbol Pro 2026 Blueprint) */}
           <div
-            className={`grid gap-4 ${
+            className={`grid gap-3.5 ${
               isPhone
-                ? 'grid-cols-1 gap-3'
+                ? 'grid-cols-1'
                 : isTablet
-                ? 'grid-cols-2 gap-4'
-                : 'grid-cols-1 md:grid-cols-3 gap-4'
+                ? 'grid-cols-2'
+                : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4'
             }`}
           >
             {/* 1. Partido Rápido */}
-            <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-5 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
+            <div className="rounded-2xl bg-slate-900/90 border border-emerald-500/30 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <Zap className="w-6 h-6 text-emerald-400" />
-                  <span className="text-xs font-semibold text-slate-400 tabular-nums">
-                    {saveRoot.quickMatchStats.played} PJ / {saveRoot.quickMatchStats.wins} V
+                  <Zap className="w-5 h-5 text-emerald-400" />
+                  <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+                    {saveRoot.quickMatchStats.played} PJ · {saveRoot.quickMatchStats.wins} V
                   </span>
                 </div>
-                <h3 className="text-lg font-extrabold text-white">Partido Rápido</h3>
+                <h3 className="text-base font-extrabold text-white">Partido Rápido</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Elige entre 8 clubes de la Liga Mundial, ajusta dificultad y duración, y disputa un encuentro amistoso al instante.
+                  Clubes europeos y 8 Selecciones Nacionales con 5 estadios, clima y atardecer.
                 </p>
               </div>
               <button
                 onClick={() => setScreen('QUICK_SETUP')}
-                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition cursor-pointer"
               >
                 Configurar Partido
               </button>
             </div>
 
-            {/* 2. Modo Carrera */}
-            <div className="rounded-2xl bg-slate-900/90 border border-amber-500/35 p-5 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
+            {/* 2. Copa / Torneo */}
+            <div className="rounded-2xl bg-slate-900/90 border border-amber-400/40 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <User className="w-6 h-6 text-amber-400" />
-                  {saveRoot.career && (
-                    <span className="text-xs font-bold text-amber-300 tabular-nums">
-                      Nv.{saveRoot.career.level} · OVR {saveRoot.career.player.ovr}
-                    </span>
-                  )}
+                  <Trophy className="w-5 h-5 text-amber-400" />
+                  <span className="text-[11px] font-bold text-amber-300">
+                    {saveRoot.cup ? saveRoot.cup.currentRound : '8 Equipos'}
+                  </span>
                 </div>
-                <h3 className="text-lg font-extrabold text-white">Modo Carrera (Jugador)</h3>
+                <h3 className="text-base font-extrabold text-white">Copa / Torneo</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Crea tu estrella, entrena 6 atributos, cumple objetivos en la cancha, sube de nivel y recibe ofertas de traspaso.
+                  Copa Mundial 2026 o Copa de Campeones en llave eliminatoria con prórroga y penaltis.
                 </p>
               </div>
-              <div className="flex gap-2">
-                {saveRoot.career ? (
-                  <>
-                    <button
-                      onClick={() => setScreen('CAREER_HUB')}
-                      className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition cursor-pointer"
-                    >
-                      Continuar ({saveRoot.career.player.name.split(' ')[0]})
-                    </button>
-                    <button
-                      onClick={() => setScreen('CAREER_CREATE')}
-                      className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
-                      title="Nueva Carrera"
-                    >
-                      Nueva
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    onClick={() => setScreen('CAREER_CREATE')}
-                    className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition cursor-pointer"
-                  >
-                    Crear Jugador Estrella
-                  </button>
-                )}
-              </div>
+              <button
+                onClick={() => setScreen('CUP')}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 text-slate-950 text-xs font-black transition cursor-pointer"
+              >
+                {saveRoot.cup ? 'Continuar Copa' : 'Iniciar Torneo'}
+              </button>
             </div>
 
-            {/* 3. Modo Manager */}
-            <div className="rounded-2xl bg-slate-900/90 border border-sky-500/35 p-5 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
+            {/* 3. Liga / Carrera de Entrenador (Manager) */}
+            <div className="rounded-2xl bg-slate-900/90 border border-sky-500/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <Briefcase className="w-6 h-6 text-sky-400" />
+                  <Briefcase className="w-5 h-5 text-sky-400" />
                   {saveRoot.manager && managerClub && (
-                    <span className="text-xs font-bold text-sky-300 tabular-nums">
+                    <span className="text-[11px] font-bold text-sky-300 tabular-nums">
                       {managerClub.shortName} · J{saveRoot.manager.currentRound}
                     </span>
                   )}
                 </div>
-                <h3 className="text-lg font-extrabold text-white">Modo Manager (DT)</h3>
+                <h3 className="text-base font-extrabold text-white">Liga y Entrenador (DT)</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Dirige un club completo: pizarra de formaciones, mercado de fichajes, entrenamientos, liga de 14 jornadas y modo técnico en vivo.
+                  Temporada completa, fichajes, tácticas, entrenamiento y dirección técnica en vivo.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -2376,7 +3064,6 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                     <button
                       onClick={() => setScreen('MANAGER_PICK')}
                       className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
-                      title="Nuevo Club"
                     >
                       Nuevo
                     </button>
@@ -2386,33 +3073,215 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                     onClick={() => setScreen('MANAGER_PICK')}
                     className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black transition cursor-pointer"
                   >
-                    Elegir Club y Dirigir
+                    Dirigir Club
                   </button>
                 )}
               </div>
             </div>
+
+            {/* 4. Carrera Jugador */}
+            <div className="rounded-2xl bg-slate-900/90 border border-yellow-500/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <User className="w-5 h-5 text-yellow-400" />
+                  {saveRoot.career && (
+                    <span className="text-[11px] font-bold text-yellow-300 tabular-nums">
+                      Nv.{saveRoot.career.level} · OVR {saveRoot.career.player.ovr}
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-base font-extrabold text-white">Carrera de Jugador</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Crea tu estrella, mejora 6 atributos en entrenamiento y ficha por grandes clubes.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {saveRoot.career ? (
+                  <>
+                    <button
+                      onClick={() => setScreen('CAREER_HUB')}
+                      className="flex-1 py-2.5 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-slate-950 text-xs font-black transition cursor-pointer"
+                    >
+                      Continuar ({saveRoot.career.player.name.split(' ')[0]})
+                    </button>
+                    <button
+                      onClick={() => setScreen('CAREER_CREATE')}
+                      className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+                    >
+                      Nueva
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => setScreen('CAREER_CREATE')}
+                    className="w-full py-2.5 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-slate-950 text-xs font-black transition cursor-pointer"
+                  >
+                    Crear Estrella
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 5. Desafíos */}
+            <div className="rounded-2xl bg-slate-900/90 border border-cyan-500/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Target className="w-5 h-5 text-cyan-400" />
+                  <span className="text-[11px] font-bold text-cyan-300">
+                    {Object.keys(storyProgressState.completedChallenges).length}/{CHALLENGES_CATALOG.length}
+                  </span>
+                </div>
+                <h3 className="text-base font-extrabold text-white">Desafíos</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Maestro del Tiro Libre, Tanda de Penaltis Instantánea, Remontada 0-2 y Muro Defensivo.
+                </p>
+              </div>
+              <button
+                onClick={() => setScreen('CHALLENGES')}
+                className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black transition cursor-pointer"
+              >
+                Abrir Desafíos
+              </button>
+            </div>
+
+            {/* 6. Modo Historia */}
+            <div className="rounded-2xl bg-slate-900/90 border border-orange-500/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Flame className="w-5 h-5 text-orange-400" />
+                  <span className="text-[11px] font-bold text-orange-300">
+                    {Object.keys(storyProgressState.completedChapters).length}/5 Capítulos
+                  </span>
+                </div>
+                <h3 className="text-base font-extrabold text-white">Modo Historia</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  “Camino a la Gloria”: 5 capítulos narrativos desde tu debut hasta la Final del Mundo.
+                </p>
+              </div>
+              <button
+                onClick={() => setScreen('STORY')}
+                className="w-full py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-black transition cursor-pointer"
+              >
+                Jugar Historia
+              </button>
+            </div>
+
+            {/* 7. Personalización */}
+            <div className="rounded-2xl bg-slate-900/90 border border-purple-500/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Palette className="w-5 h-5 text-purple-400" />
+                  <span className="text-[11px] font-bold text-purple-300">Editor Total</span>
+                </div>
+                <h3 className="text-base font-extrabold text-white">Personalización</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Edita clubes y selecciones, uniformes, escudos, jugadores (nombre, dorsal, atributos) y estadios.
+                </p>
+              </div>
+              <button
+                onClick={() => setScreen('CUSTOMIZE')}
+                className="w-full py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black transition cursor-pointer"
+              >
+                Abrir Editor
+              </button>
+            </div>
+
+            {/* 8. Progresión, Misiones y Ranking IA */}
+            <div className="rounded-2xl bg-slate-900/90 border border-lime-500/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Medal className="w-5 h-5 text-lime-400" />
+                  <span className="text-[11px] font-bold text-lime-300">
+                    {currentDivision.badge} {rankingState.points} RP
+                  </span>
+                </div>
+                <h3 className="text-base font-extrabold text-white">Misiones y Ranking IA</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Desafíos diarios y semanales, objetivos con monedas y clasificación de temporada contra la IA.
+                </p>
+              </div>
+              <button
+                onClick={() => setScreen('PROGRESSION')}
+                className="w-full py-2.5 rounded-xl bg-lime-500 hover:bg-lime-400 text-slate-950 text-xs font-black transition cursor-pointer"
+              >
+                Ver Misiones y Ranking
+              </button>
+            </div>
           </div>
 
           {/* Controls Legend Footer */}
-          <div className="mt-5 pt-3 border-t border-emerald-900/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+          <div className="mt-4 pt-3 border-t border-emerald-900/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
             {isPhone ? (
               <div>
-                <strong>Controles Táctiles:</strong> Joystick izquierdo de pulgar · <strong className="text-amber-300">Pase</strong>, <strong className="text-sky-300">Tiro</strong>, <strong className="text-rose-300">Entrada</strong> y <strong className="text-emerald-300">Sprint</strong> a la derecha
+                <strong>Controles Táctiles:</strong> Joystick izquierdo · <strong className="text-amber-300">Pase</strong>, <strong className="text-sky-300">Tiro</strong>, <strong className="text-rose-300">Entrada</strong>, <strong className="text-emerald-300">Sprint</strong> y botón <strong className="text-sky-300">Repetición</strong> arriba
               </div>
             ) : isTablet ? (
               <div>
-                <strong>Tablet Táctil:</strong> Joystick izquierdo + botones de acción grandes · También compatible con teclado externo
+                <strong>Tablet Táctil:</strong> Joystick izquierdo + botones de acción grandes · Repetición instantánea en HUD
               </div>
             ) : (
               <div>
-                <strong>Teclado:</strong> WASD / Flechas Mover · <strong className="text-emerald-400">[J / Espacio]</strong> Pase / Cambiar · <strong className="text-sky-400">[K]</strong> Tiro · <strong className="text-slate-200">[L]</strong> Entrada · <strong className="text-amber-300">[Shift]</strong> Sprint
+                <strong>Teclado:</strong> WASD / Flechas Mover · <strong className="text-emerald-400">[J / Espacio]</strong> Pase · <strong className="text-sky-400">[K]</strong> Tiro · <strong className="text-slate-200">[L]</strong> Entrada · <strong className="text-amber-300">[Shift]</strong> Sprint
               </div>
             )}
             <div className="text-slate-400">
-              {isDesktop ? 'Pad táctil activable en pantalla durante el partido' : 'Botones ergonómicos adaptados a tu pantalla'}
+              {getStadiumById(selectedStadiumId).name} • {selectedWeather.toUpperCase()}
             </div>
           </div>
         </div>
+      )}
+
+      {/* ==================== NEW MODULAR SCREENS ==================== */}
+      {screen === 'CUP' && (
+        <FutbolCupScreen
+          cup={saveRoot.cup ?? null}
+          allTeams={previewClubs}
+          selectedStadiumId={selectedStadiumId}
+          onCreateCup={(cupType: CupType, teamId: string, stadiumId: StadiumId) => {
+            const newCup = createCupTournament(cupType, teamId, previewClubs, stadiumId);
+            persistRoot({ ...saveRoot, cup: newCup });
+            showToast(`🏆 ¡${newCup.name} iniciada!`);
+          }}
+          onPlayCupMatch={handleStartCupMatch}
+          onResetCup={() => {
+            persistRoot({ ...saveRoot, cup: null });
+          }}
+          onBack={() => setScreen('HUB')}
+        />
+      )}
+
+      {(screen === 'CHALLENGES' || screen === 'STORY') && (
+        <FutbolChallengesAndStoryScreen
+          mode={screen}
+          allTeams={previewClubs}
+          storyProgress={storyProgressState}
+          onStartChallenge={handleStartChallenge}
+          onStartStoryChapter={handleStartStoryChapter}
+          onSwitchMode={(m) => setScreen(m)}
+          onBack={() => setScreen('HUB')}
+        />
+      )}
+
+      {screen === 'CUSTOMIZE' && (
+        <FutbolCustomizationScreen
+          allTeams={previewClubs}
+          selectedStadiumId={selectedStadiumId}
+          preferredWeather={selectedWeather}
+          onSaveCustomTeam={handleSaveCustomTeam}
+          onResetCustomTeam={handleResetCustomTeam}
+          onChangeStadiumAndWeather={handleChangeStadiumAndWeather}
+          onBack={() => setScreen('HUB')}
+        />
+      )}
+
+      {screen === 'PROGRESSION' && (
+        <FutbolMissionsAndRankingScreen
+          missions={missionState}
+          seasonRanking={rankingState}
+          userClubShortName={managerClub?.shortName ?? careerClub?.shortName ?? 'PRO'}
+          onClaimMission={handleClaimMissionReward}
+          onBack={() => setScreen('HUB')}
+        />
       )}
 
       {/* ==================== SCREEN: QUICK MATCH SETUP ==================== */}
@@ -2475,14 +3344,58 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             </div>
           </div>
 
+          {/* Clubes / Selecciones Category Filter */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-1">
+              <button
+                onClick={() => {
+                  setQuickTeamCategory('club');
+                  if (previewClubs[quickHomeId]?.teamType === 'national') setQuickHomeId('bar');
+                  if (previewClubs[quickAwayId]?.teamType === 'national') setQuickAwayId('rma');
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer ${
+                  quickTeamCategory === 'club'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" /> Clubes
+              </button>
+              <button
+                onClick={() => {
+                  setQuickTeamCategory('national');
+                  if (previewClubs[quickHomeId]?.teamType !== 'national') setQuickHomeId('arg');
+                  if (previewClubs[quickAwayId]?.teamType !== 'national') setQuickAwayId('fra');
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer ${
+                  quickTeamCategory === 'national'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" /> Selecciones Nacionales
+              </button>
+            </div>
+
+            <button
+              onClick={() => setScreen('CUSTOMIZE')}
+              className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/40 text-xs font-bold text-purple-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Palette className="w-3.5 h-3.5" /> Editar Uniformes / Jugadores
+            </button>
+          </div>
+
           <div className={`grid gap-5 ${isPhone || isTablet ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'}`}>
-            {/* Home Club */}
+            {/* Home Club / Selection */}
             <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
               <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
                 Tu Equipo (Local)
               </div>
               <div className={`grid gap-2 ${isPhone ? 'grid-cols-2' : isTablet ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>
-                {BASE_CLUBS_LIST.map((club) => {
+                {(quickTeamCategory === 'national'
+                  ? NATIONAL_TEAMS_LIST.map((t) => previewClubs[t.id] ?? t)
+                  : BASE_CLUBS_LIST.map((t) => previewClubs[t.id] ?? t)
+                ).map((club) => {
                   const active = quickHomeId === club.id;
                   return (
                     <button
@@ -2508,13 +3421,16 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
               </div>
             </div>
 
-            {/* Away Club */}
+            {/* Away Club / Selection */}
             <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
               <div className="text-xs font-bold uppercase tracking-wider text-rose-400">
                 Rival (Visitante)
               </div>
               <div className={`grid gap-2 ${isPhone ? 'grid-cols-2' : isTablet ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>
-                {BASE_CLUBS_LIST.map((club) => {
+                {(quickTeamCategory === 'national'
+                  ? NATIONAL_TEAMS_LIST.map((t) => previewClubs[t.id] ?? t)
+                  : BASE_CLUBS_LIST.map((t) => previewClubs[t.id] ?? t)
+                ).map((club) => {
                   const active = quickAwayId === club.id;
                   return (
                     <button
@@ -2584,10 +3500,11 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
               <div>
                 <div className="text-[11px] font-bold text-slate-400 mb-1">Clima y Horario</div>
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   {(
                     [
                       { id: 'soleado', label: 'Día', icon: Sun },
+                      { id: 'atardecer', label: 'Atardecer', icon: Sunset },
                       { id: 'noche', label: 'Noche', icon: Moon },
                       { id: 'lluvia', label: 'Lluvia', icon: CloudRain },
                     ] as const
@@ -2603,6 +3520,26 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                     >
                       <w.icon className="w-3.5 h-3.5" />
                       <span>{w.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px] font-bold text-slate-400 mb-1">Estadio</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {STADIUMS.map((st) => (
+                    <button
+                      key={st.id}
+                      onClick={() => setSelectedStadiumId(st.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                        selectedStadiumId === st.id
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'bg-slate-950 text-slate-400 border border-slate-800'
+                      }`}
+                    >
+                      <MapPin className="w-3 h-3" />
+                      <span>{st.name.split(' ')[0]}</span>
                     </button>
                   ))}
                 </div>
@@ -2637,14 +3574,14 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
             <button
               onClick={() => {
-                const clubs = getInitialClubsMap();
                 launchLiveMatch({
                   context: 'quick',
-                  homeClub: clubs[quickHomeId],
-                  awayClub: clubs[quickAwayId],
+                  homeClub: previewClubs[quickHomeId] ?? previewClubs.bar,
+                  awayClub: previewClubs[quickAwayId] ?? previewClubs.rma,
                   difficulty: quickDifficulty,
                   durationSec: quickDuration,
                   weather: selectedWeather,
+                  stadiumId: selectedStadiumId,
                   knockoutTiebreaker: quickKnockout,
                 });
               }}
@@ -4093,65 +5030,84 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
       {/* ==================== SCREEN: LIVE MATCH VIEWPORT ==================== */}
       {screen === 'MATCH' && matchStateRef.current && (
         <div
-          className={`relative flex-1 w-full h-full bg-black overflow-hidden ${
+          className={`relative flex-1 w-full h-full bg-black overflow-hidden select-none touch-none overscroll-none ${
             isShortLandscape
-              ? 'min-h-[290px]'
+              ? 'min-h-[260px]'
               : isPhone
-              ? 'min-h-[380px]'
+              ? 'min-h-[360px]'
               : isTablet
               ? 'min-h-[500px]'
               : 'min-h-[600px]'
           }`}
         >
-          <canvas ref={matchCanvasRef} className="w-full h-full block" />
+          <canvas ref={matchCanvasRef} className="w-full h-full block touch-none" />
 
-          {/* TOP-LEFT BROADCAST SCOREBOARD (Metallic beveled frame + white score plate + red cards + added time) */}
+          {/* TOP-LEFT EA SPORTS FC-STYLE GLASSMORPHISM BROADCAST SCOREBOARD */}
           <div
-            className={`absolute z-20 flex items-center bg-gradient-to-b from-slate-900/95 to-slate-950/95 border border-slate-400/50 ring-1 ring-black/60 shadow-[0_6px_18px_rgba(0,0,0,0.75)] backdrop-blur-sm ${
+            className={`absolute z-20 flex items-center bg-slate-950/65 border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_32px_rgba(0,0,0,0.58)] backdrop-blur-xl overflow-hidden ${
               isPhone
-                ? 'top-2 left-2 rounded-lg px-2 py-1 gap-1.5'
-                : 'top-3 left-3 rounded-xl px-2.5 py-1.5 gap-2'
+                ? 'top-1.5 left-1.5 rounded-xl px-2.5 py-1 gap-1.5'
+                : 'top-3 left-3 rounded-2xl px-3.5 py-1.5 gap-2.5'
             }`}
           >
-            <ClubCrestSvg club={matchStateRef.current.homeClub} size={isPhone ? 22 : isTablet ? 26 : 30} />
-            <div className="flex items-center gap-1">
-              <span className={`${isPhone ? 'text-xs' : 'text-sm sm:text-base'} font-black text-white tracking-tight`}>
-                {matchStateRef.current.homeClub.shortName}
-              </span>
-              {hudSnapshot.homeRedCards > 0 && (
-                <span className="flex gap-0.5" title="Tarjetas rojas">
-                  {Array.from({ length: hudSnapshot.homeRedCards }).map((_, idx) => (
-                    <span key={idx} className="w-2 h-3 rounded-[1px] bg-rose-500 border border-black inline-block" />
-                  ))}
+            {/* Home Club Accent Pill + Crest + Name */}
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`${isPhone ? 'w-1 h-4' : 'w-1.5 h-6'} rounded-full shrink-0 shadow-sm`}
+                style={{ backgroundColor: matchStateRef.current.homeClub.primaryColor }}
+              />
+              <ClubCrestSvg club={matchStateRef.current.homeClub} size={isPhone ? 20 : isTablet ? 25 : 28} />
+              <div className="flex items-center gap-1">
+                <span className={`${isPhone ? 'text-xs' : 'text-sm sm:text-base'} font-black text-white tracking-tight drop-shadow-sm`}>
+                  {matchStateRef.current.homeClub.shortName}
                 </span>
-              )}
+                {hudSnapshot.homeRedCards > 0 && (
+                  <span className="flex gap-0.5" title="Tarjetas rojas">
+                    {Array.from({ length: hudSnapshot.homeRedCards }).map((_, idx) => (
+                      <span key={idx} className="w-2 h-3 rounded-[1px] bg-rose-500 border border-black inline-block" />
+                    ))}
+                  </span>
+                )}
+              </div>
             </div>
+
+            {/* High-Contrast Tabular Score Pill */}
             <div
-              className={`rounded-md bg-gradient-to-b from-white to-slate-200 border border-slate-400 text-slate-950 font-black tabular-nums shadow-inner ${
+              className={`rounded-lg bg-gradient-to-b from-white via-slate-100 to-slate-200 text-slate-950 font-black tabular-nums shadow-[0_2px_10px_rgba(255,255,255,0.18)] ring-1 ring-white/60 ${
                 isPhone ? 'px-2 py-0.5 text-xs' : 'px-3 py-0.5 text-sm sm:text-base'
               }`}
             >
-              {hudSnapshot.homeScore} - {hudSnapshot.awayScore}
+              {hudSnapshot.homeScore} <span className="text-slate-400 mx-0.5">-</span> {hudSnapshot.awayScore}
             </div>
-            <div className="flex items-center gap-1">
-              {hudSnapshot.awayRedCards > 0 && (
-                <span className="flex gap-0.5" title="Tarjetas rojas">
-                  {Array.from({ length: hudSnapshot.awayRedCards }).map((_, idx) => (
-                    <span key={idx} className="w-2 h-3 rounded-[1px] bg-rose-500 border border-black inline-block" />
-                  ))}
+
+            {/* Away Club Name + Crest + Accent Pill */}
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
+                {hudSnapshot.awayRedCards > 0 && (
+                  <span className="flex gap-0.5" title="Tarjetas rojas">
+                    {Array.from({ length: hudSnapshot.awayRedCards }).map((_, idx) => (
+                      <span key={idx} className="w-2 h-3 rounded-[1px] bg-rose-500 border border-black inline-block" />
+                    ))}
+                  </span>
+                )}
+                <span className={`${isPhone ? 'text-xs' : 'text-sm sm:text-base'} font-black text-white tracking-tight drop-shadow-sm`}>
+                  {matchStateRef.current.awayClub.shortName}
                 </span>
-              )}
-              <span className={`${isPhone ? 'text-xs' : 'text-sm sm:text-base'} font-black text-white tracking-tight`}>
-                {matchStateRef.current.awayClub.shortName}
-              </span>
+              </div>
+              <ClubCrestSvg club={matchStateRef.current.awayClub} size={isPhone ? 20 : isTablet ? 25 : 28} />
+              <span
+                className={`${isPhone ? 'w-1 h-4' : 'w-1.5 h-6'} rounded-full shrink-0 shadow-sm`}
+                style={{ backgroundColor: matchStateRef.current.awayClub.primaryColor }}
+              />
             </div>
-            <ClubCrestSvg club={matchStateRef.current.awayClub} size={isPhone ? 22 : isTablet ? 26 : 30} />
+
+            {/* Match Clock & Half Module */}
             <div
-              className={`border-l border-slate-600/80 flex items-center gap-1 font-black text-white tabular-nums ${
-                isPhone ? 'pl-1.5 ml-0.5 text-xs' : 'pl-2.5 ml-1 text-sm sm:text-base gap-1.5'
+              className={`border-l border-white/15 flex items-center gap-1 font-black text-white tabular-nums ${
+                isPhone ? 'pl-2 ml-0.5 text-xs' : 'pl-3 ml-0.5 text-sm sm:text-base gap-1.5'
               }`}
             >
-              <span className="text-[10px] font-extrabold text-amber-400">
+              <span className="text-[10px] font-black text-emerald-400 uppercase tracking-wider">
                 {hudSnapshot.period === 1
                   ? '1ª'
                   : hudSnapshot.period === 2
@@ -4162,12 +5118,12 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   ? 'PR2'
                   : 'PEN'}
               </span>
-              <span>
+              <span className="tracking-tight">
                 {String(hudSnapshot.minute).padStart(2, '0')}:
                 {String(hudSnapshot.second).padStart(2, '0')}
               </span>
               {hudSnapshot.inAddedTime && (
-                <span className="px-1 py-0.2 rounded bg-emerald-500/90 text-slate-950 text-[10px] font-black">
+                <span className="px-1.5 py-0.5 rounded-md bg-emerald-400 text-slate-950 text-[10px] font-black">
                   +{Math.max(1, Math.round(hudSnapshot.addedTimeMin))}&apos;
                 </span>
               )}
@@ -4183,44 +5139,46 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             </div>
           </div>
 
-          {/* ACTIVE PLAYER INDICATOR STRIP & BROADCAST TELEMETRY */}
+          {/* ACTIVE PLAYER GLASSMORPHISM CARD & LIVE STATS STRIP */}
           {!coachAutoUi && hudSnapshot.phase !== 'penalty_shootout' && (
             <div
-              className={`absolute z-20 flex items-center gap-1.5 bg-slate-950/75 border border-emerald-500/40 rounded-lg ${
+              className={`absolute z-20 flex items-center gap-1.5 bg-slate-950/60 border border-emerald-400/35 rounded-xl backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_8px_24px_rgba(0,0,0,0.48)] ${
                 isPhone
-                  ? 'top-11 left-2 px-2 py-0.5 text-[10px]'
-                  : 'top-16 left-3 px-2.5 py-1 text-[11px] gap-2'
+                  ? 'top-11 left-1.5 px-2.5 py-1 text-[10px]'
+                  : 'top-16 left-3 px-3 py-1.5 text-[11px] gap-2'
               }`}
             >
-              <span className="font-black text-emerald-400 tabular-nums">#{hudSnapshot.controlledNum}</span>
-              <span className="font-bold text-white truncate max-w-[95px] sm:max-w-none">
+              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/35 font-black text-emerald-300 tabular-nums leading-none">
+                #{hudSnapshot.controlledNum}
+              </span>
+              <span className="font-extrabold text-white tracking-tight truncate max-w-[95px] sm:max-w-none">
                 {isPhone ? hudSnapshot.controlledName.split(' ')[0] : hudSnapshot.controlledName}
               </span>
               {hudSnapshot.controlledBooked && (
                 <span className="w-2.5 h-3.5 rounded-[2px] bg-amber-400 border border-slate-900 inline-block" title="Tarjeta amarilla" />
               )}
               <div
-                className={`${isPhone ? 'w-10' : 'w-14'} h-1.5 rounded-full bg-slate-800 overflow-hidden`}
+                className={`${isPhone ? 'w-11' : 'w-16'} h-1.5 rounded-full bg-white/10 overflow-hidden ring-1 ring-white/15`}
                 title={`Resistencia ${hudSnapshot.stamina}%`}
               >
                 <div
-                  className={`h-full transition-all ${
+                  className={`h-full transition-all duration-150 ${
                     hudSnapshot.stamina < 30
-                      ? 'bg-rose-500'
+                      ? 'bg-gradient-to-r from-rose-600 to-rose-400'
                       : hudSnapshot.stamina < 55
-                        ? 'bg-amber-400'
-                        : 'bg-emerald-400'
+                        ? 'bg-gradient-to-r from-amber-500 to-yellow-300'
+                        : 'bg-gradient-to-r from-emerald-500 to-emerald-300'
                   }`}
                   style={{ width: `${hudSnapshot.stamina}%` }}
                 />
               </div>
               {hudSnapshot.phase === 'playing' && !isPhone && (
-                <span className="hidden md:inline-block pl-1.5 border-l border-slate-700 text-[10px] font-semibold text-slate-300 tabular-nums">
+                <span className="hidden md:inline-block pl-2 border-l border-white/15 text-[10px] font-bold text-slate-200/90 tabular-nums">
                   Pos {hudSnapshot.homePossPct}% · Rem {hudSnapshot.homeShots}-{hudSnapshot.awayShots}
                 </span>
               )}
               {matchStateRef.current.subsUsed > 0 && !isPhone && (
-                <span className="pl-1.5 border-l border-slate-700 text-[10px] font-bold text-sky-300 tabular-nums">
+                <span className="pl-2 border-l border-white/15 text-[10px] font-bold text-sky-300 tabular-nums">
                   Cambios {matchStateRef.current.subsUsed}/{matchStateRef.current.maxSubs}
                 </span>
               )}
@@ -4229,38 +5187,43 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
           {/* LIVE BROADCAST COMMENTARY TICKER */}
           {hudSnapshot.lastCommentary && hudSnapshot.phase === 'playing' && !isPhone && (
-            <div className="flex absolute top-24 left-3 z-20 max-w-xs items-center gap-1.5 bg-slate-950/75 border border-slate-700/70 rounded-lg px-2.5 py-1 text-[10.5px] text-slate-200 backdrop-blur-xs">
+            <div className="flex absolute top-[6.5rem] left-3 z-20 max-w-xs items-center gap-1.5 bg-slate-950/55 border border-white/12 rounded-xl px-3 py-1 text-[10.5px] text-slate-100 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_8px_20px_rgba(0,0,0,0.4)]">
               <Mic className="w-3 h-3 text-amber-400 shrink-0" />
-              <span className="font-black text-amber-400 tabular-nums shrink-0">
+              <span className="font-black text-amber-300 tabular-nums shrink-0">
                 {hudSnapshot.lastCommentaryMin}&apos;
               </span>
               <span className="truncate">{hudSnapshot.lastCommentary}</span>
             </div>
           )}
 
-          {/* TV BROADCAST CAMERA BADGE (Free Kick / Penalty / Goalkeeper / Replay) */}
-          {hudSnapshot.cameraMode !== 'broadcast' && (
+          {/* TV BROADCAST CAMERA BADGE (Hidden during normal Pro 3D on phones so it never overlaps the minimap) */}
+          {hudSnapshot.cameraMode !== 'broadcast' &&
+            (!isPhone || hudSnapshot.cameraMode !== 'pro_3d') && (
             <div
-              className={`absolute z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/85 border text-[10.5px] font-black tracking-wider shadow-lg backdrop-blur-xs pointer-events-none ${
+              className={`absolute z-20 flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-950/60 border text-[10px] sm:text-[10.5px] font-extrabold tracking-wider shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-xl pointer-events-none ${
                 hudSnapshot.cameraMode === 'replay'
-                  ? 'border-rose-400/70 text-rose-300'
+                  ? 'border-rose-400/50 text-rose-200'
                   : hudSnapshot.cameraMode === 'goalkeeper'
-                  ? 'border-sky-400/70 text-sky-300'
-                  : 'border-amber-400/60 text-amber-300'
+                  ? 'border-sky-400/50 text-sky-200'
+                  : hudSnapshot.cameraMode === 'pro_3d'
+                  ? 'border-emerald-400/45 text-emerald-200'
+                  : 'border-amber-400/50 text-amber-200'
               } ${
-                isPhone ? 'top-12 right-2' : 'top-16 right-3'
+                isPhone ? 'top-12 right-1.5' : 'top-16 right-3'
               }`}
             >
               {hudSnapshot.cameraMode === 'replay' && (
                 <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
               )}
               <span>
-                {hudSnapshot.cameraMode === 'penalty'
-                  ? 'CÁMARA DE PENALTI'
+                {hudSnapshot.cameraMode === 'pro_3d'
+                  ? 'CÁMARA PRO 3D'
+                  : hudSnapshot.cameraMode === 'penalty'
+                  ? 'PENALTI'
                   : hudSnapshot.cameraMode === 'free_kick'
-                  ? 'CÁMARA DE TIRO LIBRE'
+                  ? 'TIRO LIBRE'
                   : hudSnapshot.cameraMode === 'goalkeeper'
-                  ? 'CÁMARA DEL PORTERO'
+                  ? 'PORTERO'
                   : 'REPETICIÓN'}
               </span>
             </div>
@@ -4288,12 +5251,12 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             isShortLandscape={isShortLandscape}
           />
 
-          {/* ATENCIÓN MÉDICA NOTIFICATION CARD */}
+          {/* ATENCIÓN MÉDICA GLASSMORPHISM CARD */}
           {hudSnapshot.medicalAlert && hudSnapshot.phase !== 'fulltime' && (
-            <div className="absolute top-16 right-3 z-25 max-w-xs w-full sm:w-80 bg-slate-950/92 border border-rose-500/75 rounded-xl p-3 shadow-[0_10px_26px_rgba(0,0,0,0.85)] backdrop-blur-md space-y-1.5">
+            <div className="absolute top-16 right-3 z-25 max-w-xs w-full sm:w-80 bg-slate-950/72 border border-rose-400/50 rounded-2xl p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_14px_34px_rgba(0,0,0,0.68)] backdrop-blur-xl space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
+                  <span className="w-6 h-6 rounded-lg bg-rose-500/90 text-white flex items-center justify-center shrink-0 shadow-sm">
                     <HeartPulse className="w-4 h-4" />
                   </span>
                   <span className="text-xs font-black tracking-wide text-rose-300 uppercase">
@@ -4311,7 +5274,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
               <div className="text-[11px] text-slate-300 leading-snug">
                 {hudSnapshot.medicalAlert.injuryReason}
               </div>
-              <div className="pt-1 border-t border-slate-800 text-[11px] font-bold">
+              <div className="pt-1.5 border-t border-white/10 text-[11px] font-bold">
                 {hudSnapshot.medicalAlert.replacementName ? (
                   <span className="text-emerald-400">
                     Cambio forzado: Entra #{hudSnapshot.medicalAlert.replacementNumber}{' '}
@@ -4329,19 +5292,51 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
           )}
 
           {/* NON-BLOCKING SET PIECE PROMPT BANNER (Positioned over upper stands / above crossbar) */}
-          {hudSnapshot.phase === 'set_piece' && hudSnapshot.setPiecePrompt && (
-            <div
-              className={`absolute left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-xl bg-slate-950/85 border border-amber-400/65 text-amber-200 font-black tracking-wide shadow-xl max-w-[92vw] truncate pointer-events-none ${
-                isPhone
-                  ? 'top-[5.25rem] text-[10px]'
-                  : 'top-14 text-[11px]'
-              }`}
-            >
-              {hudSnapshot.setPiecePrompt}
-            </div>
-          )}
+          {hudSnapshot.phase === 'set_piece' &&
+            hudSnapshot.setPiecePrompt &&
+            !hudSnapshot.cinematicActive && (
+              <div
+                className={`absolute left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-xl bg-slate-950/65 border border-amber-400/45 text-amber-100 font-black tracking-wide shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_10px_28px_rgba(0,0,0,0.55)] backdrop-blur-xl max-w-[92vw] truncate pointer-events-none ${
+                  isPhone
+                    ? 'top-[5.25rem] text-[10px]'
+                    : 'top-14 text-[11px]'
+                }`}
+              >
+                {hudSnapshot.setPiecePrompt}
+              </div>
+            )}
 
-          {/* FREE KICK & PENALTY SPECIALIZED CONTROLS (Pass Options + Curve / Spin + Optional Trajectory Toggle — clear of goal & ball) */}
+          {/* CINEMATIC SKIP CONTROL (Discreet frosted glass pill, quick return to gameplay) */}
+          {hudSnapshot.cinematicActive &&
+            hudSnapshot.cinematicSkippable &&
+            !matchStateRef.current?.isOnlineMatch && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (matchStateRef.current) {
+                    skipMatchCinematic(matchStateRef.current);
+                    setHudSnapshot((prev) => ({
+                      ...prev,
+                      cinematicActive: Boolean(matchStateRef.current?.cinematic),
+                      cinematicType: matchStateRef.current?.cinematic?.type ?? null,
+                      fulltimeCinematicDone: Boolean(matchStateRef.current?.fulltimeCinematicDone),
+                    }));
+                  }
+                }}
+                className={`absolute z-30 right-3 flex items-center gap-1.5 rounded-xl bg-slate-950/65 hover:bg-slate-900/80 border border-white/20 text-slate-100 font-black tracking-wide shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_10px_24px_rgba(0,0,0,0.55)] backdrop-blur-xl cursor-pointer transition active:scale-95 ${
+                  isPhone
+                    ? 'top-14 px-2.5 py-1.5 text-[10px]'
+                    : 'bottom-[8%] px-3.5 py-2 text-xs'
+                }`}
+              >
+                <span>
+                  {hudSnapshot.cinematicType === 'fulltime' ? 'Ver Resumen' : 'Saltar'}
+                </span>
+                <span className="text-amber-400">▸▸</span>
+              </button>
+            )}
+
+          {/* FREE KICK & PENALTY SPECIALIZED GLASSMORPHISM CONTROLS (Collapsible on Phones so it never blocks the virtual joystick) */}
           {!coachAutoUi &&
             (hudSnapshot.cameraMode === 'free_kick' || hudSnapshot.cameraMode === 'penalty') &&
             ((hudSnapshot.phase === 'set_piece' &&
@@ -4352,32 +5347,55 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
               (hudSnapshot.phase === 'penalty_shootout' &&
                 hudSnapshot.shootout?.kickPhase === 'aim' &&
                 hudSnapshot.shootout.turnTeam === 'home')) && (
+              isPhone && !mobileSetPiecePanelOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setMobileSetPiecePanelOpen(true)}
+                  className="absolute top-[5.2rem] left-1.5 z-25 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-950/65 border border-amber-400/50 text-amber-200 text-[11px] font-black shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_22px_rgba(0,0,0,0.5)] backdrop-blur-xl flex items-center gap-1.5 cursor-pointer active:scale-95"
+                >
+                  <Crosshair className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Curva / Pase</span>
+                </button>
+              ) : (
               <div
-                className={`absolute z-25 flex flex-col gap-1.5 bg-slate-950/88 border border-amber-400/55 rounded-xl p-2 shadow-2xl backdrop-blur-sm ${
+                className={`absolute z-25 flex flex-col gap-2 bg-slate-950/62 border border-white/15 rounded-2xl p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_16px_40px_rgba(0,0,0,0.58)] backdrop-blur-xl ${
                   isPhone
-                    ? 'top-28 left-2 w-40'
+                    ? 'top-[5.2rem] left-1.5 w-44'
                     : !isDesktop || showDesktopTouchPad
-                    ? 'top-24 left-3 w-48'
-                    : 'bottom-16 left-3 w-52'
+                    ? 'top-24 left-3 w-52'
+                    : 'bottom-16 left-3 w-56'
                 }`}
               >
+                {isPhone && (
+                  <div className="flex items-center justify-between pb-1.5 border-b border-white/10">
+                    <span className="text-[10px] font-black text-amber-300 tracking-wide">BALÓN PARADO</span>
+                    <button
+                      type="button"
+                      onClick={() => setMobileSetPiecePanelOpen(false)}
+                      className="p-0.5 rounded-md bg-white/10 hover:bg-white/20 text-slate-200 transition"
+                      aria-label="Ocultar panel de balón parado"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
                 {hudSnapshot.cameraMode === 'free_kick' && (
-                  <div className="flex flex-col gap-1 pb-1.5 border-b border-slate-800/90">
-                    <div className="flex items-center justify-between text-[9.5px] font-black text-sky-300 tracking-wide">
+                  <div className="flex flex-col gap-1.5 pb-2 border-b border-white/10">
+                    <div className="flex items-center justify-between text-[9.5px] font-black text-sky-300 tracking-wider">
                       <span>OPCIÓN DE PASE</span>
                       {hudSnapshot.passTargetNum !== null && (
-                        <span className="text-amber-300 truncate max-w-[96px]">
+                        <span className="text-amber-300 truncate max-w-[100px] tabular-nums">
                           #{hudSnapshot.passTargetNum}{' '}
                           {hudSnapshot.passTargetName.trim().split(/\s+/).slice(-1)[0]}
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-5 gap-1">
+                    <div className="grid grid-cols-5 gap-1.5">
                       <button
                         onClick={() => {
                           virtualInputRef.current.passQueued = true;
                         }}
-                        className="col-span-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 active:bg-amber-300 text-slate-950 text-[10px] font-black cursor-pointer select-none transition"
+                        className="col-span-3 py-1.5 rounded-xl bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 active:scale-95 text-slate-950 text-[10.5px] font-black shadow-[0_4px_14px_rgba(251,191,36,0.3)] cursor-pointer select-none transition"
                         title="Pasar el balón al compañero resaltado [J / Espacio]"
                       >
                         Pasar [J]
@@ -4388,7 +5406,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                             cycleFreeKickPassTarget(matchStateRef.current);
                           }
                         }}
-                        className="col-span-2 py-1 rounded-lg bg-slate-800 hover:bg-sky-600 text-sky-200 hover:text-white text-[9.5px] font-black cursor-pointer select-none transition"
+                        className="col-span-2 py-1.5 rounded-xl bg-white/10 hover:bg-sky-500/30 border border-white/15 text-sky-200 hover:text-white text-[9.5px] font-black cursor-pointer select-none transition active:scale-95"
                         title="Cambiar de compañero receptor [L]"
                       >
                         ↻ Otro
@@ -4397,7 +5415,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   </div>
                 )}
 
-                <div className="flex items-center justify-between text-[10px] font-black text-amber-300 tracking-wide">
+                <div className="flex items-center justify-between text-[10px] font-black text-amber-300 tracking-wider">
                   <span>EFECTO / CURVA</span>
                   <span className="tabular-nums text-white">
                     {hudSnapshot.cameraCurve === 0
@@ -4405,17 +5423,17 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       : `${hudSnapshot.cameraCurve > 0 ? '+' : ''}${Math.round(hudSnapshot.cameraCurve * 100)}%`}
                   </span>
                 </div>
-                <div className="w-full h-1.5 rounded-full bg-slate-800 relative overflow-hidden">
-                  <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-slate-500" />
+                <div className="w-full h-1.5 rounded-full bg-white/10 ring-1 ring-white/10 relative overflow-hidden">
+                  <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-white/35" />
                   <div
-                    className="absolute top-0 bottom-0 bg-sky-400 transition-all duration-75"
+                    className="absolute top-0 bottom-0 bg-gradient-to-r from-sky-400 to-cyan-300 transition-all duration-75"
                     style={{
                       left: hudSnapshot.cameraCurve < 0 ? `${50 + hudSnapshot.cameraCurve * 50}%` : '50%',
                       width: `${Math.abs(hudSnapshot.cameraCurve) * 50}%`,
                     }}
                   />
                 </div>
-                <div className="grid grid-cols-3 gap-1">
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     onPointerDown={() => {
                       virtualInputRef.current.curveDir = -1;
@@ -4426,7 +5444,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                     onPointerLeave={() => {
                       virtualInputRef.current.curveDir = 0;
                     }}
-                    className="py-1 rounded-lg bg-slate-800 hover:bg-sky-600 active:bg-sky-500 text-white text-[10px] font-black cursor-pointer select-none"
+                    className="py-1.5 rounded-xl bg-white/10 hover:bg-sky-500/35 active:bg-sky-500/50 border border-white/12 text-white text-[10px] font-black cursor-pointer select-none transition"
                     title="Efecto hacia la izquierda [Q]"
                   >
                     ↶ Izq
@@ -4435,7 +5453,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                     onClick={() => {
                       if (matchStateRef.current) matchStateRef.current.cameraCurve = 0;
                     }}
-                    className="py-1 rounded-lg bg-slate-900 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer select-none"
+                    className="py-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-slate-200 text-[10px] font-bold cursor-pointer select-none transition"
                     title="Sin efecto"
                   >
                     Recto
@@ -4450,14 +5468,14 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                     onPointerLeave={() => {
                       virtualInputRef.current.curveDir = 0;
                     }}
-                    className="py-1 rounded-lg bg-slate-800 hover:bg-sky-600 active:bg-sky-500 text-white text-[10px] font-black cursor-pointer select-none"
+                    className="py-1.5 rounded-xl bg-white/10 hover:bg-sky-500/35 active:bg-sky-500/50 border border-white/12 text-white text-[10px] font-black cursor-pointer select-none transition"
                     title="Efecto hacia la derecha [R]"
                   >
                     Der ↷
                   </button>
                 </div>
                 {hudSnapshot.cameraMode === 'free_kick' && (
-                  <div className="grid grid-cols-2 gap-1">
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       onPointerDown={() => {
                         virtualInputRef.current.cameraLateralDir = -1;
@@ -4468,7 +5486,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       onPointerLeave={() => {
                         virtualInputRef.current.cameraLateralDir = 0;
                       }}
-                      className="py-1 rounded-lg bg-slate-900 hover:bg-slate-700 text-slate-200 text-[9.5px] font-bold cursor-pointer select-none"
+                      className="py-1.5 rounded-xl bg-white/6 hover:bg-white/15 border border-white/10 text-slate-200 text-[9.5px] font-bold cursor-pointer select-none transition"
                       title="Desplazar cámara a la izquierda"
                     >
                       ◄ Ángulo
@@ -4483,7 +5501,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       onPointerLeave={() => {
                         virtualInputRef.current.cameraLateralDir = 0;
                       }}
-                      className="py-1 rounded-lg bg-slate-900 hover:bg-slate-700 text-slate-200 text-[9.5px] font-bold cursor-pointer select-none"
+                      className="py-1.5 rounded-xl bg-white/6 hover:bg-white/15 border border-white/10 text-slate-200 text-[9.5px] font-bold cursor-pointer select-none transition"
                       title="Desplazar cámara a la derecha"
                     >
                       Ángulo ►
@@ -4497,10 +5515,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                         matchStateRef.current.showTrajectory = !matchStateRef.current.showTrajectory;
                       }
                     }}
-                    className={`w-full py-1 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                    className={`w-full py-1.5 rounded-xl text-[10px] font-black border cursor-pointer transition ${
                       hudSnapshot.showTrajectory
-                        ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-300'
-                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                        ? 'bg-emerald-500/20 border-emerald-400/55 text-emerald-200 shadow-[inset_0_1px_0_rgba(167,243,208,0.2)]'
+                        : 'bg-white/5 border-white/12 text-slate-300 hover:bg-white/10'
                     }`}
                     title="Mostrar u ocultar línea de trayectoria [T]"
                   >
@@ -4508,9 +5526,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   </button>
                 )}
               </div>
+              )
             )}
 
-          {/* GOALKEEPER POV PENALTY DIVE CONTROLS (Non-blocking bottom strip clear of penalty spot & kicker) */}
+          {/* GOALKEEPER POV PENALTY DIVE CONTROLS (Glassmorphism bottom strip clear of penalty spot & kicker) */}
           {!coachAutoUi &&
             hudSnapshot.cameraMode === 'goalkeeper' &&
             ((hudSnapshot.phase === 'set_piece' &&
@@ -4520,7 +5539,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                 hudSnapshot.shootout?.kickPhase === 'aim' &&
                 hudSnapshot.shootout.turnTeam === 'away')) && (
               <div
-                className={`absolute left-1/2 -translate-x-1/2 z-25 flex items-center gap-1.5 bg-slate-950/90 border border-sky-400/70 rounded-2xl p-1.5 shadow-2xl backdrop-blur-sm ${
+                className={`absolute left-1/2 -translate-x-1/2 z-25 flex items-center gap-1.5 bg-slate-950/65 border border-sky-400/45 rounded-2xl p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_14px_34px_rgba(0,0,0,0.6)] backdrop-blur-xl ${
                   isShortLandscape ? 'bottom-2' : isPhone ? 'bottom-36' : 'bottom-4'
                 }`}
               >
@@ -4528,10 +5547,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   onClick={() => {
                     virtualInputRef.current.diveChoiceQueued = -1;
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 rounded-xl text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
                     hudSnapshot.gkDiveChoice === -1
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'bg-slate-800 text-sky-200 hover:bg-sky-600 hover:text-white'
+                      ? 'bg-emerald-400 text-slate-950 shadow-[0_4px_14px_rgba(52,211,153,0.35)]'
+                      : 'bg-white/10 text-sky-200 hover:bg-sky-500/35 hover:text-white border border-white/10'
                   }`}
                   title="Lanzarse a la izquierda [Q / 1]"
                 >
@@ -4541,10 +5560,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   onClick={() => {
                     virtualInputRef.current.diveChoiceQueued = 0;
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 rounded-xl text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
                     hudSnapshot.gkDiveChoice === 0
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                      ? 'bg-emerald-400 text-slate-950 shadow-[0_4px_14px_rgba(52,211,153,0.35)]'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/20 border border-white/10'
                   }`}
                   title="Permanecer en el centro [2]"
                 >
@@ -4554,10 +5573,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   onClick={() => {
                     virtualInputRef.current.diveChoiceQueued = 1;
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 rounded-xl text-[11px] font-black cursor-pointer transition whitespace-nowrap ${
                     hudSnapshot.gkDiveChoice === 1
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'bg-slate-800 text-sky-200 hover:bg-sky-600 hover:text-white'
+                      ? 'bg-emerald-400 text-slate-950 shadow-[0_4px_14px_rgba(52,211,153,0.35)]'
+                      : 'bg-white/10 text-sky-200 hover:bg-sky-500/35 hover:text-white border border-white/10'
                   }`}
                   title="Lanzarse a la derecha [R / 3]"
                 >
@@ -4566,10 +5585,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
               </div>
             )}
 
-          {/* PENALTY SHOOTOUT LIVE BROADCAST BOARD (Compact over stands so goal & ball stay clear) */}
+          {/* PENALTY SHOOTOUT LIVE GLASSMORPHISM BROADCAST BOARD (Compact over stands so goal & ball stay clear) */}
           {hudSnapshot.phase === 'penalty_shootout' && hudSnapshot.shootout && (
-            <div className="absolute top-12 sm:top-14 left-1/2 -translate-x-1/2 z-25 bg-slate-950/90 border border-amber-400/70 rounded-xl px-3 py-1.5 shadow-2xl backdrop-blur-sm space-y-1 min-w-[260px] max-w-[92vw]">
-              <div className="flex items-center justify-between text-[10.5px] font-black text-amber-400 uppercase tracking-wider gap-3">
+            <div className="absolute top-12 sm:top-14 left-1/2 -translate-x-1/2 z-25 bg-slate-950/65 border border-amber-400/45 rounded-2xl px-3.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_14px_34px_rgba(0,0,0,0.6)] backdrop-blur-xl space-y-1.5 min-w-[260px] max-w-[92vw]">
+              <div className="flex items-center justify-between text-[10.5px] font-black text-amber-300 uppercase tracking-wider gap-3">
                 <span>
                   Tanda de Penaltis {hudSnapshot.shootout.suddenDeath ? '• Muerte Súbita' : `• Ronda ${hudSnapshot.shootout.round}/5`}
                 </span>
@@ -4578,7 +5597,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div className="flex items-center justify-between bg-slate-900/90 rounded-lg px-2 py-0.5">
+                <div className="flex items-center justify-between bg-white/8 border border-white/10 rounded-lg px-2 py-0.5">
                   <span className="font-black text-white">{matchStateRef.current.homeClub.shortName}</span>
                   <div className="flex gap-1">
                     {Array.from({ length: Math.max(5, hudSnapshot.shootout.homeKicks.length) }).map((_, idx) => {
@@ -4586,15 +5605,15 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       return (
                         <span
                           key={idx}
-                          className={`w-2.5 h-2.5 rounded-full border border-slate-600 ${
-                            res === 'goal' ? 'bg-emerald-400' : res === 'miss' ? 'bg-rose-500' : 'bg-slate-800'
+                          className={`w-2.5 h-2.5 rounded-full border border-white/25 ${
+                            res === 'goal' ? 'bg-emerald-400' : res === 'miss' ? 'bg-rose-500' : 'bg-slate-800/80'
                           }`}
                         />
                       );
                     })}
                   </div>
                 </div>
-                <div className="flex items-center justify-between bg-slate-900/90 rounded-lg px-2 py-0.5">
+                <div className="flex items-center justify-between bg-white/8 border border-white/10 rounded-lg px-2 py-0.5">
                   <span className="font-black text-white">{matchStateRef.current.awayClub.shortName}</span>
                   <div className="flex gap-1">
                     {Array.from({ length: Math.max(5, hudSnapshot.shootout.awayKicks.length) }).map((_, idx) => {
@@ -4602,8 +5621,8 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       return (
                         <span
                           key={idx}
-                          className={`w-2.5 h-2.5 rounded-full border border-slate-600 ${
-                            res === 'goal' ? 'bg-emerald-400' : res === 'miss' ? 'bg-rose-500' : 'bg-slate-800'
+                          className={`w-2.5 h-2.5 rounded-full border border-white/25 ${
+                            res === 'goal' ? 'bg-emerald-400' : res === 'miss' ? 'bg-rose-500' : 'bg-slate-800/80'
                           }`}
                         />
                       );
@@ -4611,7 +5630,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="text-center text-[10.5px] font-bold text-sky-300">
+              <div className="text-center text-[10.5px] font-bold text-sky-200">
                 {hudSnapshot.shootout.kickPhase === 'aim'
                   ? hudSnapshot.shootout.turnTeam === 'home' && !coachAutoUi
                     ? `Lanza ${hudSnapshot.shootout.shooterName.split(' ')[0]} · Apunta ◄/► ▲/▼ · [Q/R] Curva · [Tiro]`
@@ -4621,27 +5640,19 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             </div>
           )}
 
-          {/* MANAGER LIVE TACTICAL BAR (Adaptive for Phone, Tablet & Desktop) */}
-          {matchContext === 'manager' && (
-            <div
-              className={`absolute z-20 flex items-center gap-1 bg-slate-950/85 border border-slate-700/80 rounded-xl backdrop-blur-sm ${
-                isPhone
-                  ? 'top-18 left-2 px-1.5 py-1 flex-wrap max-w-[230px]'
-                  : 'top-3 left-1/2 -translate-x-1/2 px-2.5 py-1.5 gap-1.5'
-              }`}
-            >
+          {/* MANAGER LIVE TACTICAL BAR (Desktop & Tablet top-center; on Phones moved inside Tools sheet to avoid overlapping the pitch) */}
+          {matchContext === 'manager' && !isPhone && (
+            <div className="absolute z-20 flex items-center top-3 left-1/2 -translate-x-1/2 px-2.5 py-1.5 gap-1.5 bg-slate-950/65 border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_10px_28px_rgba(0,0,0,0.5)] rounded-2xl backdrop-blur-xl">
               <button
                 onClick={() => {
                   const next = !coachAutoUi;
                   setCoachAutoUi(next);
                   if (matchStateRef.current) matchStateRef.current.coachAutoMode = next;
                 }}
-                className={`rounded-lg font-bold cursor-pointer whitespace-nowrap ${
-                  isPhone ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1 text-[11px]'
-                } ${
+                className={`rounded-xl font-bold cursor-pointer whitespace-nowrap px-2.5 py-1 text-[11px] transition ${
                   coachAutoUi
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    ? 'bg-sky-500 text-white shadow-sm'
+                    : 'bg-white/10 text-slate-200 hover:bg-white/15 border border-white/10'
                 }`}
               >
                 {coachAutoUi ? 'DT: IA' : 'Directo'}
@@ -4654,12 +5665,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       setHomeTacticUi(tac);
                       if (matchStateRef.current) matchStateRef.current.homeTactic = tac;
                     }}
-                    className={`rounded-lg font-bold cursor-pointer whitespace-nowrap ${
-                      isPhone ? 'px-1.5 py-1 text-[9.5px]' : 'px-2 py-1 text-[10.5px]'
-                    } ${
+                    className={`rounded-xl font-bold cursor-pointer whitespace-nowrap px-2.5 py-1 text-[10.5px] transition ${
                       homeTacticUi === tac
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-slate-900 text-slate-400 hover:text-white'
+                        ? 'bg-emerald-400 text-slate-950 shadow-sm'
+                        : 'bg-white/6 text-slate-300 hover:text-white hover:bg-white/12'
                     }`}
                   >
                     {TACTIC_META[tac].label}
@@ -4669,67 +5678,127 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             </div>
           )}
 
-          {/* TOP-RIGHT ACTION BUTTONS (Gold-beveled >> & ||, silver-beveled ⚙, and Desktop Touch Pad toggle) */}
-          <div className={`absolute z-20 flex items-center ${isPhone ? 'top-2 right-2 gap-1.5' : 'top-3 right-3 gap-2'}`}>
-            {isDesktop && (
+          {/* TOP-RIGHT GLASSMORPHISM ACTION BUTTONS (Phones: only 2 clean non-overlapping buttons [Pause + Tools Sheet]; Tablet/Desktop: full bar) */}
+          {isPhone ? (
+            <div className="absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5">
               <button
-                onClick={() => setShowDesktopTouchPad((v) => !v)}
-                className={`h-10 px-2.5 rounded-xl border-2 flex items-center gap-1.5 text-[11px] font-bold shadow-[0_4px_12px_rgba(0,0,0,0.65)] cursor-pointer transition ${
-                  showDesktopTouchPad
-                    ? 'bg-emerald-600/90 text-white border-emerald-300'
-                    : 'bg-slate-900/90 text-slate-200 border-slate-400/60 hover:bg-slate-800'
-                }`}
-                title="Mostrar u ocultar joystick y botones táctiles en pantalla"
+                type="button"
+                onClick={() => setMatchPaused((p) => !p)}
+                className="w-10 h-10 rounded-xl bg-slate-950/65 border border-white/20 text-white flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_20px_rgba(0,0,0,0.48)] backdrop-blur-xl cursor-pointer active:scale-95 transition"
+                title="Pausar"
+                aria-label="Pausar partido"
               >
-                <Gamepad2 className="w-4 h-4" />
-                <span>{showDesktopTouchPad ? 'Pad ON' : 'Pad Táctil'}</span>
+                {matchPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen(true)}
+                className="h-10 px-2.5 rounded-xl bg-slate-950/65 border border-sky-400/40 text-sky-200 flex items-center gap-1 text-[11px] font-extrabold shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_20px_rgba(0,0,0,0.48)] backdrop-blur-xl cursor-pointer active:scale-95 transition"
+                title="Cámara, Táctica, Repetición y Opciones"
+              >
+                <Settings className="w-4 h-4" />
+                <span>Info</span>
+              </button>
+            </div>
+          ) : (
+            <div className="absolute z-20 flex items-center top-3 right-3 gap-2">
+              {isDesktop && (
+                <button
+                  onClick={() => setShowDesktopTouchPad((v) => !v)}
+                  className={`h-10 px-3 rounded-xl border flex items-center gap-1.5 text-[11px] font-bold shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_22px_rgba(0,0,0,0.45)] backdrop-blur-xl cursor-pointer transition ${
+                    showDesktopTouchPad
+                      ? 'bg-emerald-400/90 text-slate-950 border-emerald-200'
+                      : 'bg-slate-950/60 text-slate-100 border-white/15 hover:bg-slate-900/75'
+                  }`}
+                  title="Mostrar u ocultar joystick y botones táctiles en pantalla"
+                >
+                  <Gamepad2 className="w-4 h-4" />
+                  <span>{showDesktopTouchPad ? 'Pad ON' : 'Pad Táctil'}</span>
+                </button>
+              )}
 
-            <button
-              onClick={() => setMatchSpeed((s) => (s === 1 ? 2 : 1))}
-              className={`${
-                isPhone ? 'w-11 h-11' : 'w-10 h-10'
-              } rounded-xl border-2 flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.65)] cursor-pointer transition ${
-                matchSpeed === 2
-                  ? 'bg-gradient-to-b from-amber-300 to-amber-600 text-slate-950 border-amber-100'
-                  : 'bg-gradient-to-b from-sky-900/90 to-slate-950/95 text-white border-amber-400/70 hover:brightness-110'
-              }`}
-              title="Velocidad 1x / 2x"
-            >
-              <FastForward className="w-5 h-5" />
-            </button>
+              <button
+                onClick={() => {
+                  const st = matchStateRef.current;
+                  if (!st) return;
+                  const nextCam = togglePlayCamera(st);
+                  showToast(
+                    nextCam === 'pro_3d'
+                      ? '🎥 Cámara Pro 3D activada'
+                      : '📺 Cámara TV Clásica activada'
+                  );
+                }}
+                className="h-10 px-3 rounded-xl border flex items-center gap-1.5 text-[10.5px] font-extrabold shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_22px_rgba(0,0,0,0.45)] backdrop-blur-xl cursor-pointer transition active:scale-95 bg-slate-950/60 text-slate-100 border-white/15 hover:bg-slate-900/75"
+                title="Cambiar cámara: Pro 3D / TV Clásica [V]"
+              >
+                <Eye className="w-4 h-4" />
+                <span>
+                  {hudSnapshot.cameraMode === 'pro_3d' ||
+                  matchStateRef.current?.preferredPlayCamera === 'pro_3d'
+                    ? '3D'
+                    : 'TV'}
+                </span>
+              </button>
 
-            <button
-              onClick={() => setMatchPaused((p) => !p)}
-              className={`${
-                isPhone ? 'w-11 h-11' : 'w-10 h-10'
-              } rounded-xl bg-gradient-to-b from-slate-700/90 to-slate-950/95 hover:brightness-110 border-2 border-amber-400/70 text-white flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.65)] cursor-pointer`}
-              title="Pausar"
-            >
-              {matchPaused ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
-            </button>
+              <button
+                onClick={() => {
+                  const st = matchStateRef.current;
+                  if (!st) return;
+                  const started = triggerInstantReplay(st);
+                  if (started) {
+                    showToast('🎬 Reproduciendo repetición instantánea...');
+                  }
+                }}
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_22px_rgba(0,0,0,0.45)] backdrop-blur-xl cursor-pointer transition active:scale-95 ${
+                  hudSnapshot.cameraMode === 'replay'
+                    ? 'bg-rose-600/90 text-white border-rose-300 animate-pulse'
+                    : 'bg-slate-950/60 text-sky-300 border-sky-400/35 hover:bg-slate-900/75'
+                }`}
+                title="Repetición Instantánea"
+              >
+                <Video className="w-5 h-5" />
+              </button>
 
-            <button
-              onClick={() => {
-                setMatchPaused(true);
-                setShowMatchSettings(true);
-              }}
-              className={`${
-                isPhone ? 'w-11 h-11' : 'w-10 h-10'
-              } rounded-xl bg-gradient-to-b from-slate-700/90 to-slate-950/95 hover:brightness-110 border-2 border-slate-300/75 text-white flex items-center justify-center shadow-[0_4px_12px_rgba(0,0,0,0.65)] cursor-pointer`}
-              title="Opciones del Partido"
-            >
-              <Settings className="w-5 h-5" />
-            </button>
-          </div>
+              <button
+                onClick={() => setMatchSpeed((s) => (s === 1 ? 2 : 1))}
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_22px_rgba(0,0,0,0.45)] backdrop-blur-xl cursor-pointer transition active:scale-95 ${
+                  matchSpeed === 2
+                    ? 'bg-amber-400/90 text-slate-950 border-amber-200'
+                    : 'bg-slate-950/60 text-amber-200 border-amber-400/35 hover:bg-slate-900/75'
+                }`}
+                title="Velocidad 1x / 2x"
+              >
+                <FastForward className="w-5 h-5" />
+              </button>
 
-          {/* LIVE MINIMAP RADAR (Hidden during cinematic set-piece/GK/replay cameras so foreground ball & goal stay unobstructed) */}
-          {hudSnapshot.cameraMode === 'broadcast' && (
+              <button
+                onClick={() => setMatchPaused((p) => !p)}
+                className="w-10 h-10 rounded-xl bg-slate-950/60 hover:bg-slate-900/75 border border-white/15 text-white flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_22px_rgba(0,0,0,0.45)] backdrop-blur-xl cursor-pointer active:scale-95 transition"
+                title="Pausar"
+              >
+                {matchPaused ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+              </button>
+
+              <button
+                onClick={() => {
+                  setMatchPaused(true);
+                  setShowMatchSettings(true);
+                }}
+                className="w-10 h-10 rounded-xl bg-slate-950/60 hover:bg-slate-900/75 border border-white/15 text-white flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_22px_rgba(0,0,0,0.45)] backdrop-blur-xl cursor-pointer active:scale-95 transition"
+                title="Opciones del Partido"
+              >
+                <Settings className="w-5 h-5" />
+              </button>
+            </div>
+          )}
+
+          {/* LIVE MINIMAP RADAR (Toggleable on phones; positioned cleanly away from scoreboard & controls) */}
+          {(hudSnapshot.cameraMode === 'broadcast' || hudSnapshot.cameraMode === 'pro_3d') &&
+            (!isPhone || mobileMinimapVisible) && (
             <div
-              className={`absolute z-20 rounded-md border-2 border-white/80 ring-1 ring-black/60 overflow-hidden shadow-[0_8px_20px_rgba(0,0,0,0.65)] ${
+              className={`absolute z-20 rounded-2xl border border-emerald-400/35 ring-1 ring-white/10 bg-slate-950/50 backdrop-blur-md overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.15),0_12px_28px_rgba(0,0,0,0.58)] ${
                 isPhone && !isLandscape
-                  ? 'top-14 right-2'
+                  ? 'top-[3.1rem] right-1.5'
                   : isShortLandscape
                   ? 'bottom-2 left-1/2 -translate-x-1/2'
                   : 'bottom-3 left-1/2 -translate-x-1/2'
@@ -4737,74 +5806,293 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             >
               <canvas
                 ref={minimapCanvasRef}
-                width={isPhone ? 108 : isTablet ? 148 : 168}
-                height={isPhone ? 62 : isTablet ? 84 : 96}
+                width={isPhone ? 96 : isTablet ? 148 : 168}
+                height={isPhone ? 62 : isTablet ? 96 : 108}
                 className="block"
               />
             </div>
           )}
 
-          {/* DESKTOP KEYBOARD LEGEND & POWER METER (When Touch Pad is hidden on PC/Laptop) */}
+          {/* MOBILE EXPANDABLE MATCH TOOLS & LIVE INFO SHEET (Camera, Replay, Speed, Minimap, Tactics & Match Stats) */}
+          <ExpandableSheet
+            open={isPhone && mobileToolsOpen}
+            onClose={() => setMobileToolsOpen(false)}
+            title={`${matchStateRef.current.homeClub.shortName} ${hudSnapshot.homeScore} - ${hudSnapshot.awayScore} ${matchStateRef.current.awayClub.shortName}`}
+            subtitle={`Min ${hudSnapshot.minute}' · Posesión ${hudSnapshot.homePossPct}% · Remates ${hudSnapshot.homeShots}-${hudSnapshot.awayShots}`}
+          >
+            <div className="space-y-3">
+              {/* Match Live Stats Strip */}
+              <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                <div className="p-2 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] text-slate-400 font-bold">Posesión</div>
+                  <div className="text-sm font-black text-emerald-300">{hudSnapshot.homePossPct}%</div>
+                </div>
+                <div className="p-2 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] text-slate-400 font-bold">Remates</div>
+                  <div className="text-sm font-black text-sky-300">
+                    {hudSnapshot.homeShots} - {hudSnapshot.awayShots}
+                  </div>
+                </div>
+                <div className="p-2 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] text-slate-400 font-bold">Cambios</div>
+                  <div className="text-sm font-black text-amber-300">
+                    {matchStateRef.current.subsUsed}/{matchStateRef.current.maxSubs}
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Match Controls Grid */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const st = matchStateRef.current;
+                    if (!st) return;
+                    const nextCam = togglePlayCamera(st);
+                    showToast(nextCam === 'pro_3d' ? '🎥 Cámara Pro 3D' : '📺 Cámara TV');
+                    setMobileToolsOpen(false);
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-900 border border-emerald-400/50 text-emerald-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>
+                    Cámara:{' '}
+                    {hudSnapshot.cameraMode === 'pro_3d' ||
+                    matchStateRef.current?.preferredPlayCamera === 'pro_3d'
+                      ? 'Pro 3D'
+                      : 'TV'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const st = matchStateRef.current;
+                    if (st && triggerInstantReplay(st)) {
+                      showToast('🎬 Repetición instantánea');
+                    }
+                    setMobileToolsOpen(false);
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-900 border border-sky-400/50 text-sky-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Video className="w-4 h-4" />
+                  <span>Repetición</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMatchSpeed((s) => (s === 1 ? 2 : 1))}
+                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                    matchSpeed === 2
+                      ? 'bg-amber-400 text-slate-950 border-amber-200'
+                      : 'bg-slate-900 text-amber-200 border-amber-400/40'
+                  }`}
+                >
+                  <FastForward className="w-4 h-4" />
+                  <span>Velocidad {matchSpeed}x</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMobileMinimapVisible((v) => !v)}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <MapPin className="w-4 h-4 text-emerald-400" />
+                  <span>Minimapa: {mobileMinimapVisible ? 'ON' : 'OFF'}</span>
+                </button>
+
+                {onToggleFullscreen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleFullscreen();
+                      setMobileToolsOpen(false);
+                    }}
+                    className="min-h-[44px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                    <span>{isFullscreen ? 'Salir Pantalla' : 'Pantalla Completa'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileToolsOpen(false);
+                    setMatchPaused(true);
+                    setShowMatchSettings(true);
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl bg-blue-600/25 border border-blue-400/50 text-blue-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Settings className="w-4 h-4" />
+                  <span>Cambios y Ajustes</span>
+                </button>
+              </div>
+
+              {/* Manager Mode Tactics inside Sheet on Mobile */}
+              {matchContext === 'manager' && (
+                <div className="pt-2 border-t border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black text-amber-300 uppercase">Dirección Técnica</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !coachAutoUi;
+                        setCoachAutoUi(next);
+                        if (matchStateRef.current) matchStateRef.current.coachAutoMode = next;
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        coachAutoUi ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {coachAutoUi ? 'DT: IA Activa' : 'Control Directo'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['contraataque', 'equilibrado', 'ofensivo', 'presion'] as TacticStyle[]).map((tac) => (
+                      <button
+                        key={tac}
+                        type="button"
+                        onClick={() => {
+                          setHomeTacticUi(tac);
+                          if (matchStateRef.current) matchStateRef.current.homeTactic = tac;
+                        }}
+                        className={`min-h-[40px] px-2.5 rounded-xl text-xs font-bold cursor-pointer ${
+                          homeTacticUi === tac
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-slate-900 text-slate-300 border border-slate-800'
+                        }`}
+                      >
+                        {TACTIC_META[tac].label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {hudSnapshot.lastCommentary && (
+                <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-start gap-2 text-[11px] text-slate-300">
+                  <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-amber-400">{hudSnapshot.lastCommentaryMin}&apos;</strong>{' '}
+                    {hudSnapshot.lastCommentary}
+                  </span>
+                </div>
+              )}
+            </div>
+          </ExpandableSheet>
+
+          {/* DESKTOP GLASSMORPHISM KEYBOARD LEGEND & POWER METER (When Touch Pad is hidden on PC/Laptop) */}
           {isDesktop && !showDesktopTouchPad && (
             <>
-              <div className="absolute bottom-3 left-3 z-20 px-3 py-1.5 rounded-xl bg-slate-950/80 border border-slate-700/80 text-[11px] text-slate-200 backdrop-blur-xs flex items-center gap-2">
+              <div className="absolute bottom-3 left-3 z-20 px-3.5 py-2 rounded-2xl bg-slate-950/60 border border-white/15 text-[11px] text-slate-200 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_12px_28px_rgba(0,0,0,0.52)] flex items-center gap-2.5">
                 {hudSnapshot.cameraMode === 'goalkeeper' ? (
                   <>
-                    <strong className="text-sky-400">A / D · ◄/►</strong> Mover Portero
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-emerald-400">1 / Q</strong> Izquierda
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-amber-300">2</strong> Centro
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-emerald-400">3 / R</strong> Derecha
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-sky-300">A / D · ◄/►</kbd>
+                      <span>Mover Portero</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-emerald-300">1 / Q</kbd>
+                      <span>Izquierda</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-amber-300">2</kbd>
+                      <span>Centro</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-emerald-300">3 / R</kbd>
+                      <span>Derecha</span>
+                    </span>
                   </>
                 ) : hudSnapshot.cameraMode === 'free_kick' || hudSnapshot.cameraMode === 'penalty' ? (
                   <>
-                    <strong className="text-emerald-400">WASD / Flechas</strong> Apuntar
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-sky-400">K</strong> Cargar / Disparar
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-amber-300">Q / R</strong> Curva
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-emerald-300">T</strong> Trayectoria
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-emerald-300">WASD / Flechas</kbd>
+                      <span>Apuntar</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-sky-300">K</kbd>
+                      <span>Cargar / Disparar</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-amber-300">Q / R</kbd>
+                      <span>Curva</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-emerald-300">T</kbd>
+                      <span>Trayectoria</span>
+                    </span>
                     {hudSnapshot.cameraMode === 'free_kick' && (
                       <>
-                        <span className="text-slate-600">·</span>
-                        <strong className="text-amber-300">J / Espacio</strong> Pasar
-                        <span className="text-slate-600">·</span>
-                        <strong className="text-sky-300">L</strong> Receptor
+                        <span className="text-white/20">·</span>
+                        <span className="flex items-center gap-1.5">
+                          <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-amber-300">J / Espacio</kbd>
+                          <span>Pasar</span>
+                        </span>
+                        <span className="text-white/20">·</span>
+                        <span className="flex items-center gap-1.5">
+                          <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-sky-300">L</kbd>
+                          <span>Receptor</span>
+                        </span>
                       </>
                     )}
                   </>
                 ) : (
                   <>
-                    <strong className="text-emerald-400">WASD / Flechas</strong> Mover
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-amber-300">J / Espacio</strong> {hudSnapshot.hasBall ? 'Pase' : 'Cambiar'}
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-sky-400">K</strong> Tiro
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-rose-400">L</strong> {hudSnapshot.hasBall ? 'Regate' : 'Entrada'}
-                    <span className="text-slate-600">·</span>
-                    <strong className="text-emerald-300">Shift</strong> Sprint
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-emerald-300">WASD / Flechas</kbd>
+                      <span>Mover</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-amber-300">J / Espacio</kbd>
+                      <span>{hudSnapshot.hasBall ? 'Pase' : 'Cambiar'}</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-sky-300">K</kbd>
+                      <span>Tiro</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-rose-300">L</kbd>
+                      <span>{hudSnapshot.hasBall ? 'Regate' : 'Entrada'}</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-emerald-300">Shift</kbd>
+                      <span>Sprint</span>
+                    </span>
+                    <span className="text-white/20">·</span>
+                    <span className="flex items-center gap-1.5">
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/15 text-[10px] font-black text-sky-300">V</kbd>
+                      <span>Cámara</span>
+                    </span>
                   </>
                 )}
               </div>
 
               {hudSnapshot.shootCharge > 0.04 && (
-                <div className="absolute bottom-4 right-4 z-20 w-32 bg-slate-950/90 border border-slate-600/80 rounded-xl px-2.5 py-1.5 shadow-lg pointer-events-none">
-                  <div className="flex items-center justify-between text-[10px] font-black tracking-wide text-slate-200 mb-1 tabular-nums">
+                <div className="absolute bottom-4 right-4 z-20 w-36 bg-slate-950/65 border border-white/15 rounded-2xl px-3 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_28px_rgba(0,0,0,0.55)] backdrop-blur-xl pointer-events-none">
+                  <div className="flex items-center justify-between text-[10px] font-black tracking-wider text-slate-200 mb-1.5 tabular-nums">
                     <span>POTENCIA</span>
                     <span>{Math.round(hudSnapshot.shootCharge * 100)}%</span>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div className="w-full h-2 rounded-full bg-white/10 ring-1 ring-white/10 overflow-hidden">
                     <div
                       className={`h-full transition-[width] duration-75 ${
                         hudSnapshot.shootCharge > 0.78
-                          ? 'bg-rose-500'
+                          ? 'bg-gradient-to-r from-rose-500 to-red-400'
                           : hudSnapshot.shootCharge > 0.45
-                            ? 'bg-amber-400'
-                            : 'bg-emerald-400'
+                            ? 'bg-gradient-to-r from-amber-500 to-yellow-300'
+                            : 'bg-gradient-to-r from-emerald-500 to-emerald-300'
                       }`}
                       style={{ width: `${Math.min(100, Math.round(hudSnapshot.shootCharge * 100))}%` }}
                     />
@@ -4814,73 +6102,94 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             </>
           )}
 
-          {/* TOUCH VIRTUAL JOYSTICK + 4 SPHERICAL ACTION BUTTONS (Always active on Phone/Tablet; toggleable on PC/Laptop) */}
+          {/* TOUCH VIRTUAL JOYSTICK + 4 SPHERICAL ACTION BUTTONS (Multi-touch pointer capture, haptics) */}
           {(!isDesktop || showDesktopTouchPad) && (
             <>
               {/* BOTTOM-LEFT VIRTUAL JOYSTICK / D-PAD */}
               <div
-                className={`absolute z-20 rounded-full bg-[radial-gradient(circle,rgba(15,23,42,0.48)_0%,rgba(2,6,23,0.72)_100%)] border-2 border-slate-200/80 ring-2 ring-black/45 backdrop-blur-xs flex items-center justify-center touch-none cursor-grab active:cursor-grabbing shadow-[0_10px_24px_rgba(0,0,0,0.65)] ${
+                className={`absolute z-20 rounded-full bg-[radial-gradient(circle,rgba(15,23,42,0.52)_0%,rgba(2,6,23,0.78)_100%)] border-2 ring-2 ring-black/45 flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing shadow-[0_10px_24px_rgba(0,0,0,0.65)] transition-colors ${
+                  joyActive
+                    ? 'border-sky-300'
+                    : 'border-slate-200/80'
+                } ${
                   isShortLandscape
-                    ? 'bottom-2 left-2.5 w-24 h-24'
+                    ? 'bottom-2 left-[max(0.65rem,env(safe-area-inset-left))] w-26 h-26'
                     : isPhone
-                    ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-2.5 w-32 h-32'
-                    : 'bottom-4 left-4 w-28 h-28'
+                    ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] w-34 h-34'
+                    : 'bottom-4 left-4 w-28 h-28 backdrop-blur-xs'
                 }`}
                 onPointerDown={(e) => {
+                  e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   const rect = e.currentTarget.getBoundingClientRect();
                   joyDragRef.current = {
                     active: true,
+                    pointerId: e.pointerId,
                     centerX: rect.left + rect.width / 2,
                     centerY: rect.top + rect.height / 2,
                   };
+                  setJoyActive(true);
                   updateJoystickFromPointer(e.clientX, e.clientY);
                 }}
-                onPointerMove={(e) => updateJoystickFromPointer(e.clientX, e.clientY)}
-                onPointerUp={() => {
-                  joyDragRef.current.active = false;
-                  virtualInputRef.current.joyX = 0;
-                  virtualInputRef.current.joyY = 0;
-                  setJoyKnob({ x: 0, y: 0 });
+                onPointerMove={(e) => {
+                  if (joyDragRef.current.pointerId === e.pointerId) {
+                    updateJoystickFromPointer(e.clientX, e.clientY);
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (joyDragRef.current.pointerId === e.pointerId || joyDragRef.current.pointerId === null) {
+                    joyDragRef.current.active = false;
+                    joyDragRef.current.pointerId = null;
+                    virtualInputRef.current.joyX = 0;
+                    virtualInputRef.current.joyY = 0;
+                    setJoyActive(false);
+                    setJoyKnob({ x: 0, y: 0 });
+                  }
                 }}
                 onPointerCancel={() => {
                   joyDragRef.current.active = false;
+                  joyDragRef.current.pointerId = null;
                   virtualInputRef.current.joyX = 0;
                   virtualInputRef.current.joyY = 0;
+                  setJoyActive(false);
                   setJoyKnob({ x: 0, y: 0 });
                 }}
               >
-                <span className="absolute top-2 text-[10px] text-white/90 drop-shadow">▲</span>
-                <span className="absolute bottom-2 text-[10px] text-white/90 drop-shadow">▼</span>
-                <span className="absolute left-2 text-[10px] text-white/90 drop-shadow">◄</span>
-                <span className="absolute right-2 text-[10px] text-white/90 drop-shadow">►</span>
+                <span className="absolute top-2 text-[10px] text-white/90 drop-shadow pointer-events-none">▲</span>
+                <span className="absolute bottom-2 text-[10px] text-white/90 drop-shadow pointer-events-none">▼</span>
+                <span className="absolute left-2 text-[10px] text-white/90 drop-shadow pointer-events-none">◄</span>
+                <span className="absolute right-2 text-[10px] text-white/90 drop-shadow pointer-events-none">►</span>
 
                 <div
                   className={`${
-                    isShortLandscape ? 'w-9 h-9' : isPhone ? 'w-12 h-12' : 'w-11 h-11'
-                  } rounded-full bg-[radial-gradient(circle_at_35%_30%,#f8fafc,#94a3b8_72%,#475569)] border-2 border-slate-600 shadow-[0_3px_10px_rgba(0,0,0,0.7)] pointer-events-none`}
+                    isShortLandscape ? 'w-10 h-10' : isPhone ? 'w-13 h-13' : 'w-11 h-11'
+                  } rounded-full border-2 shadow-[0_3px_10px_rgba(0,0,0,0.7)] pointer-events-none bg-[radial-gradient(circle_at_35%_30%,#f8fafc,#94a3b8_72%,#475569)] border-slate-600`}
                   style={{
-                    transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                    transform: `translate3d(${joyKnob.x}px, ${joyKnob.y}px, 0)`,
                   }}
                 />
               </div>
 
               {/* BOTTOM-RIGHT 4 GLOSSY SPHERICAL ACTION BUTTONS */}
               <div
-                className={`absolute z-20 pointer-events-auto ${
+                className={`absolute z-20 pointer-events-auto touch-none select-none ${
                   isShortLandscape
-                    ? 'bottom-2 right-2.5 w-44 h-36 scale-90 origin-bottom-right'
+                    ? 'bottom-2 right-[max(0.65rem,env(safe-area-inset-right))] w-44 h-36 scale-90 origin-bottom-right'
                     : isPhone
-                    ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-2.5 w-48 h-44'
+                    ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] w-48 h-44'
                     : 'bottom-4 right-4 w-52 h-44'
                 }`}
               >
                 {/* Pase / Cambiar — Golden Amber Sphere */}
                 <button
-                  onPointerDown={() => {
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
                     virtualInputRef.current.passQueued = true;
+                    triggerTouchHaptic(10);
                   }}
-                  className="absolute left-3 top-2 w-16 h-16 sm:w-17 sm:h-17 rounded-full bg-[radial-gradient(circle_at_32%_28%,#fde047,#ca8a04_68%,#422006)] border-2 border-amber-200 ring-2 ring-black/50 shadow-[0_8px_18px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center text-white active:scale-95 cursor-pointer transition-transform"
+                  className="absolute left-2.5 top-2 w-16 h-16 sm:w-17 sm:h-17 rounded-full bg-[radial-gradient(circle_at_32%_28%,#fde047,#ca8a04_68%,#422006)] border-2 border-amber-200 ring-2 ring-black/50 shadow-[0_8px_18px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center text-white active:scale-92 cursor-pointer transition-transform touch-none select-none"
                   title="Pase / Cambiar jugador [J]"
                 >
                   <PassActionSvg />
@@ -4916,22 +6225,27 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
                 {/* Tiro — Royal Sky Blue Sphere */}
                 <button
-                  onPointerDown={() => {
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
                     virtualInputRef.current.shootHeld = true;
                   }}
-                  onPointerUp={() => {
+                  onPointerUp={(e) => {
+                    e.preventDefault();
+                    if (virtualInputRef.current.shootHeld) {
+                      virtualInputRef.current.shootHeld = false;
+                      virtualInputRef.current.shootReleased = true;
+                      triggerTouchHaptic(18);
+                    }
+                  }}
+                  onPointerCancel={() => {
                     if (virtualInputRef.current.shootHeld) {
                       virtualInputRef.current.shootHeld = false;
                       virtualInputRef.current.shootReleased = true;
                     }
                   }}
-                  onPointerLeave={() => {
-                    if (virtualInputRef.current.shootHeld) {
-                      virtualInputRef.current.shootHeld = false;
-                      virtualInputRef.current.shootReleased = true;
-                    }
-                  }}
-                  className="absolute right-1 top-0 w-16 h-16 sm:w-17 sm:h-17 rounded-full bg-[radial-gradient(circle_at_32%_28%,#60a5fa,#1d4ed8_68%,#172554)] border-2 border-sky-200 ring-2 ring-black/50 shadow-[0_8px_18px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center text-white active:scale-95 cursor-pointer transition-transform"
+                  className="absolute right-1 top-0 w-16 h-16 sm:w-17 sm:h-17 rounded-full bg-[radial-gradient(circle_at_32%_28%,#60a5fa,#1d4ed8_68%,#172554)] border-2 border-sky-200 ring-2 ring-black/50 shadow-[0_8px_18px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center text-white active:scale-92 cursor-pointer transition-transform touch-none select-none"
                   title="Tiro con potencia [K]"
                 >
                   <ShootActionSvg />
@@ -4942,10 +6256,14 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
                 {/* Entrada — Crimson Red Sphere */}
                 <button
-                  onPointerDown={() => {
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
                     virtualInputRef.current.tackleQueued = true;
+                    triggerTouchHaptic(14);
                   }}
-                  className="absolute left-0 bottom-1 w-16 h-16 sm:w-17 sm:h-17 rounded-full bg-[radial-gradient(circle_at_32%_28%,#f87171,#b91c1c_68%,#450a0a)] border-2 border-rose-200 ring-2 ring-black/50 shadow-[0_8px_18px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center text-white active:scale-95 cursor-pointer transition-transform"
+                  className="absolute left-0 bottom-1 w-16 h-16 sm:w-17 sm:h-17 rounded-full bg-[radial-gradient(circle_at_32%_28%,#f87171,#b91c1c_68%,#450a0a)] border-2 border-rose-200 ring-2 ring-black/50 shadow-[0_8px_18px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center text-white active:scale-92 cursor-pointer transition-transform touch-none select-none"
                   title="Entrada / Regate [L]"
                 >
                   <TackleActionSvg />
@@ -4956,16 +6274,20 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
 
                 {/* Sprint — Vivid Emerald Sphere */}
                 <button
-                  onPointerDown={() => {
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
                     virtualInputRef.current.sprint = true;
                   }}
-                  onPointerUp={() => {
+                  onPointerUp={(e) => {
+                    e.preventDefault();
                     virtualInputRef.current.sprint = false;
                   }}
-                  onPointerLeave={() => {
+                  onPointerCancel={() => {
                     virtualInputRef.current.sprint = false;
                   }}
-                  className="absolute right-0 bottom-0 w-20 h-20 sm:w-21 sm:h-21 rounded-full bg-[radial-gradient(circle_at_32%_28%,#4ade80,#15803d_68%,#052e16)] border-2 border-emerald-200 ring-2 ring-black/50 shadow-[0_10px_22px_rgba(0,0,0,0.75)] flex flex-col items-center justify-center text-white active:scale-95 cursor-pointer transition-transform"
+                  className="absolute right-0 bottom-0 w-20 h-20 sm:w-21 sm:h-21 rounded-full bg-[radial-gradient(circle_at_32%_28%,#4ade80,#15803d_68%,#052e16)] border-2 border-emerald-200 ring-2 ring-black/50 shadow-[0_10px_22px_rgba(0,0,0,0.75)] flex flex-col items-center justify-center text-white active:scale-92 cursor-pointer transition-transform touch-none select-none"
                   title="Sprint [Shift]"
                 >
                   <SprintActionSvg />
@@ -5011,6 +6333,7 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                       {(
                         [
                           { id: 'soleado', label: 'Día', icon: Sun },
+                          { id: 'atardecer', label: 'Atardecer', icon: Sunset },
                           { id: 'noche', label: 'Noche', icon: Moon },
                           { id: 'lluvia', label: 'Lluvia', icon: CloudRain },
                         ] as const
@@ -5032,6 +6355,38 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
                           <span>{w.label}</span>
                         </button>
                       ))}
+                    </div>
+                  </div>
+
+                  {/* Mobile / Graphics Performance Mode */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl p-3">
+                    <div>
+                      <span className="text-xs font-bold text-slate-300 block">Gráficos / Fluidez Móvil</span>
+                      <span className="text-[10px] text-slate-500">
+                        Optimiza público, efectos y resolución para 60 FPS en teléfono
+                      </span>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={() => setMobilePerfMode(true)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                          mobilePerfMode
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-slate-900 text-slate-300 border border-slate-800'
+                        }`}
+                      >
+                        Fluido (Móvil)
+                      </button>
+                      <button
+                        onClick={() => setMobilePerfMode(false)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                          !mobilePerfMode
+                            ? 'bg-sky-500 text-slate-950'
+                            : 'bg-slate-900 text-slate-300 border border-slate-800'
+                        }`}
+                      >
+                        Ultra HD
+                      </button>
                     </div>
                   </div>
 
@@ -5375,8 +6730,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             );
           })()}
 
-          {/* MANDATORY MEDICAL FORCED SUBSTITUTION MODAL */}
-          {hudSnapshot.pendingForcedSub && hudSnapshot.phase !== 'fulltime' && (() => {
+          {/* MANDATORY MEDICAL FORCED SUBSTITUTION MODAL (Appears cleanly after injury medical cinematic) */}
+          {hudSnapshot.pendingForcedSub &&
+            hudSnapshot.phase !== 'fulltime' &&
+            !(hudSnapshot.cinematicActive && hudSnapshot.cinematicType === 'injury') && (() => {
             const mState = matchStateRef.current!;
             const pending = hudSnapshot.pendingForcedSub;
             const bench = mState.homeClub.roster.slice(11);
@@ -5463,8 +6820,10 @@ export const FutbolProGame: React.FC<FutbolProGameProps> = ({
             );
           })()}
 
-          {/* FULL-TIME MATCH SUMMARY MODAL */}
-          {hudSnapshot.phase === 'fulltime' && !matchStateRef.current?.isOnlineMatch && (() => {
+          {/* FULL-TIME MATCH SUMMARY MODAL (Opens automatically after the full-time celebration cinematic or when skipped) */}
+          {hudSnapshot.phase === 'fulltime' &&
+            hudSnapshot.fulltimeCinematicDone &&
+            !matchStateRef.current?.isOnlineMatch && (() => {
             const mState = matchStateRef.current!;
             const st = mState.stats;
             const totalPoss = Math.max(1, st.homePossessionFrames + st.awayPossessionFrames);

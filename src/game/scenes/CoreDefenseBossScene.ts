@@ -4,6 +4,7 @@ import { SoundSystem } from '../systems/SoundSystem';
 import { AchievementManager } from '../systems/AchievementManager';
 import { TelemetryService } from '../telemetry/TelemetryService';
 import { multiplayerClient } from '../../services/multiplayerClient';
+import { DirtyHudTracker, swapRemove } from '../performance/GamePerfUtils';
 import {
   ARENA_CX,
   ARENA_CY,
@@ -253,12 +254,14 @@ export class CoreDefenseBossScene extends Phaser.Scene {
   private modalObjects: Phaser.GameObjects.GameObject[] = [];
   private keyListener?: (e: KeyboardEvent) => void;
   private contrastHandler?: () => void;
+  private hudTracker = new DirtyHudTracker();
 
   constructor() {
     super({ key: 'CoreDefenseBossScene' });
   }
 
   create(): void {
+    this.hudTracker.reset();
     this.resetBossState();
     this.createGraphicsLayers();
     this.createTopBossHud();
@@ -1607,21 +1610,29 @@ export class CoreDefenseBossScene extends Phaser.Scene {
       e.heading = sample.heading;
     }
 
-    this.enemies = this.enemies.filter((e) => !e.dead);
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      if (this.enemies[i].dead) swapRemove(this.enemies, i);
+    }
   }
 
   private updatePlasmaOrbs(dtSec: number): void {
-    for (const orb of this.plasmaOrbs) {
-      if (orb.dead) continue;
+    for (let i = this.plasmaOrbs.length - 1; i >= 0; i--) {
+      const orb = this.plasmaOrbs[i];
+      if (orb.dead) {
+        swapRemove(this.plasmaOrbs, i);
+        continue;
+      }
       orb.x += orb.vx * dtSec;
       orb.y += orb.vy * dtSec;
 
-      if (Math.hypot(orb.x - ARENA_CX, orb.y - ARENA_CY) <= 52) {
+      const dx = orb.x - ARENA_CX;
+      const dy = orb.y - ARENA_CY;
+      if (dx * dx + dy * dy <= 2704) {
         orb.dead = true;
         this.applyCoreDamage(orb.damage, orb.x, orb.y);
+        swapRemove(this.plasmaOrbs, i);
       }
     }
-    this.plasmaOrbs = this.plasmaOrbs.filter((o) => !o.dead);
   }
 
   private applyCoreDamage(dmg: number, x: number, y: number): void {
@@ -1928,141 +1939,175 @@ export class CoreDefenseBossScene extends Phaser.Scene {
   // ==================== UI SYNC & RENDERING ====================
 
   private refreshAllUi(): void {
-    this.hpText.setText(`❤️ ${this.coreHp}`);
-    this.hpText.setColor(this.coreHp > this.maxCoreHp * 0.35 ? '#ffffff' : '#fb7185');
-    this.energyText.setText(`⚡ ${this.energy}`);
-    this.scoreText.setText(`PUNTOS  ${this.score.toLocaleString()}`);
+    const ht = this.hudTracker;
+    if (ht.changed('hp', this.coreHp)) {
+      this.hpText.setText(`❤️ ${this.coreHp}`);
+      this.hpText.setColor(this.coreHp > this.maxCoreHp * 0.35 ? '#ffffff' : '#fb7185');
+    }
+    if (ht.changed('energy', this.energy)) {
+      this.energyText.setText(`⚡ ${this.energy}`);
+    }
+    if (ht.changed('score', this.score)) {
+      this.scoreText.setText(`PUNTOS  ${this.score.toLocaleString()}`);
+    }
 
-    TURRET_ORDER.forEach((type) => {
+    for (let i = 0; i < TURRET_ORDER.length; i++) {
+      const type = TURRET_ORDER[i];
       const btn = this.turretButtons.get(type);
-      if (!btn) return;
+      if (!btn) continue;
       const def = TURRET_DEFS[type];
       const isSelected = this.selectedPadId === null && this.selectedTurretType === type;
       const affordable = this.energy >= def.cost;
-      btn.bg.setStrokeStyle(isSelected ? 3 : 1.6, isSelected ? 0xffffff : def.color, isSelected ? 1 : 0.72);
-      btn.bg.setFillStyle(isSelected ? 0x162b56 : 0x0c1938, 0.96);
-      btn.costTxt.setColor(affordable ? '#fde047' : '#fb7185');
-    });
+      const cardKey = `${isSelected ? 1 : 0}|${affordable ? 1 : 0}`;
+      if (ht.changed(`tcard_${type}`, cardKey)) {
+        btn.bg.setStrokeStyle(isSelected ? 3 : 1.6, isSelected ? 0xffffff : def.color, isSelected ? 1 : 0.72);
+        btn.bg.setFillStyle(isSelected ? 0x162b56 : 0x0c1938, 0.96);
+        btn.costTxt.setColor(affordable ? '#fde047' : '#fb7185');
+      }
+    }
 
     if (this.selectedPadId !== null && this.turrets.has(this.selectedPadId)) {
       const t = this.turrets.get(this.selectedPadId)!;
       const def = TURRET_DEFS[t.type];
       const upCost = Math.round(def.cost * (t.level === 1 ? 0.85 : 1.25));
-      const refund = Math.round(t.totalSpent * 0.7);
-
-      this.inspectorTitle.setText(`${def.name} NV.${t.level}`);
-      this.inspectorStats.setText(
-        `Daño: ${Math.round(def.damage * (1 + (t.level - 1) * 0.45))} • Alc: ${Math.round(
-          def.range * (1 + (t.level - 1) * 0.12)
-        )}`
-      );
-      if (t.level >= 3) {
-        this.upgradeBtnTxt.setText('MÁXIMO NV.3');
-        this.upgradeBtnBg.setFillStyle(0x1e293b, 0.85);
-      } else {
-        this.upgradeBtnTxt.setText(`⬆ MEJORAR ⚡${upCost}`);
-        this.upgradeBtnBg.setFillStyle(this.energy >= upCost ? 0x0e7490 : 0x334155, 0.95);
+      const affordUp = this.energy >= upCost;
+      const inspKey = `sel|${t.pad.id}|${t.type}|${t.level}|${t.totalSpent}|${affordUp ? 1 : 0}`;
+      if (ht.changed('inspector', inspKey)) {
+        const refund = Math.round(t.totalSpent * 0.7);
+        this.inspectorTitle.setText(`${def.name} NV.${t.level}`);
+        this.inspectorStats.setText(
+          `Daño: ${Math.round(def.damage * (1 + (t.level - 1) * 0.45))} • Alc: ${Math.round(
+            def.range * (1 + (t.level - 1) * 0.12)
+          )}`
+        );
+        if (t.level >= 3) {
+          this.upgradeBtnTxt.setText('MÁXIMO NV.3');
+          this.upgradeBtnBg.setFillStyle(0x1e293b, 0.85);
+        } else {
+          this.upgradeBtnTxt.setText(`⬆ MEJORAR ⚡${upCost}`);
+          this.upgradeBtnBg.setFillStyle(affordUp ? 0x0e7490 : 0x334155, 0.95);
+        }
+        this.sellBtnTxt.setText(`💰 VENDER +${refund}⚡`);
+        this.upgradeBtnBg.setVisible(true);
+        this.upgradeBtnTxt.setVisible(true);
+        this.sellBtnBg.setVisible(true);
+        this.sellBtnTxt.setVisible(true);
       }
-      this.sellBtnTxt.setText(`💰 VENDER +${refund}⚡`);
-      this.upgradeBtnBg.setVisible(true);
-      this.upgradeBtnTxt.setVisible(true);
-      this.sellBtnBg.setVisible(true);
-      this.sellBtnTxt.setVisible(true);
     } else {
-      const def = TURRET_DEFS[this.selectedTurretType];
-      this.inspectorTitle.setText(`NUEVA: ${def.name}`);
-      this.inspectorStats.setText(`${def.description}\nClica un nodo libre`);
-      this.upgradeBtnBg.setVisible(false);
-      this.upgradeBtnTxt.setVisible(false);
-      this.sellBtnBg.setVisible(false);
-      this.sellBtnTxt.setVisible(false);
+      const inspKey = `new|${this.selectedTurretType}`;
+      if (ht.changed('inspector', inspKey)) {
+        const def = TURRET_DEFS[this.selectedTurretType];
+        this.inspectorTitle.setText(`NUEVA: ${def.name}`);
+        this.inspectorStats.setText(`${def.description}\nClica un nodo libre`);
+        this.upgradeBtnBg.setVisible(false);
+        this.upgradeBtnTxt.setVisible(false);
+        this.sellBtnBg.setVisible(false);
+        this.sellBtnTxt.setVisible(false);
+      }
     }
 
     if (this.skillCards) {
-      this.skillCards.bomb.badge.setText(`x${this.bombCharges}`);
-      this.skillCards.emp.badge.setText(`x${this.empCharges}`);
-      this.skillCards.shield.badge.setText(`x${this.shieldCharges}`);
+      if (ht.changed('bombCh', this.bombCharges)) this.skillCards.bomb.badge.setText(`x${this.bombCharges}`);
+      if (ht.changed('empCh', this.empCharges)) this.skillCards.emp.badge.setText(`x${this.empCharges}`);
+      if (ht.changed('shieldCh', this.shieldCharges)) this.skillCards.shield.badge.setText(`x${this.shieldCharges}`);
     }
   }
 
   private refreshHudDynamic(): void {
+    const ht = this.hudTracker;
     const ratio = Math.max(0, this.bossHp / this.bossMaxHp);
-    this.bossHpFill.setScale(ratio, 1);
-    this.bossHpFill.setFillStyle(
-      this.bossVulnerableMs > 0 ? 0xfde047 : this.bossPhase === 3 ? 0xe11d48 : 0xf43f5e,
-      1
-    );
-
-    this.bossTitleText.setText(
-      `👁️ ARQUITECTO OMEGA • FASE ${this.bossPhase}/3 (${this.bossHp} HP)`
-    );
-
-    if (this.bossVulnerableMs > 0) {
-      this.bossShieldText.setText(
-        `💥 VULNERABLE ${(this.bossVulnerableMs / 1000).toFixed(1)}s`
-      );
-      this.bossShieldText.setColor('#fde047');
-    } else {
-      this.bossShieldText.setText(
-        `🛡️ ESCUDOS: ${'◆'.repeat(this.bossShieldSeals)}${'◇'.repeat(
-          3 - this.bossShieldSeals
-        )}`
-      );
-      this.bossShieldText.setColor('#fb7185');
+    const barColor = this.bossVulnerableMs > 0 ? 0xfde047 : this.bossPhase === 3 ? 0xe11d48 : 0xf43f5e;
+    const barKey = `${Math.round(ratio * 400)}|${barColor}`;
+    if (ht.changed('bossBar', barKey)) {
+      this.bossHpFill.setScale(ratio, 1);
+      this.bossHpFill.setFillStyle(barColor, 1);
     }
 
-    const patternNames = [
-      '∞ LEMNISCATA DE LISSAJOUS',
-      '❋ ROSETA ESPIROGRÁFICA',
-      '🌀 VÓRTICE CAÓTICO INVERSO',
-    ];
-    if (this.cloneSplitActive) {
-      this.patternBannerText.setText(
-        '👁️ ILUSIÓN DICÓPTICA: ¡CLICA EL CLON QUE FUSIONA ROJO + CIAN!'
+    const titleKey = `${this.bossPhase}|${this.bossHp}`;
+    if (ht.changed('bossTitle', titleKey)) {
+      this.bossTitleText.setText(
+        `👁️ ARQUITECTO OMEGA • FASE ${this.bossPhase}/3 (${this.bossHp} HP)`
       );
-      this.patternBannerText.setColor('#fde047');
-    } else if (this.bossShieldSeals > 0) {
-      this.patternBannerText.setText(
-        `PATRÓN: ${patternNames[this.bossPhase - 1]} • ROMPE BALIZA ROJO + CIAN`
-      );
-      this.patternBannerText.setColor('#e2e8f0');
+    }
+
+    if (this.bossVulnerableMs > 0) {
+      const shieldTxt = `💥 VULNERABLE ${(this.bossVulnerableMs / 1000).toFixed(1)}s`;
+      if (ht.changed('bossShield', shieldTxt)) {
+        this.bossShieldText.setText(shieldTxt);
+        this.bossShieldText.setColor('#fde047');
+      }
     } else {
-      this.patternBannerText.setText(
-        `¡ESCUDOS ROTOS! CLICA AL JEFE PARA HAZ DE IONES • ${patternNames[this.bossPhase - 1]}`
-      );
-      this.patternBannerText.setColor('#34d399');
+      const shieldTxt = `🛡️ ESCUDOS: ${'◆'.repeat(this.bossShieldSeals)}${'◇'.repeat(3 - this.bossShieldSeals)}`;
+      if (ht.changed('bossShield', shieldTxt)) {
+        this.bossShieldText.setText(shieldTxt);
+        this.bossShieldText.setColor('#fb7185');
+      }
+    }
+
+    const patternKey = `${this.cloneSplitActive ? 1 : 0}|${this.bossShieldSeals > 0 ? 1 : 0}|${this.bossPhase}`;
+    if (ht.changed('patternBanner', patternKey)) {
+      const patternNames = [
+        '∞ LEMNISCATA DE LISSAJOUS',
+        '❋ ROSETA ESPIROGRÁFICA',
+        '🌀 VÓRTICE CAÓTICO INVERSO',
+      ];
+      if (this.cloneSplitActive) {
+        this.patternBannerText.setText(
+          '👁️ ILUSIÓN DICÓPTICA: ¡CLICA EL CLON QUE FUSIONA ROJO + CIAN!'
+        );
+        this.patternBannerText.setColor('#fde047');
+      } else if (this.bossShieldSeals > 0) {
+        this.patternBannerText.setText(
+          `PATRÓN: ${patternNames[this.bossPhase - 1]} • ROMPE BALIZA ROJO + CIAN`
+        );
+        this.patternBannerText.setColor('#e2e8f0');
+      } else {
+        this.patternBannerText.setText(
+          `¡ESCUDOS ROTOS! CLICA AL JEFE PARA HAZ DE IONES • ${patternNames[this.bossPhase - 1]}`
+        );
+        this.patternBannerText.setColor('#34d399');
+      }
     }
 
     // Vergence Bar Gauge Text & Graphics
     const offset = Math.sin(this.vergencePhase) * 112;
     const isAligned = Math.abs(offset) <= 28 && this.vergenceCooldownMs <= 0;
-    this.vergenceBtnBg.setStrokeStyle(isAligned ? 2.4 : 1.4, isAligned ? 0xfde047 : 0x38bdf8);
-    if (this.vergenceCooldownMs > 0) {
-      this.vergenceStatusText.setText(
-        `RECARGANDO VERGENCIA ${(this.vergenceCooldownMs / 1000).toFixed(1)}s`
-      );
-      this.vergenceStatusText.setColor('#94a3b8');
-    } else if (isAligned) {
-      this.vergenceStatusText.setText('⚡ ¡FUSIÓN PERFECTA! PULSA [ESPACIO] O CLICA BARRA');
-      this.vergenceStatusText.setColor('#fde047');
-    } else {
-      this.vergenceStatusText.setText('VERGENCIA [ESPACIO] — ALINEA RETÍCULA ROJA Y CIAN');
-      this.vergenceStatusText.setColor('#a5f3fc');
+    if (ht.changed('vergenceAlign', isAligned)) {
+      this.vergenceBtnBg.setStrokeStyle(isAligned ? 2.4 : 1.4, isAligned ? 0xfde047 : 0x38bdf8);
+    }
+    const vergenceKey =
+      this.vergenceCooldownMs > 0
+        ? `cd_${(this.vergenceCooldownMs / 1000).toFixed(1)}`
+        : isAligned
+        ? 'aligned'
+        : 'idle';
+    if (ht.changed('vergenceTxt', vergenceKey)) {
+      if (this.vergenceCooldownMs > 0) {
+        this.vergenceStatusText.setText(
+          `RECARGANDO VERGENCIA ${(this.vergenceCooldownMs / 1000).toFixed(1)}s`
+        );
+        this.vergenceStatusText.setColor('#94a3b8');
+      } else if (isAligned) {
+        this.vergenceStatusText.setText('⚡ ¡FUSIÓN PERFECTA! PULSA [ESPACIO] O CLICA BARRA');
+        this.vergenceStatusText.setColor('#fde047');
+      } else {
+        this.vergenceStatusText.setText('VERGENCIA [ESPACIO] — ALINEA RETÍCULA ROJA Y CIAN');
+        this.vergenceStatusText.setColor('#a5f3fc');
+      }
     }
 
     if (this.skillCards) {
-      this.skillCards.bomb.cd.setText(
-        this.bombCooldownMs > 0 ? `${Math.ceil(this.bombCooldownMs / 1000)}s` : ''
-      );
-      this.skillCards.emp.cd.setText(
-        this.empCooldownMs > 0 ? `${Math.ceil(this.empCooldownMs / 1000)}s` : ''
-      );
-      this.skillCards.shield.cd.setText(
-        this.shieldCooldownMs > 0 ? `${Math.ceil(this.shieldCooldownMs / 1000)}s` : ''
-      );
+      const bombCd = this.bombCooldownMs > 0 ? `${Math.ceil(this.bombCooldownMs / 1000)}s` : '';
+      if (ht.changed('bombCd', bombCd)) this.skillCards.bomb.cd.setText(bombCd);
+      const empCd = this.empCooldownMs > 0 ? `${Math.ceil(this.empCooldownMs / 1000)}s` : '';
+      if (ht.changed('empCd', empCd)) this.skillCards.emp.cd.setText(empCd);
+      const shieldCd = this.shieldCooldownMs > 0 ? `${Math.ceil(this.shieldCooldownMs / 1000)}s` : '';
+      if (ht.changed('shieldCd', shieldCd)) this.skillCards.shield.cd.setText(shieldCd);
     }
 
-    this.scoreText.setText(`PUNTOS  ${this.score.toLocaleString()}`);
+    if (ht.changed('score', this.score)) {
+      this.scoreText.setText(`PUNTOS  ${this.score.toLocaleString()}`);
+    }
   }
 
   private renderFrame(): void {
